@@ -1,0 +1,92 @@
+import { acquireLock, releaseLock, ReviewSyncLockError } from '../services/reviewSyncLockService.js';
+import ReviewSyncHistory from '../models/ReviewSyncHistory.js';
+import GoogleReview from '../models/GoogleReview.js';
+import GoogleLocationLink from '../models/GoogleLocationLink.js';
+import { ConnectionResolutionError, resolveWorkspaceConnection } from '../services/googleConnectionResolver.js';
+import { notifySafely } from '../services/notificationService.js';
+
+const validPart = (value) => /^[A-Za-z0-9_-]{1,128}$/.test(value ?? '');
+const errorCode = (error) => {
+  const status = error?.response?.status;
+  if (status === 429) return 'rate_limited';
+  if (status === 403) return 'permission_denied';
+  if (status === 404) return 'not_found';
+  if (status >= 500) return 'provider_unavailable';
+  return 'provider_failed';
+};
+
+export function createGoogleReviewSyncController(connection, reviews) {
+  return async (req, res) => {
+    const { accountId, locationId } = req.query;
+    if (!validPart(accountId) || !validPart(locationId)) return res.status(400).json({ error: 'Choose a valid account and location.' });
+    let selected;
+    try {
+      selected = await resolveWorkspaceConnection({ userId: req.user._id, workspaceId: req.user.activeWorkspace, connectionId: req.query.connectionId });
+    } catch (error) {
+      if (error instanceof ConnectionResolutionError) return res.status(error.status).json({ error: error.message, code: error.code });
+      throw error;
+    }
+    const workspace = req.user.activeWorkspace;
+    const link = await GoogleLocationLink.findOne({ workspace, googleConnection: selected.connectionId, locationResource: `accounts/${accountId}/locations/${locationId}`, status: 'linked' }).select('_id').lean();
+    if (!link) return res.status(409).json({ error: 'The selected Google connection is not linked to this location.', code: 'connection_location_mismatch' });
+
+    const target = { workspace, googleConnection: selected.connectionId, accountId, locationId };
+    let syncLock;
+    try { syncLock = await acquireLock(target); } catch (error) {
+      if (error instanceof ReviewSyncLockError) return res.status(409).json({ error: 'Review synchronization is already running.', code: error.code });
+      console.error('Review sync lock acquisition failed', { workspace: String(workspace), code: error?.code ?? 'unknown' });
+      return res.status(500).json({ error: 'Review synchronization could not start.', code: 'sync_start_failed' });
+    }
+
+    let history;
+    try {
+      history = await ReviewSyncHistory.create({ ...target, startedAt: new Date(), status: 'RUNNING', totalFetched: 0, createdCount: 0, updatedCount: 0, unchangedCount: 0, paginationComplete: false });
+    } catch (error) {
+      try { await releaseLock({ ...target, owner: syncLock.owner }); } catch (cleanupError) { console.error('Review sync lock cleanup failed', { workspace: String(workspace), code: cleanupError?.code ?? 'unknown' }); }
+      console.error('Review sync history creation failed', { workspace: String(workspace), code: error?.code ?? 'unknown' });
+      return res.status(500).json({ error: 'Review synchronization could not start.', code: 'sync_start_failed' });
+    }
+
+    const counts = { totalFetched: 0, createdCount: 0, updatedCount: 0, unchangedCount: 0 };
+    let pages = 0;
+    let incomplete = false;
+    let failure;
+    const finalize = async (status, code, complete) => {
+      try { await ReviewSyncHistory.updateOne({ _id: history._id, status: 'RUNNING' }, { $set: { ...counts, status, completedAt: new Date(), paginationComplete: complete, ...(code ? { errorCode: code } : {}) } }); }
+      catch (error) { console.error('Review sync history finalization failed', { workspace: String(workspace), code: error?.code ?? 'unknown' }); }
+    };
+    try {
+      const result = await connection.withAccessToken(req.user._id, async (token) => {
+        let pageToken;
+        do {
+          let page;
+          try { page = await reviews.list(token, `accounts/${accountId}/locations/${locationId}`, { pageSize: 50, pageToken, orderBy: 'updateTime desc' }); }
+          catch (error) { if (pages > 0) { incomplete = true; failure = error; break; } throw error; }
+          pages += 1;
+          for (const item of page.reviews ?? []) {
+            const reviewId = item.name?.split('/').at(-1);
+            if (!reviewId) continue;
+            counts.totalFetched += 1;
+            const values = { workspace, googleConnection: selected.connectionId, accountId, locationId, reviewId, reviewerName: item.reviewer?.displayName ?? null, rating: item.starRating, reviewText: item.comment ?? '', createTime: item.createTime ? new Date(item.createTime) : undefined, updateTime: item.updateTime ? new Date(item.updateTime) : undefined, reply: item.reviewReply ? { comment: item.reviewReply.comment, updateTime: item.reviewReply.updateTime, state: item.reviewReply.reviewReplyState } : null, lastSyncedAt: new Date() };
+            const existing = await GoogleReview.findOne({ workspace, accountId, locationId, reviewId }).lean();
+            if (!existing) { await GoogleReview.create(values); counts.createdCount += 1; void notifySafely({ workspace, recipient: req.user._id, type: 'REVIEW', title: 'New Google review', message: 'A new Google review is ready to review.', relatedResourceType: 'google_review', relatedResourceId: reviewId }); }
+            else { const changed = existing.updateTime?.getTime?.() !== values.updateTime?.getTime?.() || existing.reviewText !== values.reviewText || existing.reply?.comment !== values.reply?.comment; await GoogleReview.updateOne({ _id: existing._id }, { $set: values }); changed ? counts.updatedCount += 1 : counts.unchangedCount += 1; }
+          }
+          pageToken = page.nextPageToken;
+        } while (pageToken);
+        return counts;
+      }, { workspace, connectionId: selected.connectionId });
+      if (result?.connectionStatus) { await finalize('FAILED', result.connectionStatus, false); return res.status(409).json({ error: 'Google connection is unavailable.', code: result.connectionStatus }); }
+      if (result?.providerError) { failure = result.providerError; incomplete = pages > 0; }
+      const status = incomplete ? 'PARTIAL' : 'SUCCESS';
+      await finalize(status, incomplete ? errorCode(failure) : null, !incomplete);
+      return res.status(incomplete ? 502 : 200).json({ synchronized: !incomplete, status, ...counts, ...(incomplete ? { error: 'Some review pages could not be synchronized.', code: errorCode(failure) } : {}) });
+    } catch (error) {
+      await finalize(pages > 0 ? 'PARTIAL' : 'FAILED', errorCode(error), false);
+      return res.status(502).json({ error: 'Google reviews could not be synchronized.', code: errorCode(error) });
+    } finally {
+      try { await releaseLock({ ...target, owner: syncLock.owner }); }
+      catch (error) { console.error('Review sync lock release failed', { workspace: String(workspace), code: error?.code ?? 'unknown' }); }
+    }
+  };
+}

@@ -1,0 +1,4 @@
+import mongoose from 'mongoose';
+const schema = new mongoose.Schema({ workspace:{type:mongoose.Schema.Types.ObjectId,ref:'Business',required:true,index:true}, title:{type:String,required:true,trim:true,maxlength:100}, content:{type:String,default:'',maxlength:1500}, topicType:{type:String,enum:['STANDARD','EVENT','OFFER'],default:'STANDARD'}, media:{type:[String],default:[]}, image:String, scheduledAt:Date, status:{type:String,enum:['DRAFT','SCHEDULED','PUBLISHED','REJECTED'],default:'DRAFT'}, publication:{googlePostId:String,publishedAt:Date}, aiGenerated:Boolean, suggestedCta:String, createdBy:{type:mongoose.Schema.Types.ObjectId,ref:'User',required:true}, updatedBy:{type:mongoose.Schema.Types.ObjectId,ref:'User',required:true} },{timestamps:true});
+schema.index({workspace:1,status:1,updatedAt:-1});
+export default mongoose.model('ContentDraft',schema);

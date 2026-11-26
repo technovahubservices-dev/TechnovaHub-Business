@@ -1,0 +1,38 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import sharp from 'sharp';
+import Business from '../models/Business.js';
+import { createGooglePhotosController } from '../controllers/googlePhotosController.js';
+
+const parent = 'accounts/123/locations/456';
+const missing = () => Object.assign(new Error('missing'), { response: { status: 404 } });
+function response() { return { statusCode: 200, status(n) { this.statusCode = n; return this; }, json(data) { this.data = data; return this; }, end() { return this; } }; }
+test('photos validate scope, uploads, metadata and customer deletion', async (t) => {
+  let linked = true;
+  t.mock.method(Business, 'exists', async () => linked);
+  const calls = [];
+  const client = {
+    list: async (_t, _p, page, customer) => { calls.push(['list', page, customer]); return { mediaItems: [{ name: `${parent}/media/item`, mediaFormat: 'PHOTO' }], nextPageToken: 'next', totalMediaItemCount: 1 }; },
+    start: async () => { calls.push('start'); return { resourceName: 'upload/ref' }; },
+    upload: async () => { calls.push('upload'); },
+    create: async () => { calls.push('create'); return { name: `${parent}/media/item` }; },
+    getCustomer: async () => { throw missing(); },
+    get: async () => ({ name: `${parent}/media/item` }),
+    remove: async () => { calls.push('delete'); },
+    update: async () => ({ name: `${parent}/media/item` }),
+  };
+  const connection = { withAccessToken: async (_u, fn) => { try { return { data: await fn('mock') }; } catch (error) { return { providerError: error }; } } };
+  const controller = createGooglePhotosController(connection, client);
+  const req = { query: { accountId: '123', locationId: '456', pageSize: '20', pageToken: 'token' }, params: {}, body: {}, user: { _id: 'user' }, tenant: { businessId: 'business' } };
+  let res = response(); await controller.list(req, res); assert.equal(res.data.nextPageToken, 'next'); assert.equal(calls[0][1].pageToken, 'token');
+  res = response(); await controller.customers(req, res); assert.equal(calls[1][2], true);
+  linked = false; res = response(); await controller.list(req, res); assert.equal(res.statusCode, 409); linked = true;
+  req.params.mediaId = '../bad'; res = response(); await controller.remove(req, res); assert.equal(res.statusCode, 400);
+  req.params.mediaId = 'item'; req.body = { category: 'COVER' }; res = response(); await controller.update(req, res); assert.equal(res.statusCode, 400);
+  res = response(); await controller.remove(req, res); assert.equal(res.statusCode, 204);
+  client.getCustomer = async () => ({ name: `${parent}/media/customers/item` }); res = response(); await controller.remove(req, res); assert.equal(res.statusCode, 404); assert.equal(calls.filter((c) => c === 'delete').length, 1);
+  req.params = {}; req.file = { mimetype: 'image/png', buffer: Buffer.from('invalid'), size: 20 }; res = response(); await controller.upload(req, res); assert.equal(res.statusCode, 400);
+  const buffer = await sharp({ create: { width: 300, height: 300, channels: 3, background: 'red' } }).png().toBuffer();
+  req.file = { mimetype: 'image/png', buffer, size: buffer.length }; req.body = { category: 'PROFILE' }; res = response(); await controller.upload(req, res); assert.equal(res.statusCode, 201); assert.deepEqual(calls.slice(-3), ['start', 'upload', 'create']);
+  req.body.category = 'EXTERIOR'; res = response(); await controller.upload(req, res); assert.equal(res.statusCode, 400);
+});

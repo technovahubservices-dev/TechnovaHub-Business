@@ -1,0 +1,2 @@
+import {Router} from 'express'; import {requireAuth} from '../middleware/authMiddleware.js'; import {requireActiveWorkspace} from '../middleware/workspaceDataMiddleware.js'; import {createNotificationController} from '../controllers/notificationController.js';
+export default function createNotificationRoutes(jwt){const r=Router(),c=createNotificationController();r.use(requireAuth(jwt),requireActiveWorkspace);r.get('/',c.list);r.get('/unread-count',c.count);r.patch('/read-all',c.readAll);r.patch('/:id/read',c.read);r.delete('/:id',c.remove);return r;}

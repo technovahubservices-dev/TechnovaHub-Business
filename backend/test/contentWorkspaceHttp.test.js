@@ -1,0 +1,48 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import express from 'express';
+import mongoose from 'mongoose';
+import { once } from 'node:events';
+import { randomBytes } from 'node:crypto';
+import { signAccessToken } from '../config/jwt.js';
+import User from '../models/User.js';
+import Business from '../models/Business.js';
+import WorkspaceMembership from '../models/WorkspaceMembership.js';
+import ContentDraft from '../models/ContentDraft.js';
+import CalendarEntry from '../models/CalendarEntry.js';
+import createContentRoutes from '../routes/contentRoutes.js';
+
+test('workspace-scoped drafts and calendar HTTP APIs enforce isolation and CRUD rules', async (t) => {
+  const oldReady = mongoose.connection.readyState; mongoose.connection.readyState = 1; t.after(() => { mongoose.connection.readyState = oldReady; });
+  const jwtConfig = { secret: randomBytes(32), expiresIn: 300 };
+  const [ownerA, memberA, ownerB, wsA, wsB] = ['507f1f77bcf86cd799439061','507f1f77bcf86cd799439062','507f1f77bcf86cd799439063','507f1f77bcf86cd799439064','507f1f77bcf86cd799439065'].map((id) => new mongoose.Types.ObjectId(id));
+  const users = [{ _id: ownerA, activeWorkspace: wsA, isActive: true }, { _id: memberA, activeWorkspace: wsA, isActive: true }, { _id: ownerB, activeWorkspace: wsB, isActive: true }];
+  const businesses = [{ _id: wsA, businessName: 'Workspace A', owner: ownerA }, { _id: wsB, businessName: 'Workspace B', owner: ownerB }];
+  const memberships = new Map([[`${wsA}:${ownerA}`, 'business_owner'], [`${wsA}:${memberA}`, 'team_member'], [`${wsB}:${ownerB}`, 'business_owner']]);
+  const drafts = [{ _id: new mongoose.Types.ObjectId(), workspace: wsA, title: 'A draft', content: 'A', createdBy: ownerA, updatedBy: ownerA }, { _id: new mongoose.Types.ObjectId(), workspace: wsB, title: 'B draft', content: 'B', createdBy: ownerB, updatedBy: ownerB }];
+  const entries = [{ _id: new mongoose.Types.ObjectId(), workspace: wsA, title: 'A event', startsAt: new Date('2026-11-10T09:00:00Z'), createdBy: ownerA, updatedBy: ownerA }, { _id: new mongoose.Types.ObjectId(), workspace: wsB, title: 'B event', startsAt: new Date('2026-11-10T09:00:00Z'), createdBy: ownerB, updatedBy: ownerB }];
+  const chain = (value) => { const q = { select: () => q, sort: () => q, lean: () => q, then: (resolve, reject) => Promise.resolve(value).then(resolve, reject) }; return q; };
+  const scoped = (rows, filter) => rows.filter((row) => (!filter.workspace || String(row.workspace) === String(filter.workspace)) && (!filter._id || String(row._id) === String(filter._id)));
+  t.mock.method(User.collection, 'findOne', async ({ _id }) => users.find((u) => u._id.equals(_id)) ?? null);
+  t.mock.method(Business, 'findById', (id) => chain(businesses.find((b) => String(b._id) === String(id)) ?? null));
+  t.mock.method(WorkspaceMembership, 'findOne', (filter) => chain(memberships.has(`${filter.workspace}:${filter.user}`) && filter.status === 'active' ? { role: memberships.get(`${filter.workspace}:${filter.user}`) } : null));
+  t.mock.method(ContentDraft, 'find', (filter) => chain(scoped(drafts, filter)));
+  t.mock.method(ContentDraft, 'findOne', (filter) => chain(scoped(drafts, filter)[0] ?? null));
+  t.mock.method(ContentDraft, 'create', async (data) => { const value = { _id: new mongoose.Types.ObjectId(), ...data }; drafts.push(value); return value; });
+  t.mock.method(ContentDraft, 'findOneAndUpdate', (filter, update) => { const row = scoped(drafts, filter)[0]; if (row) Object.assign(row, update); return chain(row ?? null); });
+  t.mock.method(ContentDraft, 'deleteOne', async (filter) => { const index = drafts.findIndex((row) => scoped([row], filter).length); if (index < 0) return { deletedCount: 0 }; drafts.splice(index, 1); return { deletedCount: 1 }; });
+  t.mock.method(CalendarEntry, 'find', (filter) => chain(scoped(entries, filter).filter((row) => (!filter.startsAt?.$gte || row.startsAt >= filter.startsAt.$gte) && (!filter.startsAt?.$lte || row.startsAt <= filter.startsAt.$lte))));
+  t.mock.method(CalendarEntry, 'create', async (data) => { const value = { _id: new mongoose.Types.ObjectId(), ...data }; entries.push(value); return value; });
+  t.mock.method(CalendarEntry, 'findOneAndUpdate', (filter, update) => { const row = scoped(entries, filter)[0]; if (row) Object.assign(row, update); return chain(row ?? null); });
+  t.mock.method(CalendarEntry, 'deleteOne', async (filter) => { const index = entries.findIndex((row) => scoped([row], filter).length); if (index < 0) return { deletedCount: 0 }; entries.splice(index, 1); return { deletedCount: 1 }; });
+  const app = express(); app.use(express.json()); app.use('/api/content', createContentRoutes(jwtConfig)); const server = app.listen(0, '127.0.0.1'); await once(server, 'listening'); t.after(() => new Promise((resolve) => server.close(resolve)));
+  const request = (user, workspace, path, options = {}) => fetch(`http://127.0.0.1:${server.address().port}/api/content${path}`, { ...options, headers: { Authorization: `Bearer ${signAccessToken(user, jwtConfig)}`, ...(options.body ? { 'Content-Type': 'application/json' } : {}) } });
+  const aDraft = drafts[0]._id.toString(); const bDraft = drafts[1]._id.toString(); const aEntry = entries[0]._id.toString(); const bEntry = entries[1]._id.toString();
+  assert.equal((await request(ownerA, wsA, '/drafts')).status, 200); assert.equal((await (await request(ownerA, wsA, '/drafts')).json()).drafts.some((d) => String(d.workspace) === String(wsB)), false);
+  const created = await (await request(memberA, wsA, '/drafts', { method: 'POST', body: JSON.stringify({ title: 'Created', content: 'x' }) })).json(); assert.equal(String(created.draft.createdBy), String(memberA)); assert.equal(String(created.draft.updatedBy), String(memberA));
+  assert.equal((await request(ownerA, wsA, `/drafts/${bDraft}`)).status, 404); assert.equal((await request(ownerA, wsA, `/drafts/${aDraft}`, { method: 'PATCH', body: JSON.stringify({ content: 'updated' }) })).status, 200); assert.equal((await request(ownerA, wsA, `/drafts/${aDraft}/duplicate`, { method: 'POST' })).status, 201); assert.equal((await request(ownerA, wsA, `/drafts/${aDraft}`, { method: 'DELETE' })).status, 204); assert.equal((await request(ownerA, wsA, '/drafts/not-an-id', { method: 'PATCH', body: '{}' })).status, 400);
+  assert.equal((await request(ownerA, wsA, `/calendar?start=2026-11-01T00:00:00Z&end=2026-11-30T23:59:59Z`)).status, 200); assert.equal((await request(ownerA, wsA, `/calendar?start=bad&end=bad`)).status, 400);
+  const newEntry = await (await request(memberA, wsA, '/calendar', { method: 'POST', body: JSON.stringify({ title: 'Created event', startsAt: '2026-11-12T10:00:00Z' }) })).json(); assert.equal(String(newEntry.entry.createdBy), String(memberA)); assert.equal((await request(memberA, wsA, `/calendar/${aEntry}`, { method: 'PATCH', body: JSON.stringify({ title: 'Moved', startsAt: '2026-11-13T12:00:00Z' }) })).status, 200); assert.equal((await request(ownerA, wsA, `/calendar/${bEntry}`, { method: 'DELETE' })).status, 404); assert.equal((await request(ownerA, wsA, `/calendar/${aEntry}`, { method: 'DELETE' })).status, 204);
+  assert.equal((await fetch(`http://127.0.0.1:${server.address().port}/api/content/drafts`)).status, 401); users[1].isActive = true; memberships.delete(`${wsA}:${memberA}`); assert.equal((await request(memberA, wsA, '/drafts')).status, 403); memberships.set(`${wsA}:${memberA}`, 'team_member'); assert.equal((await request(ownerA, wsB, '/drafts')).status, 200);
+});
+

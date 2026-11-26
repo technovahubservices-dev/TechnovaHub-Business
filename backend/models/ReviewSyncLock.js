@@ -1,0 +1,2 @@
+import mongoose from 'mongoose';
+const schema=new mongoose.Schema({workspace:{type:mongoose.Schema.Types.ObjectId,required:true},googleConnection:{type:mongoose.Schema.Types.ObjectId,required:true},accountId:String,locationId:String,owner:{type:String,required:true,index:true},expiresAt:{type:Date,required:true}},{timestamps:true}); schema.index({workspace:1,googleConnection:1,accountId:1,locationId:1},{unique:true}); schema.index({expiresAt:1},{expireAfterSeconds:0}); export default mongoose.model('ReviewSyncLock',schema);

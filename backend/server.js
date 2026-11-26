@@ -1,0 +1,182 @@
+import { once } from 'node:events';
+import { createServer, STATUS_CODES } from 'node:http';
+import { fileURLToPath } from 'node:url';
+import cors from 'cors';
+import dotenv from 'dotenv';
+import express from 'express';
+import { rateLimit } from 'express-rate-limit';
+import helmet from 'helmet';
+import { connectDatabase, disconnectDatabase } from './config/db.js';
+import { readGoogleConfig } from './config/google.js';
+import { readAiConfig } from './config/ai.js';
+import { readJwtConfig } from './config/jwt.js';
+import Business from './models/Business.js';
+import GoogleConnection from './models/GoogleConnection.js';
+import User from './models/User.js';
+import createAuthRoutes from './routes/authRoutes.js';
+import createGoogleRoutes from './routes/googleRoutes.js';
+import createAiRoutes from './routes/aiRoutes.js';
+import healthRoutes from './routes/healthRoutes.js';
+import createWorkspaceRoutes from './routes/workspaceRoutes.js';
+import createContentRoutes from './routes/contentRoutes.js';
+import createMediaRoutes from './routes/mediaRoutes.js';
+import createNotificationRoutes from './routes/notificationRoutes.js';
+import createReviewReplyRoutes from './routes/reviewReplyRoutes.js';
+import createAISettingsRoutes from './routes/aiSettingsRoutes.js';
+
+function readConfig() {
+  const { error } = dotenv.config({
+    path: fileURLToPath(new URL('./.env', import.meta.url)),
+    quiet: true,
+  });
+  if (error && error.code !== 'ENOENT') {
+    throw new Error('Unable to read backend .env.', { cause: error });
+  }
+
+  const mongoUri = process.env.MONGODB_URI?.trim();
+  if (!mongoUri) {
+    throw new Error('MONGODB_URI is required. Set it in backend .env or in the environment.');
+  }
+
+  const port = Number(process.env.PORT ?? 5000);
+  if (!Number.isInteger(port) || port < 1 || port > 65535) {
+    throw new Error('PORT must be an integer between 1 and 65535.');
+  }
+
+  const clientValue = process.env.CLIENT_URL?.trim() ?? '';
+  const clientUrl = URL.canParse(clientValue) ? new URL(clientValue) : null;
+  if (!clientUrl || !['http:', 'https:'].includes(clientUrl.protocol) ||
+      clientUrl.href !== `${clientUrl.origin}/`) {
+    throw new Error('CLIENT_URL must be a single HTTP or HTTPS origin, such as http://localhost:5173.');
+  }
+
+  return { mongoUri, port, clientOrigin: clientUrl.origin, jwtConfig: readJwtConfig(), googleConfig: readGoogleConfig(), aiConfig: readAiConfig() };
+}
+
+const app = express();
+const server = createServer(app);
+let shuttingDown = false;
+
+async function start() {
+  const { mongoUri, port, clientOrigin, jwtConfig, googleConfig, aiConfig } = readConfig();
+
+  app.use(helmet());
+  app.use('/api/google', cors({ origin: [clientOrigin], credentials: true }));
+  app.use(cors({ origin: [clientOrigin] }));
+  app.use('/api', rateLimit({
+    windowMs: 15 * 60 * 1000,
+    limit: 100,
+    standardHeaders: 'draft-8',
+    legacyHeaders: false,
+    message: { error: 'Too many requests. Try again later.' },
+  }));
+  app.use(express.json({ limit: '100kb' }));
+  app.use('/api', healthRoutes);
+  app.use('/api/auth', createAuthRoutes(jwtConfig));
+  app.use('/api/workspaces', createWorkspaceRoutes(jwtConfig));
+  app.use('/api/content', createContentRoutes(jwtConfig));
+  app.use('/api/media', createMediaRoutes(jwtConfig));
+  app.use('/api/notifications', createNotificationRoutes(jwtConfig));
+  app.use('/api/review-replies', createReviewReplyRoutes(jwtConfig, googleConfig));
+  app.use('/api/ai', createAiRoutes(jwtConfig, aiConfig));
+  app.use('/api/ai-settings', createAISettingsRoutes(jwtConfig));
+  app.use('/api/google', createGoogleRoutes(jwtConfig, googleConfig));
+
+  app.use((_req, res) => {
+    res.status(404).json({ error: 'Route not found.' });
+  });
+
+  app.use((error, _req, res, next) => {
+    if (res.headersSent) {
+      return next(error);
+    }
+
+    const status = error.status;
+    if (Number.isInteger(status) && status >= 400 && status < 500) {
+      const message = error.type === 'entity.parse.failed' ? 'Invalid JSON body.' : STATUS_CODES[status];
+      return res.status(status).json({ error: message ?? 'Request failed.' });
+    }
+
+    const details = { name: error.name, method: _req.method, route: _req.originalUrl };
+    if (process.env.NODE_ENV !== 'production') {
+      details.message = error.message;
+      details.stack = error.stack;
+    }
+    console.error('Request failed', details);
+    return res.status(500).json({ error: 'Internal server error.' });
+  });
+
+  await connectDatabase(mongoUri);
+  try {
+    await Promise.all([User.init(), Business.init()]);
+  } catch (error) {
+    throw new Error('Unable to initialize authentication collections and indexes.', { cause: error });
+  }
+  if (googleConfig) {
+    try {
+      await GoogleConnection.createCollection();
+      await GoogleConnection.createIndexes();
+    } catch (error) {
+      throw new Error('Unable to initialize the Google connection collection and indexes.', { cause: error });
+    }
+  }
+  if (shuttingDown) {
+    return;
+  }
+
+  server.listen(port);
+  await once(server, 'listening');
+  server.on('error', (error) => {
+    console.error('HTTP server error', { code: error.code });
+    void shutdown('HTTP server error', 1);
+  });
+  console.info(`TechnovaHub Business API listening on port ${port}`);
+}
+
+async function shutdown(reason, exitCode = 0) {
+  if (shuttingDown) {
+    return;
+  }
+  shuttingDown = true;
+  process.exitCode = exitCode;
+  console.info(`Shutting down (${reason})`);
+
+  const deadline = setTimeout(() => {
+    console.error('Shutdown timed out.');
+    process.exit(1);
+  }, 10_000);
+  deadline.unref();
+
+  try {
+    await startup.catch(() => {});
+    if (server.listening) {
+      await new Promise((resolve, reject) => {
+        server.close((error) => (error ? reject(error) : resolve()));
+      });
+    }
+  } catch (error) {
+    console.error('HTTP shutdown failed', { code: error.code });
+    process.exitCode = 1;
+  } finally {
+    try {
+      await disconnectDatabase();
+    } catch (error) {
+      console.error('MongoDB shutdown failed', { name: error.name });
+      process.exitCode = 1;
+    }
+    // Keep the deadline armed if a resource failed to close.
+    if (!process.exitCode) {
+      clearTimeout(deadline);
+    }
+  }
+}
+
+const startup = start();
+process.on('SIGINT', () => void shutdown('SIGINT'));
+process.on('SIGTERM', () => void shutdown('SIGTERM'));
+startup.catch((error) => {
+  if (!shuttingDown) {
+    console.error(`Startup failed. ${error.message}`);
+    void shutdown('startup failure', 1);
+  }
+});

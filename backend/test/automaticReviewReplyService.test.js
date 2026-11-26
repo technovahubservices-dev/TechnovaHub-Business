@@ -1,0 +1,61 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import GoogleReview from '../models/GoogleReview.js';
+import WorkspaceAISettings from '../models/WorkspaceAISettings.js';
+import ReviewReplyDraft from '../models/ReviewReplyDraft.js';
+import AutomaticReviewReplyProcessing from '../models/AutomaticReviewReplyProcessing.js';
+import { processAutomaticReviewReply } from '../services/automaticReviewReplyService.js';
+
+const workspace = '507f1f77bcf86cd799439301';
+const reviewObjectId = '507f1f77bcf86cd799439302';
+const review = { _id: reviewObjectId, workspace, googleConnection: '507f1f77bcf86cd799439303', accountId: 'acct', locationId: 'loc', reviewId: 'review-1', rating: 5, reviewText: 'Great service and friendly staff.', reviewerName: 'Customer' };
+const chain = (value) => ({ sort: () => ({ lean: async () => value }), lean: async () => value });
+const settings = (overrides = {}) => ({ workspace, reviewReplyMode: 'AUTOMATIC', automaticRepliesEnabled: true, consentStatus: 'GRANTED', consentAcceptedBy: 'owner', consentAcceptedAt: new Date(), consentVersion: 'v1', eligibleRatings: [4, 5], excludedReviewConditions: ['negative', 'sensitive'], replyTone: 'FRIENDLY', ...overrides });
+
+function commonMocks(t, reviewValue = review, settingsValue = settings(), draftValue = null) {
+  t.mock.method(GoogleReview, 'findOne', () => chain(reviewValue));
+  t.mock.method(WorkspaceAISettings, 'findOne', () => chain(settingsValue));
+  t.mock.method(ReviewReplyDraft, 'findOne', () => chain(draftValue));
+}
+
+test('processing safely skips disabled, suggestions-only, consent and ineligible reviews', async (t) => {
+  t.mock.method(AutomaticReviewReplyProcessing, 'create', async (value) => value);
+  commonMocks(t, review, settings({ automaticRepliesEnabled: false }));
+  let result = await processAutomaticReviewReply({ reviewId: reviewObjectId, workspaceId: workspace, userId: 'owner', ai: { generate: async () => { throw new Error('must not call'); } } });
+  assert.equal(result.status, 'SKIPPED_INELIGIBLE');
+  commonMocks(t, review, settings({ reviewReplyMode: 'SUGGESTIONS_ONLY' }));
+  result = await processAutomaticReviewReply({ reviewId: reviewObjectId, workspaceId: workspace, userId: 'owner', ai: { generate: async () => { throw new Error('must not call'); } } });
+  assert.equal(result.status, 'SKIPPED_INELIGIBLE');
+  commonMocks(t, review, settings({ consentStatus: 'NOT_GRANTED' }));
+  result = await processAutomaticReviewReply({ reviewId: reviewObjectId, workspaceId: workspace, userId: 'owner', ai: { generate: async () => { throw new Error('must not call'); } } });
+  assert.equal(result.reasonCode, 'consent_missing');
+  commonMocks(t, review, settings({ eligibleRatings: [4] }));
+  result = await processAutomaticReviewReply({ reviewId: reviewObjectId, workspaceId: workspace, userId: 'owner', ai: { generate: async () => { throw new Error('must not call'); } } });
+  assert.equal(result.reasonCode, 'rating_not_eligible');
+});
+
+test('eligible processing creates a draft, records history and never publishes', async (t) => {
+  commonMocks(t);
+  let createdDraft; const history = [];
+  t.mock.method(ReviewReplyDraft, 'create', async (value) => { createdDraft = { ...value, _id: 'draft-1' }; return createdDraft; });
+  t.mock.method(AutomaticReviewReplyProcessing, 'create', async (value) => { history.push(value); return value; });
+  const notifications = [];
+  const result = await processAutomaticReviewReply({ reviewId: reviewObjectId, workspaceId: workspace, userId: 'owner', notify: async () => null, ai: { generate: async () => JSON.stringify({ content: 'Thank you for your kind review.' }) } });
+  assert.equal(result.status, 'GENERATED'); assert.equal(createdDraft.status, 'GENERATED'); assert.equal(createdDraft.workspace, workspace); assert.equal(history[0].status, 'GENERATED'); assert.equal(history[0].workspace, workspace); assert.equal(history[0].reviewId, review.reviewId); assert.equal(notifications.length, 0);
+  assert.equal(typeof result.draftId, 'string');
+});
+
+test('generation failure, existing drafts, duplicate and concurrent processing are safe', async (t) => {
+  commonMocks(t); let historyCount = 0; let draftCount = 0;
+  t.mock.method(AutomaticReviewReplyProcessing, 'create', async (value) => { historyCount += 1; return value; });
+  t.mock.method(ReviewReplyDraft, 'create', async (value) => { draftCount += 1; return { ...value, _id: 'draft-failed' }; });
+  let result = await processAutomaticReviewReply({ reviewId: reviewObjectId, workspaceId: workspace, userId: 'owner', ai: { generate: async () => { throw new Error('quota'); } } });
+  assert.equal(result.status, 'GENERATION_FAILED'); assert.equal(draftCount, 0); assert.equal(historyCount, 1);
+  commonMocks(t, review, settings(), { _id: 'manual', status: 'APPROVED', editedReply: 'Owner written reply' });
+  result = await processAutomaticReviewReply({ reviewId: reviewObjectId, workspaceId: workspace, userId: 'owner', ai: { generate: async () => { throw new Error('must not call'); } } });
+  assert.equal(result.status, 'SKIPPED_INELIGIBLE');
+  commonMocks(t); let calls = 0; t.mock.method(ReviewReplyDraft, 'create', async (value) => { calls += 1; await new Promise((resolve) => setTimeout(resolve, 20)); return { ...value, _id: `draft-${calls}` }; }); t.mock.method(AutomaticReviewReplyProcessing, 'create', async (value) => value);
+  const ai = { generate: async () => { await new Promise((resolve) => setTimeout(resolve, 20)); return JSON.stringify({ content: 'Thanks for visiting.' }); } };
+  const results = await Promise.all([processAutomaticReviewReply({ reviewId: reviewObjectId, workspaceId: workspace, userId: 'owner', ai, notify: async () => null }), processAutomaticReviewReply({ reviewId: reviewObjectId, workspaceId: workspace, userId: 'owner', ai, notify: async () => null })]);
+  assert.equal(calls, 1); assert.equal(results.filter((item) => item.status === 'GENERATED').length, 1); assert.equal(results.filter((item) => item.status === 'SKIPPED_DUPLICATE').length, 1);
+});

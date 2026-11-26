@@ -1,0 +1,31 @@
+import { google } from 'googleapis';
+
+const requestOptions = { timeout: 7_000, retry: false };
+
+export function authorization(accessToken) {
+  const auth = new google.auth.OAuth2();
+  auth.setCredentials({ access_token: accessToken });
+  return auth;
+}
+
+export const googleBusinessProfileClient = {
+  async accounts(accessToken, pagination) {
+    const api = google.mybusinessaccountmanagement({ version: 'v1', auth: authorization(accessToken) });
+    const { data } = await api.accounts.list({
+      ...pagination,
+      fields: 'accounts(name,accountName),nextPageToken',
+    }, requestOptions);
+    return data;
+  },
+
+  async locations(accessToken, pagination, accountId) {
+    const api = google.mybusinessbusinessinformation({ version: 'v1', auth: authorization(accessToken) });
+    const { data } = await api.accounts.locations.list({
+      ...pagination,
+      parent: accountId ? `accounts/${accountId}` : 'accounts/-',
+      readMask: 'name,title,storefrontAddress',
+      fields: 'locations(name,title,storefrontAddress),nextPageToken',
+    }, requestOptions);
+    return data;
+  },
+};

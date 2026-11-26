@@ -1,0 +1,3 @@
+import mongoose from 'mongoose';
+const schema=new mongoose.Schema({workspace:{type:mongoose.Schema.Types.ObjectId,ref:'Business',required:true},googleConnection:{type:mongoose.Schema.Types.ObjectId,ref:'GoogleConnection',required:true},accountId:{type:String,required:true},locationId:{type:String,required:true},startedAt:Date,completedAt:Date,status:{type:String,enum:['RUNNING','SUCCESS','PARTIAL','FAILED'],required:true},totalFetched:Number,createdCount:Number,updatedCount:Number,unchangedCount:Number,errorCode:String,paginationComplete:Boolean},{timestamps:true}); schema.index({workspace:1,createdAt:-1}); schema.index({workspace:1,googleConnection:1,locationId:1}); export default mongoose.model('ReviewSyncHistory',schema);
+

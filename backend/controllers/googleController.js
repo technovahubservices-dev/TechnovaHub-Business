@@ -1,0 +1,43 @@
+import { STATE_TTL_MS } from '../services/googleConnectionService.js';
+
+export function createGoogleController(config, service) {
+  const cookieName = config.secureCookie ? '__Host-technovahub-google' : 'technovahub-google';
+  const cookieOptions = { httpOnly: true, secure: config.secureCookie, sameSite: 'lax', path: '/' };
+
+  async function connect(req, res) {
+    const attempt = await service.start(req.user._id, req.user.activeWorkspace);
+    if (!attempt) {
+      return res.status(409).json({ error: 'A Google connection already exists or an operation is in progress.' });
+    }
+
+    return res.cookie(cookieName, attempt.browser, { ...cookieOptions, maxAge: STATE_TTL_MS })
+      .json({ authorizationUrl: attempt.authorizationUrl });
+  }
+
+  async function callback(req, res) {
+    const { state, code, error } = req.query;
+    const { result, consumed } = await service.callback({ state, browser: req.cookies[cookieName], code, error });
+    if (consumed) res.clearCookie(cookieName, cookieOptions);
+
+    const location = new URL(config.frontendUrl);
+    location.searchParams.set('google', result);
+    return res.redirect(303, location.href);
+  }
+
+  async function status(req, res) {
+    const result = await service.status(req.user._id, { workspace: req.user.activeWorkspace, connectionId: req.query.connectionId });
+    if (!result) return res.status(409).json({ error: 'A Google connection operation is in progress.' });
+    return res.status(result.status === 'refresh_unavailable' ? 502 : 200).json(result);
+  }
+
+  async function disconnect(req, res) {
+    const result = await service.disconnect(req.user._id, { workspace: req.user.activeWorkspace, connectionId: req.query.connectionId });
+    if (result === 'busy') return res.status(409).json({ error: 'A Google connection operation is in progress.' });
+    if (result === 'revocation_failed') {
+      return res.status(502).json({ error: 'Google could not revoke the connection. Try disconnecting again.' });
+    }
+    return res.clearCookie(cookieName, cookieOptions).status(204).end();
+  }
+
+  return { connect, callback, status, disconnect };
+}
