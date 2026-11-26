@@ -59,7 +59,8 @@ export function createGoogleReviewsController(connection, reviews = googleReview
         try { selectedConnection = await resolveWorkspaceConnection({ userId: req.user._id, workspaceId, connectionId: req.query.connectionId }); }
         catch (error) { if (error instanceof ConnectionResolutionError) return res.status(error.status).json({ error: error.message, code: error.code }); throw error; }
         const link = await GoogleLocationLink.findOne({ workspace: workspaceId, locationResource: `accounts/${accountId}/locations/${locationId}`, status: 'linked' }).select('googleConnection').lean();
-        if (!link || String(link.googleConnection) !== String(selectedConnection.connectionId)) return res.status(409).json({ error: 'The selected Google connection is not linked to this location.', code: 'connection_location_mismatch' });
+        if (!link) return res.status(409).json({ error: 'A business owner must link this Google location to the selected business first.', code: 'location_not_linked' });
+        if (String(link.googleConnection) !== String(selectedConnection.connectionId)) return res.status(409).json({ error: 'The selected Google connection is not linked to this location.', code: 'connection_location_mismatch' });
       }
       const { reviewId } = req.params;
       if (![accountId, locationId].every(isGoogleId) || (!listing && !validReviewId(reviewId))) {

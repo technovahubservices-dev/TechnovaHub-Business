@@ -40,7 +40,7 @@ test('workspace-aware review HTTP routes select only authorized connections', as
   t.mock.method(GoogleConnection, 'find', (filter) => chain(records.connections.filter((c) => (!filter._id || String(c._id) === String(filter._id)) && (!filter.workspace || String(c.workspace) === String(filter.workspace)))));
   t.mock.method(GoogleConnection, 'findOne', (filter) => chain(records.connections.find((c) => (!filter._id || String(c._id) === String(filter._id)) && (!filter.user || String(c.user) === String(filter.user)) && (!filter.workspace || String(c.workspace) === String(filter.workspace)))));
   t.mock.method(GoogleConnection, 'exists', async ({ _id, workspace }) => records.connections.some((c) => String(c._id) === String(_id) && String(c.workspace) === String(workspace)));
-  t.mock.method(GoogleLocationLink, 'findOne', (filter) => chain(filter.workspace === workspaceA && filter.locationResource.endsWith('/locations/100') ? { googleConnection: connectionA } : null));
+  t.mock.method(GoogleLocationLink, 'findOne', (filter) => chain(filter.workspace === workspaceA && filter.locationResource.endsWith('/locations/100') ? { googleConnection: connectionA } : filter.workspace === workspaceA && filter.locationResource.endsWith('/locations/200') ? { googleConnection: connectionB } : null));
   t.mock.method(GoogleLocationLink, 'exists', async () => true);
 
   const calls = [];
@@ -60,8 +60,8 @@ test('workspace-aware review HTTP routes select only authorized connections', as
   const selected = await request(query(String(connectionA))); assert.equal(selected.status, 200);
   assert.deepEqual(calls[0], ['list', 'access-a', 'accounts/100/locations/100']);
   const wrongConnection = await request(query(String(connectionB))); assert.equal(wrongConnection.status, 404);
-  const wrongLocation = await request(query(String(connectionA), '200')); assert.equal(wrongLocation.status, 409);
-  const missing = await request(query('')); assert.equal(missing.status, 409);
+  const staleLink = await request(query(String(connectionA), '200')); assert.equal(staleLink.status, 409); assert.equal((await staleLink.json()).code, 'connection_location_mismatch');
+  const missing = await request(query(String(connectionA), '300')); assert.equal(missing.status, 409); assert.equal((await missing.json()).code, 'location_not_linked');
   const reply = await request(`/reviews/r1/reply?businessId=${workspaceA}&accountId=100&locationId=100&connectionId=${connectionA}`, { method: 'PUT', body: JSON.stringify({ comment: 'Thanks' }) }); assert.equal(reply.status, 200);
   const deleted = await request(`/reviews/r1/reply?businessId=${workspaceA}&accountId=100&locationId=100&connectionId=${connectionA}`, { method: 'DELETE' }); assert.equal(deleted.status, 204);
   assert.deepEqual(calls.slice(-2).map(([operation, tokenValue]) => [operation, tokenValue]), [['update', 'access-a'], ['delete', 'access-a']]);
