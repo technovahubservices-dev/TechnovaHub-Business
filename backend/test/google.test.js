@@ -180,7 +180,7 @@ test('Google OAuth routes and credential lifecycle', async (t) => {
     assert.equal(response.status, 200);
     const setCookie = response.headers.get('set-cookie');
     assert.match(setCookie, /^__Host-technovahub-google=/);
-    assert.match(setCookie, /Max-Age=600; Path=\/;.*HttpOnly; Secure; SameSite=Lax/);
+    assert.match(setCookie, /Max-Age=600; Path=\/;.*HttpOnly; Secure; SameSite=None/);
     assert.equal(response.headers.get('Cache-Control'), 'no-store');
     const url = new URL((await response.json()).authorizationUrl);
     return { cookie: setCookie.split(';')[0], state: url.searchParams.get('state'), challenge: url.searchParams.get('code_challenge') };

@@ -2,7 +2,12 @@ import { STATE_TTL_MS } from '../services/googleConnectionService.js';
 
 export function createGoogleController(config, service) {
   const cookieName = config.secureCookie ? '__Host-technovahub-google' : 'technovahub-google';
-  const cookieOptions = { httpOnly: true, secure: config.secureCookie, sameSite: 'lax', path: '/' };
+  // Production uses a Vercel frontend and a separate Render API origin. The
+  // browser binding must survive that cross-site OAuth round trip. CSRF
+  // protection is still provided by the cryptographically random state,
+  // its MongoDB hash, expiry, and one-time claim in GoogleConnectionService.
+  // Keep Lax for local loopback development where the origins are same-site.
+  const cookieOptions = { httpOnly: true, secure: config.secureCookie, sameSite: config.secureCookie ? 'none' : 'lax', path: '/' };
 
   async function connect(req, res) {
     const attempt = await service.start(req.user._id, req.user.activeWorkspace);
