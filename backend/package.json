@@ -7,6 +7,8 @@
     "test": "node --test",
     "dev": "nodemon server.js",
     "start": "node server.js",
+    "worker": "node worker.js",
+    "start:combined": "node scripts/combinedRunner.js",
     "migrate:workspace": "node scripts/migrateWorkspaceFoundation.js"
   },
   "keywords": [],
