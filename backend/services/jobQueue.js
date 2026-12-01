@@ -8,17 +8,17 @@ export async function enqueueReviewProcessing({ workspace, accountId, locationId
   const jobId = reviewProcessingJobId({ workspace, accountId, locationId, googleReviewId, googleReviewDocumentId, operationVersion });
   return q.add('REVIEW_PROCESSING', { workspace: String(workspace), accountId, locationId, googleReviewId, googleReviewDocumentId: String(googleReviewDocumentId), operationVersion }, { jobId, attempts: 3, backoff: { type: 'exponential', delay: 30_000 } });
 }
-export const reviewProcessingJobId = ({ workspace, accountId, locationId, googleReviewId, googleReviewDocumentId, operationVersion = 'v1' }) => `review-processing:${workspace}:${accountId}:${locationId}:${googleReviewId}:${googleReviewDocumentId}:${operationVersion}`;
-export const automaticPublishingJobId = ({ workspace, accountId, locationId, googleReviewId, googleReviewDocumentId, draftId, policyVersion = 'v1' }) => `automatic-review-publish:${workspace}:${accountId}:${locationId}:${googleReviewId}:${googleReviewDocumentId}:${draftId}:${policyVersion}`;
+export const reviewProcessingJobId = ({ workspace, accountId, locationId, googleReviewId, googleReviewDocumentId, operationVersion = 'v1' }) => `review-processing-${workspace}-${accountId}-${locationId}-${googleReviewId}-${googleReviewDocumentId}-${operationVersion}`;
+export const automaticPublishingJobId = ({ workspace, accountId, locationId, googleReviewId, googleReviewDocumentId, draftId, policyVersion = 'v1' }) => `automatic-review-publish-${workspace}-${accountId}-${locationId}-${googleReviewId}-${googleReviewDocumentId}-${draftId}-${policyVersion}`;
 export async function enqueueAutomaticPublishingPreparation(identity) { const q = await getJobQueue(); if (!q) return null; return q.add('AUTOMATIC_REVIEW_PUBLISH_PREPARE', { workspace: String(identity.workspace), accountId: identity.accountId, locationId: identity.locationId, googleReviewId: identity.googleReviewId, googleReviewDocumentId: String(identity.googleReviewDocumentId), draftId: String(identity.draftId), policyVersion: identity.policyVersion ?? 'v1' }, { jobId: automaticPublishingJobId(identity), attempts: 1 }); }
-export async function enqueueAutomaticPublishingExecution({ operationId, workspace }) { const q = await getJobQueue(); if (!q) return null; return q.add('AUTOMATIC_REVIEW_PUBLISH', { operationId: String(operationId), workspace: String(workspace) }, { jobId: `automatic-review-publish:${workspace}:${operationId}`, attempts: 1 }); }
-export async function enqueueAutomaticPublishingShadow({ operationId, workspace }) { const q = await getJobQueue(); if (!q) return null; return q.add('AUTOMATIC_REVIEW_PUBLISH_SHADOW', { operationId: String(operationId), workspace: String(workspace) }, { jobId: `automatic-review-shadow:${workspace}:${operationId}`, attempts: 1 }); }
+export async function enqueueAutomaticPublishingExecution({ operationId, workspace }) { const q = await getJobQueue(); if (!q) return null; return q.add('AUTOMATIC_REVIEW_PUBLISH', { operationId: String(operationId), workspace: String(workspace) }, { jobId: `automatic-review-publish-${workspace}-${operationId}`, attempts: 1 }); }
+export async function enqueueAutomaticPublishingShadow({ operationId, workspace }) { const q = await getJobQueue(); if (!q) return null; return q.add('AUTOMATIC_REVIEW_PUBLISH_SHADOW', { operationId: String(operationId), workspace: String(workspace) }, { jobId: `automatic-review-shadow-${workspace}-${operationId}`, attempts: 1 }); }
 
 export async function enqueueReviewSync({ workspace, connectionId, accountId, locationId }) {
   if (!workspace || !connectionId || !accountId || !locationId) throw Object.assign(new Error('Review sync job identity is incomplete.'), { code: 'invalid_review_sync_identity' });
   const q = await getJobQueue();
   if (!q) return null;
-  const jobId = `review-sync:${workspace}:${connectionId}:${accountId}:${locationId}`;
+  const jobId = reviewSyncJobId({ workspace, connectionId, accountId, locationId });
   try {
     return await q.add('REVIEW_SYNC', { workspace: String(workspace), connectionId: String(connectionId), accountId, locationId }, { jobId, attempts: 3, backoff: { type: 'exponential', delay: 60_000 } });
   } catch (error) {
@@ -26,4 +26,5 @@ export async function enqueueReviewSync({ workspace, connectionId, accountId, lo
     throw error;
   }
 }
+export const reviewSyncJobId = ({ workspace, connectionId, accountId, locationId }) => `review-sync-${workspace}-${connectionId}-${accountId}-${locationId}`;
 export async function closeJobQueue(){if(queue){await queue.close();queue=null;}}
