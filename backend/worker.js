@@ -42,7 +42,12 @@ if (!redis) {
         if (job.data.googleReviewId && review.reviewId !== job.data.googleReviewId) return { status: 'SKIPPED', reasonCode: 'review_identity_mismatch' };
         return processAutomaticReviewReply({ reviewId: job.data.googleReviewDocumentId, workspaceId: job.data.workspace, userId: business.owner, mode: 'DRY_RUN', draftOnly: !automaticPublishingEnabled() });
       }
-      if (job.name === 'REVIEW_POLLING') return enqueueDiscoveredReviewSync();
+      if (job.name === 'REVIEW_POLLING') {
+        console.info('Review polling execution started', { jobId: job.id });
+        const result = await enqueueDiscoveredReviewSync();
+        console.info('Review polling execution completed', { jobId: job.id, targets: result.targets, jobs: result.jobs.length, failures: result.failures?.length ?? 0 });
+        return result;
+      }
       if (job.name === 'REVIEW_SYNC') {
         if (!googleConnection) return { status: 'SKIPPED', reasonCode: 'google_not_configured' };
         const record = await GoogleConnection.findOne({ _id: job.data.connectionId, workspace: job.data.workspace, credentials: { $exists: true }, disconnectPending: { $ne: true }, reconnectRequired: { $ne: true } }).select('_id user workspace').lean();

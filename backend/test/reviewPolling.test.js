@@ -10,6 +10,7 @@ test('review polling is disabled unless explicitly enabled and validates interva
   assert.equal(pollingEnabled({}), false);
   assert.equal(pollingEnabled({ REVIEW_POLLING_ENABLED: 'true' }), true);
   assert.equal(pollingIntervalMs({ REVIEW_POLLING_INTERVAL_MS: '1000' }), 900000);
+  assert.equal(pollingIntervalMs({ REVIEW_POLLING_INTERVAL_MS: '30000' }), 30000);
   assert.equal(pollingIntervalMs({ REVIEW_POLLING_INTERVAL_MS: '120000' }), 120000);
 });
 
