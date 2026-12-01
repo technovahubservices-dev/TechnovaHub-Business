@@ -7,6 +7,7 @@ import { enqueueReviewProcessing, enqueueReviewSync } from './jobQueue.js';
 import { googleReviewsClient } from './googleReviewsClient.js';
 import ReviewSyncHistory from '../models/ReviewSyncHistory.js';
 import mongoose from 'mongoose';
+import WorkspaceAISettings from '../models/WorkspaceAISettings.js';
 
 const safeCode = (error) => {
   const status = error?.response?.status;
@@ -21,6 +22,7 @@ export async function discoverPollableLocations() {
   const results = [];
   for (const link of links) {
     if (!mongoose.isObjectIdOrHexString(link.workspace) || !mongoose.isObjectIdOrHexString(link.googleConnection)) continue;
+    if (!await WorkspaceAISettings.exists({ workspace: link.workspace, syncEnabled: true })) continue;
     let connection;
     try {
       connection = await GoogleConnection.findOne({ _id: link.googleConnection, workspace: link.workspace, credentials: { $exists: true }, disconnectPending: { $ne: true }, reconnectRequired: { $ne: true } }).select('_id user workspace').lean();

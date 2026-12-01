@@ -28,6 +28,10 @@ export async function processAutomaticReviewReply({ reviewId, workspaceId, userI
   if (!review) return { status: 'SKIPPED_INELIGIBLE', reasonCode: 'review_not_found' };
   if (review.workspace && String(review.workspace) !== String(workspaceId)) return { status: 'SKIPPED_INELIGIBLE', reasonCode: 'workspace_mismatch' };
   const settings = await WorkspaceAISettings.findOne({ workspace: workspaceId }).lean();
+  if (settings && settings.aiDraftGenerationEnabled === false) {
+    await AutomaticReviewReplyProcessing.create({ workspace: workspaceId, accountId: review.accountId, locationId: review.locationId, reviewId: review.reviewId, mode, status: 'SKIPPED_INELIGIBLE', reasonCode: 'ai_generation_disabled' });
+    return { eligible: false, draftEligible: false, automaticEligible: false, workspaceId, reviewId: review.reviewId, status: 'SKIPPED_INELIGIBLE', reasonCode: 'ai_generation_disabled' };
+  }
   const draft = await ReviewReplyDraft.findOne({ workspace: workspaceId, accountId: review.accountId, locationId: review.locationId, reviewId: review.reviewId }).sort('-createdAt').lean();
   const decision = evaluateReviewEligibility({ workspaceId, review, settings, existingDraft: draft });
   const draftOnlyEligible = decision.reasonCode === 'automation_disabled' && decision.draftEligible;

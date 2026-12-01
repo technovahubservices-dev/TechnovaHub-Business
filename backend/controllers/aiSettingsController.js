@@ -9,6 +9,7 @@ import { processAutomaticReviewReply } from '../services/automaticReviewReplySer
 
 const safe = (doc) => ({
   workspace: doc.workspace, reviewReplyMode: doc.reviewReplyMode, automaticRepliesEnabled: doc.automaticRepliesEnabled,
+  syncEnabled: doc.syncEnabled, aiDraftGenerationEnabled: doc.aiDraftGenerationEnabled,
   eligibleRatings: doc.eligibleRatings, excludedReviewConditions: doc.excludedReviewConditions,
   replyTone: doc.replyTone, businessContext: doc.businessContext, consentStatus: doc.consentStatus,
   enabledAt: doc.enabledAt, disabledAt: doc.disabledAt, updatedAt: doc.updatedAt,
@@ -35,6 +36,8 @@ export function createAISettingsController() {
     update: async (req, res) => {
       if (req.workspace.role !== 'business_owner') return res.status(403).json({ error: 'Workspace owner access is required.' });
       const body = req.body ?? {}; const automatic = body.reviewReplyMode === 'AUTOMATIC' || body.automaticRepliesEnabled === true;
+      if (body.syncEnabled !== undefined && typeof body.syncEnabled !== 'boolean') return res.status(400).json({ error: 'syncEnabled must be boolean.' });
+      if (body.aiDraftGenerationEnabled !== undefined && typeof body.aiDraftGenerationEnabled !== 'boolean') return res.status(400).json({ error: 'aiDraftGenerationEnabled must be boolean.' });
       if (body.reviewReplyMode !== undefined && !['SUGGESTIONS_ONLY', 'AUTOMATIC'].includes(body.reviewReplyMode)) return res.status(400).json({ error: 'Invalid review reply mode.' });
       const ratings = body.eligibleRatings;
       if (ratings !== undefined && (!Array.isArray(ratings) || !ratings.length || ratings.some((v) => !Number.isInteger(v) || v < 1 || v > 5))) return res.status(400).json({ error: 'Eligible ratings must contain integers from 1 to 5.' });
@@ -44,6 +47,8 @@ export function createAISettingsController() {
       if (automatic && body.consent !== true) return res.status(400).json({ error: 'Explicit consent is required to enable automatic replies.', code: 'consent_required' });
       const id = workspace(req); const now = new Date(); const update = { updatedBy: req.user._id };
       if (body.reviewReplyMode !== undefined) update.reviewReplyMode = body.reviewReplyMode;
+      if (body.syncEnabled !== undefined) update.syncEnabled = body.syncEnabled;
+      if (body.aiDraftGenerationEnabled !== undefined) update.aiDraftGenerationEnabled = body.aiDraftGenerationEnabled;
       if (ratings !== undefined) update.eligibleRatings = ratings;
       for (const key of ['excludedReviewConditions', 'replyTone', 'businessContext']) if (body[key] !== undefined) update[key] = body[key];
       update.automaticRepliesEnabled = automatic;

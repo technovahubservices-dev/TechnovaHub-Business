@@ -8,6 +8,8 @@ const schema = new mongoose.Schema({
   workspace: { type: mongoose.Schema.Types.ObjectId, ref: 'Business', required: true, unique: true, index: true },
   reviewReplyMode: { type: String, enum: REVIEW_REPLY_MODES, default: 'SUGGESTIONS_ONLY' },
   automaticRepliesEnabled: { type: Boolean, default: false },
+  syncEnabled: { type: Boolean, default: false },
+  aiDraftGenerationEnabled: { type: Boolean, default: true },
   eligibleRatings: { type: [Number], default: [4, 5], validate: { validator: (v) => v.length > 0 && v.every((n) => Number.isInteger(n) && n >= 1 && n <= 5) } },
   excludedReviewConditions: { type: [String], default: ['negative', 'empty', 'sensitive'] },
   replyTone: { type: String, enum: REPLY_TONES, default: 'FRIENDLY' },
