@@ -51,4 +51,18 @@ export async function getFailedJobDiagnostics(limit = 10) {
     errorMessage: sanitizeJobError(job.failedReason?.message ?? job.failedReason),
   }));
 }
+export async function getReviewPollingSchedulerMetadata(suppliedQueue) {
+  const q = suppliedQueue ?? await getJobQueue();
+  if (!q?.getJobScheduler) return null;
+  const scheduler = await q.getJobScheduler('review-polling');
+  if (!scheduler) return null;
+  return {
+    id: scheduler.key ?? scheduler.id ?? 'review-polling',
+    name: scheduler.name,
+    next: scheduler.next,
+    every: scheduler.every,
+    pattern: scheduler.pattern,
+    iterationCount: scheduler.iterationCount,
+  };
+}
 export async function closeJobQueue(){if(queue){await queue.close();queue=null;}}

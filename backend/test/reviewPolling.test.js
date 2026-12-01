@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { pollingEnabled, pollingIntervalMs } from '../services/reviewPollingScheduler.js';
+import { configureReviewPolling, pollingEnabled, pollingIntervalMs } from '../services/reviewPollingScheduler.js';
 import { reviewProcessingJobId, automaticPublishingJobId, reviewSyncJobId } from '../services/jobQueue.js';
 import GoogleLocationLink from '../models/GoogleLocationLink.js';
 import { discoverPollableLocations } from '../services/backgroundReviewSyncService.js';
-import { enqueueReviewSync, getJobQueueCounts, reviewSyncJobPayload, sanitizeJobError } from '../services/jobQueue.js';
+import { enqueueReviewSync, getJobQueueCounts, getReviewPollingSchedulerMetadata, reviewSyncJobPayload, sanitizeJobError } from '../services/jobQueue.js';
 
 test('review polling is disabled unless explicitly enabled and validates interval', () => {
   assert.equal(pollingEnabled({}), false);
@@ -12,6 +12,16 @@ test('review polling is disabled unless explicitly enabled and validates interva
   assert.equal(pollingIntervalMs({ REVIEW_POLLING_INTERVAL_MS: '1000' }), 900000);
   assert.equal(pollingIntervalMs({ REVIEW_POLLING_INTERVAL_MS: '30000' }), 30000);
   assert.equal(pollingIntervalMs({ REVIEW_POLLING_INTERVAL_MS: '120000' }), 120000);
+});
+
+test('scheduler registration does not provide an explicit custom job ID', async () => {
+  let captured;
+  const queue = { upsertJobScheduler: async (...args) => { captured = args; return { id: 'review-polling' }; } };
+  await configureReviewPolling({ queue, env: { REVIEW_POLLING_ENABLED: 'true', REVIEW_POLLING_INTERVAL_MS: '30000' } });
+  assert.equal(captured[0], 'review-polling');
+  assert.equal(captured[1].every, 30000);
+  assert.equal(captured[2].name, 'REVIEW_POLLING');
+  assert.equal(Object.hasOwn(captured[2].opts, 'jobId'), false);
 });
 
 test('review processing jobs use deterministic credential-free IDs', () => {
@@ -65,5 +75,18 @@ test('failed-job diagnostics sanitize provider details', () => {
   const message = sanitizeJobError('request https://example.test/x bearer secret redis://user:pass@host:6379');
   assert.doesNotMatch(message, /secret|user:pass|example\.test/);
   assert.match(message, /\[endpoint\]|\[redacted\]/);
+});
+
+test('scheduler metadata diagnostic returns safe fields and handles missing metadata', async () => {
+  const queue = { getJobScheduler: async () => ({ key: 'review-polling', name: 'REVIEW_POLLING', next: 123, every: 30000, pattern: undefined, iterationCount: 2, data: { secret: 'hidden' } }) };
+  assert.deepEqual(await getReviewPollingSchedulerMetadata(queue), { id: 'review-polling', name: 'REVIEW_POLLING', next: 123, every: 30000, pattern: undefined, iterationCount: 2 });
+  assert.equal(await getReviewPollingSchedulerMetadata({ getJobScheduler: async () => undefined }), null);
+});
+
+test('scheduler metadata diagnostic propagates Redis errors for the worker startup guard', async () => {
+  await assert.rejects(
+    () => getReviewPollingSchedulerMetadata({ getJobScheduler: async () => { throw Object.assign(new Error('redis unavailable'), { code: 'ECONNREFUSED' }); } }),
+    (error) => error.code === 'ECONNREFUSED'
+  );
 });
 

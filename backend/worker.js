@@ -7,7 +7,7 @@ import GoogleReview from './models/GoogleReview.js';
 import ScheduledAction from './models/ScheduledAction.js';
 import { processAutomaticReviewReply } from './services/automaticReviewReplyService.js';
 import { configureReviewPolling } from './services/reviewPollingScheduler.js';
-import { getFailedJobDiagnostics, getJobQueueCounts, redisOptions } from './services/jobQueue.js';
+import { getFailedJobDiagnostics, getJobQueueCounts, getReviewPollingSchedulerMetadata, redisOptions } from './services/jobQueue.js';
 import { readGoogleConfig } from './config/google.js';
 import { createGoogleConnectionService } from './services/googleConnectionService.js';
 import { synchronizeLinkedLocation, enqueueDiscoveredReviewSync } from './services/backgroundReviewSyncService.js';
@@ -31,6 +31,13 @@ if (!redis) {
     console.info('Worker starting', { queue: queueName, redisConfigured: true });
     await connectDatabase(process.env.MONGODB_URI);
     await configureReviewPolling();
+    try {
+      const scheduler = await getReviewPollingSchedulerMetadata();
+      if (scheduler) console.info('Review polling scheduler metadata', scheduler);
+      else console.info('Review polling scheduler metadata unavailable', { schedulerId: 'review-polling', reason: 'not_found' });
+    } catch (error) {
+      console.warn('Review polling scheduler metadata unavailable', { schedulerId: 'review-polling', errorName: error?.name, code: error?.code ?? 'scheduler_metadata_unavailable' });
+    }
     const googleConfig = readGoogleConfig();
     const googleConnection = googleConfig ? createGoogleConnectionService(googleConfig) : null;
     const worker = new Worker(queueName, async (job) => {
