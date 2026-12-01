@@ -16,8 +16,16 @@ const errorCode = (error) => {
   if (status >= 500) return 'provider_unavailable';
   return 'provider_failed';
 };
-const providerStatus = (error) => Number.isInteger(error?.response?.status) ? error.response.status : undefined;
-const providerCode = (error) => typeof error?.code === 'string' ? error.code : typeof error?.response?.data?.error?.status === 'string' ? error.response.data.error.status : undefined;
+const providerStatus = (error) => {
+  const status = error?.response?.status ?? error?.status ?? error?.cause?.response?.status;
+  return Number.isInteger(status) ? status : undefined;
+};
+const providerCode = (error) => {
+  const googleError = error?.response?.data?.error ?? error?.cause?.response?.data?.error;
+  return typeof googleError?.status === 'string' ? googleError.status
+    : typeof googleError?.code === 'string' ? googleError.code
+      : typeof error?.code === 'string' ? error.code : undefined;
+};
 
 export function createGoogleReviewSyncController(connection, reviews = googleReviewsClient) {
   return async (req, res) => {
