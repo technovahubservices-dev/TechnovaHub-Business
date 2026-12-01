@@ -1,0 +1,60 @@
+import { randomUUID } from 'node:crypto';
+import mongoose from 'mongoose';
+import ReviewProcessingClaim from '../models/ReviewProcessingClaim.js';
+
+export const CLAIM_TTL_MS = 5 * 60_000;
+const localClaims = new Map();
+
+const keyFor = ({ workspace, accountId, locationId, reviewId, operationVersion = 'v1' }) =>
+  `${workspace}:${accountId}:${locationId}:${reviewId}:${operationVersion}`;
+
+export async function acquireReviewProcessingClaim(identity, { owner = randomUUID(), ttlMs = CLAIM_TTL_MS } = {}) {
+  const operationKey = keyFor(identity);
+  const now = new Date();
+  const claimExpiresAt = new Date(now.getTime() + ttlMs);
+  const token = randomUUID();
+  if (mongoose.connection.readyState !== 1) {
+    const existing = localClaims.get(operationKey);
+    if (existing && existing.claimExpiresAt > now && existing.status === 'PROCESSING') return null;
+    const claim = { ...identity, operationKey, owner, token, status: 'PROCESSING', attemptCount: 1, claimedAt: now, claimExpiresAt };
+    localClaims.set(operationKey, claim);
+    return claim;
+  }
+  try {
+    return await ReviewProcessingClaim.findOneAndUpdate(
+      { operationKey, $or: [{ claimExpiresAt: { $lte: now } }, { status: { $in: ['GENERATED', 'SKIPPED', 'FAILED', 'RECOVERABLE'] } }] },
+      { $set: { ...identity, operationKey, owner, token, status: 'PROCESSING', claimedAt: now, claimExpiresAt, completedAt: null, lastErrorCode: null }, $inc: { attemptCount: 1 } },
+      { upsert: true, returnDocument: 'after', setDefaultsOnInsert: true, runValidators: true },
+    ).lean();
+  } catch (error) {
+    if (error?.code === 11000) return null;
+    throw error;
+  }
+}
+
+export async function finishReviewProcessingClaim(claim, status, changes = {}) {
+  const filter = { operationKey: claim.operationKey, owner: claim.owner, token: claim.token, status: 'PROCESSING' };
+  if (mongoose.connection.readyState !== 1) {
+    const current = localClaims.get(claim.operationKey);
+    if (!current || current.owner !== claim.owner || current.token !== claim.token || current.status !== 'PROCESSING') return false;
+    localClaims.set(claim.operationKey, { ...current, ...changes, status, completedAt: new Date() });
+    return true;
+  }
+  const result = await ReviewProcessingClaim.updateOne(filter, { $set: { ...changes, status, completedAt: new Date() }, $unset: { claimExpiresAt: 1 } });
+  return result.matchedCount === 1;
+}
+
+export async function releaseReviewProcessingClaim(claim, status = 'RECOVERABLE', changes = {}) {
+  return finishReviewProcessingClaim(claim, status, changes);
+}
+
+export function renewReviewProcessingClaim(claim, ttlMs = CLAIM_TTL_MS) {
+  const claimExpiresAt = new Date(Date.now() + ttlMs);
+  if (mongoose.connection.readyState !== 1) {
+    const current = localClaims.get(claim.operationKey);
+    if (!current || current.owner !== claim.owner || current.token !== claim.token) return Promise.resolve(false);
+    current.claimExpiresAt = claimExpiresAt;
+    return Promise.resolve(true);
+  }
+  return ReviewProcessingClaim.updateOne({ operationKey: claim.operationKey, owner: claim.owner, token: claim.token, status: 'PROCESSING' }, { $set: { claimExpiresAt } }).then((result) => result.matchedCount === 1);
+}

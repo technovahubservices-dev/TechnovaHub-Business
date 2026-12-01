@@ -1,0 +1,25 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { pollingEnabled, pollingIntervalMs } from '../services/reviewPollingScheduler.js';
+import { reviewProcessingJobId, automaticPublishingJobId } from '../services/jobQueue.js';
+
+test('review polling is disabled unless explicitly enabled and validates interval', () => {
+  assert.equal(pollingEnabled({}), false);
+  assert.equal(pollingEnabled({ REVIEW_POLLING_ENABLED: 'true' }), true);
+  assert.equal(pollingIntervalMs({ REVIEW_POLLING_INTERVAL_MS: '1000' }), 900000);
+  assert.equal(pollingIntervalMs({ REVIEW_POLLING_INTERVAL_MS: '120000' }), 120000);
+});
+
+test('review processing jobs use deterministic credential-free IDs', () => {
+  const input = { workspace: 'w', accountId: 'a', locationId: 'l', googleReviewId: 'r', googleReviewDocumentId: 'd' };
+  assert.equal(reviewProcessingJobId(input), reviewProcessingJobId({ ...input }));
+  assert.match(reviewProcessingJobId(input), /^review-processing:w:a:l:r:d:v1$/);
+  assert.doesNotMatch(reviewProcessingJobId(input), /token|secret|Bearer/i);
+});
+
+test('automatic publishing preparation IDs retain both review identities and the draft', () => {
+  const identity = { workspace: 'w', accountId: 'a', locationId: 'l', googleReviewId: 'google-r', googleReviewDocumentId: 'mongo-r', draftId: 'draft-1' };
+  assert.equal(automaticPublishingJobId(identity), automaticPublishingJobId({ ...identity }));
+  assert.match(automaticPublishingJobId(identity), /^automatic-review-publish:w:a:l:google-r:mongo-r:draft-1:v1$/);
+  assert.doesNotMatch(automaticPublishingJobId(identity), /token|secret|Bearer/i);
+});

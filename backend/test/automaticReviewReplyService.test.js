@@ -32,17 +32,39 @@ test('processing safely skips disabled, suggestions-only, consent and ineligible
   commonMocks(t, review, settings({ eligibleRatings: [4] }));
   result = await processAutomaticReviewReply({ reviewId: reviewObjectId, workspaceId: workspace, userId: 'owner', ai: { generate: async () => { throw new Error('must not call'); } } });
   assert.equal(result.reasonCode, 'rating_not_eligible');
+  assert.equal(result.draftEligible, true);
 });
 
 test('eligible processing creates a draft, records history and never publishes', async (t) => {
-  commonMocks(t);
   let createdDraft; const history = [];
   t.mock.method(ReviewReplyDraft, 'create', async (value) => { createdDraft = { ...value, _id: 'draft-1' }; return createdDraft; });
   t.mock.method(AutomaticReviewReplyProcessing, 'create', async (value) => { history.push(value); return value; });
   const notifications = [];
-  const result = await processAutomaticReviewReply({ reviewId: reviewObjectId, workspaceId: workspace, userId: 'owner', notify: async () => null, ai: { generate: async () => JSON.stringify({ content: 'Thank you for your kind review.' }) } });
+  let prompt;
+  commonMocks(t, review, settings({ businessContext: 'Family-owned bakery; do not invent product claims.' }));
+  const result = await processAutomaticReviewReply({ reviewId: reviewObjectId, workspaceId: workspace, userId: 'owner', notify: async () => null, ai: { generate: async (value) => { prompt = value; return JSON.stringify({ content: 'Thank you for your kind review.' }); } } });
   assert.equal(result.status, 'GENERATED'); assert.equal(createdDraft.status, 'GENERATED'); assert.equal(createdDraft.workspace, workspace); assert.equal(history[0].status, 'GENERATED'); assert.equal(history[0].workspace, workspace); assert.equal(history[0].reviewId, review.reviewId); assert.equal(notifications.length, 0);
   assert.equal(typeof result.draftId, 'string');
+  assert.match(prompt, /Tone: FRIENDLY/);
+  assert.match(prompt, /Family-owned bakery/);
+});
+
+test('policy decisions distinguish approval-required ratings and sensitive reviews', async (t) => {
+  const { evaluateReviewEligibility } = await import('../services/reviewReplyEligibilityService.js');
+  const automatic = settings({ eligibleRatings: [4, 5], excludedReviewConditions: ['negative'] });
+  const forRating = (rating, reviewText = 'The visit was fine.') => ({ ...review, rating, reviewText });
+  assert.equal(evaluateReviewEligibility({ workspaceId: workspace, review: forRating(5), settings: automatic }).automaticEligible, true);
+  assert.equal(evaluateReviewEligibility({ workspaceId: workspace, review: forRating(4), settings: automatic }).automaticEligible, true);
+  for (const rating of [1, 2, 3]) {
+    const decision = evaluateReviewEligibility({ workspaceId: workspace, review: forRating(rating), settings: automatic });
+    assert.equal(decision.draftEligible, true);
+    assert.equal(decision.automaticEligible, false);
+    assert.equal(decision.approvalRequired, true);
+  }
+  const sensitiveDecision = evaluateReviewEligibility({ workspaceId: workspace, review: forRating(5, 'This is a lawsuit and requires a lawyer.'), settings: automatic });
+  assert.equal(sensitiveDecision.reasonCode, 'human_review_required');
+  assert.equal(sensitiveDecision.approvalRequired, true);
+  assert.equal(evaluateReviewEligibility({ workspaceId: workspace, review: forRating(5), settings: settings({ consentStatus: 'REVOKED' }) }).reasonCode, 'consent_missing');
 });
 
 test('generation failure, existing drafts, duplicate and concurrent processing are safe', async (t) => {

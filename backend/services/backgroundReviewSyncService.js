@@ -1,0 +1,100 @@
+import GoogleLocationLink from '../models/GoogleLocationLink.js';
+import GoogleConnection from '../models/GoogleConnection.js';
+import Business from '../models/Business.js';
+import GoogleReview from '../models/GoogleReview.js';
+import { acquireLock, releaseLock, ReviewSyncLockError } from './reviewSyncLockService.js';
+import { enqueueReviewProcessing, enqueueReviewSync } from './jobQueue.js';
+import { googleReviewsClient } from './googleReviewsClient.js';
+import ReviewSyncHistory from '../models/ReviewSyncHistory.js';
+
+const safeCode = (error) => {
+  const status = error?.response?.status;
+  if (status === 429) return 'rate_limited';
+  if (status === 401 || status === 403) return 'reauthorization_required';
+  if (status >= 500) return 'provider_unavailable';
+  return 'sync_failed';
+};
+
+export async function discoverPollableLocations() {
+  const links = await GoogleLocationLink.find({ status: 'linked' }).select('workspace googleConnection accountResource locationResource').lean();
+  const results = [];
+  for (const link of links) {
+    const connection = await GoogleConnection.findOne({ _id: link.googleConnection, workspace: link.workspace, credentials: { $exists: true }, disconnectPending: { $ne: true }, reconnectRequired: { $ne: true } }).select('_id user workspace').lean();
+    if (!connection) continue;
+    const owner = await Business.findById(link.workspace).select('owner').lean();
+    if (!owner) continue;
+    const [, accountId, locationId] = link.locationResource.match(/^accounts\/([^/]+)\/locations\/([^/]+)$/) || [];
+    if (!accountId || !locationId) continue;
+    results.push({ workspace: link.workspace, connectionId: connection._id, userId: connection.user, accountId, locationId });
+  }
+  return results;
+}
+
+export async function enqueueDiscoveredReviewSync() {
+  const targets = await discoverPollableLocations();
+  const jobs = [];
+  for (const target of targets) {
+    const job = await enqueueReviewSync(target);
+    if (job) jobs.push(job);
+  }
+  return { targets: targets.length, jobs };
+}
+
+export async function synchronizeLinkedLocation({ target, connection, reviews = googleReviewsClient }) {
+  const lockTarget = { workspace: target.workspace, googleConnection: target.connectionId, accountId: target.accountId, locationId: target.locationId };
+  let lock;
+  try { lock = await acquireLock(lockTarget); } catch (error) { if (error instanceof ReviewSyncLockError) return { status: 'SKIPPED', code: 'sync_already_running' }; throw error; }
+  const counts = { totalFetched: 0, createdCount: 0, updatedCount: 0, unchangedCount: 0 };
+  let history;
+  try {
+    history = await ReviewSyncHistory.create({
+      workspace: target.workspace,
+      googleConnection: target.connectionId,
+      accountId: target.accountId,
+      locationId: target.locationId,
+      startedAt: new Date(),
+      status: 'RUNNING',
+      ...counts,
+      paginationComplete: false,
+    });
+  } catch (error) {
+    try { await releaseLock({ ...lockTarget, owner: lock.owner }); } catch (cleanupError) { console.error('Background review sync lock release failed', { code: cleanupError?.code ?? 'cleanup_failed' }); }
+    throw error;
+  }
+  const finalize = async (status, code, paginationComplete) => {
+    try {
+      await ReviewSyncHistory.updateOne({ _id: history._id, status: 'RUNNING' }, { $set: { ...counts, status, completedAt: new Date(), paginationComplete, ...(code ? { errorCode: code } : {}) } });
+    } catch (error) {
+      console.error('Background review sync history update failed', { code: error?.code ?? 'history_update_failed' });
+    }
+  };
+  try {
+    const result = await connection.withAccessToken(target.userId, async (token) => {
+      let pageToken;
+      do {
+        const page = await reviews.list(token, `accounts/${target.accountId}/locations/${target.locationId}`, { pageSize: 50, pageToken, orderBy: 'updateTime desc' });
+        for (const item of page.reviews ?? []) {
+          const reviewId = item.name?.split('/').at(-1);
+          if (!reviewId) continue;
+          counts.totalFetched += 1;
+          const values = { workspace: target.workspace, googleConnection: target.connectionId, accountId: target.accountId, locationId: target.locationId, reviewId, reviewerName: item.reviewer?.displayName ?? null, rating: item.starRating, reviewText: item.comment ?? '', createTime: item.createTime ? new Date(item.createTime) : undefined, updateTime: item.updateTime ? new Date(item.updateTime) : undefined, reply: item.reviewReply ? { comment: item.reviewReply.comment, updateTime: item.reviewReply.updateTime, state: item.reviewReply.reviewReplyState } : null, lastSyncedAt: new Date() };
+          const existing = await GoogleReview.findOne({ workspace: target.workspace, accountId: target.accountId, locationId: target.locationId, reviewId }).lean();
+          if (!existing) { const created = await GoogleReview.create(values); counts.createdCount += 1; await enqueueReviewProcessing({ workspace: target.workspace, accountId: target.accountId, locationId: target.locationId, googleReviewId: reviewId, googleReviewDocumentId: created._id }); }
+          else { const changed = existing.updateTime?.getTime?.() !== values.updateTime?.getTime?.() || existing.reviewText !== values.reviewText || existing.reply?.comment !== values.reply?.comment; await GoogleReview.updateOne({ _id: existing._id }, { $set: values }); changed ? counts.updatedCount += 1 : counts.unchangedCount += 1; }
+        }
+        pageToken = page.nextPageToken;
+      } while (pageToken);
+      return counts;
+    }, { workspace: target.workspace, connectionId: String(target.connectionId) });
+    if (result.connectionStatus) { await finalize(counts.totalFetched ? 'PARTIAL' : 'FAILED', result.connectionStatus, false); return { status: counts.totalFetched ? 'PARTIAL' : 'FAILED', code: result.connectionStatus, ...counts }; }
+    if (result.providerError) { const code = safeCode(result.providerError); await finalize(counts.totalFetched ? 'PARTIAL' : 'FAILED', code, false); return { status: counts.totalFetched ? 'PARTIAL' : 'FAILED', code, ...counts }; }
+    await finalize('SUCCESS', undefined, true);
+    return { status: 'SUCCESS', ...counts };
+  } catch (error) {
+    const code = safeCode(error); const status = counts.totalFetched ? 'PARTIAL' : 'FAILED';
+    await finalize(status, code, false);
+    return { status, code, ...counts };
+  } finally {
+    try { await releaseLock({ ...lockTarget, owner: lock.owner }); } catch (error) { console.error('Background review sync lock release failed', { code: error?.code ?? 'cleanup_failed' }); }
+  }
+}

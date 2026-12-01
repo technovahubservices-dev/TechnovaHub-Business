@@ -1,4 +1,87 @@
-import dotenv from 'dotenv'; import {Worker} from 'bullmq'; import ScheduledAction from './models/ScheduledAction.js'; import {redisOptions} from './services/jobQueue.js';
+import dotenv from 'dotenv';
+import mongoose from 'mongoose';
+import { Worker } from 'bullmq';
+import { connectDatabase, disconnectDatabase } from './config/db.js';
+import Business from './models/Business.js';
+import GoogleReview from './models/GoogleReview.js';
+import ScheduledAction from './models/ScheduledAction.js';
+import { processAutomaticReviewReply } from './services/automaticReviewReplyService.js';
+import { configureReviewPolling } from './services/reviewPollingScheduler.js';
+import { redisOptions } from './services/jobQueue.js';
+import { readGoogleConfig } from './config/google.js';
+import { createGoogleConnectionService } from './services/googleConnectionService.js';
+import { synchronizeLinkedLocation, enqueueDiscoveredReviewSync } from './services/backgroundReviewSyncService.js';
+import GoogleConnection from './models/GoogleConnection.js';
+import { automaticPublishingEnabled, recordPublishingDisabled } from './services/automaticReviewReplyEligibilityService.js';
+import { runAutomaticReviewPublishingShadow } from './services/automaticReviewPublishingShadowService.js';
+import { publishAutomaticReviewReply } from './services/automaticReviewPublishingService.js';
+
 dotenv.config();
-const queueName = process.env.JOB_QUEUE_NAME??'technovahub-actions';
-if(!redisOptions()){console.error('REDIS_URL is required for the worker.');process.exitCode=1;}else{console.info('Worker starting',{queue:queueName,redisConfigured:true});const worker=new Worker(queueName,async(job)=>{const action=await ScheduledAction.findById(job.data.scheduledActionId);if(!action||action.status==='CANCELLED')return;if(action.actionType==='GOOGLE_POST_PUBLICATION')throw new Error('Automatic Google publishing is disabled.');await ScheduledAction.updateOne({_id:action._id},{status:'COMPLETED',completedAt:new Date(),$inc:{attempts:1}});},{connection:redisOptions()});worker.on('failed',async(job)=>{if(job)await ScheduledAction.updateOne({_id:job.data.scheduledActionId},{status:'FAILED',lastError:'Scheduled action failed.',$inc:{attempts:1}});});worker.on('error',(error)=>console.error('BullMQ worker error',{name:error.name,code:error.code??'worker_error'}));void worker.waitUntilReady().then(()=>console.info('BullMQ worker ready',{queue:queueName})).catch((error)=>console.error('BullMQ worker unavailable',{queue:queueName,name:error.name,code:error.code??'redis_unavailable'}));const shutdown=async()=>worker.close();process.on('SIGTERM',shutdown);process.on('SIGINT',shutdown);}
+const redis = redisOptions();
+const queueName = process.env.JOB_QUEUE_NAME ?? 'technovahub-actions';
+
+if (!redis) {
+  console.error('REDIS_URL is required for the worker.');
+  process.exitCode = 1;
+} else if (!process.env.MONGODB_URI) {
+  console.error('MONGODB_URI is required for the worker.');
+  process.exitCode = 1;
+} else {
+  const run = async () => {
+    console.info('Worker starting', { queue: queueName, redisConfigured: true });
+    await connectDatabase(process.env.MONGODB_URI);
+    await configureReviewPolling();
+    const googleConfig = readGoogleConfig();
+    const googleConnection = googleConfig ? createGoogleConnectionService(googleConfig) : null;
+    const worker = new Worker(queueName, async (job) => {
+      if (job.name === 'REVIEW_PROCESSING') {
+        const review = await GoogleReview.findOne({ _id: job.data.googleReviewDocumentId, workspace: job.data.workspace }).select('workspace reviewId').lean();
+        if (!review) return { status: 'SKIPPED', reasonCode: 'review_not_found' };
+        const business = await Business.findById(job.data.workspace).select('owner').lean();
+        if (!business) return { status: 'SKIPPED', reasonCode: 'workspace_not_found' };
+        if (job.data.googleReviewId && review.reviewId !== job.data.googleReviewId) return { status: 'SKIPPED', reasonCode: 'review_identity_mismatch' };
+        return processAutomaticReviewReply({ reviewId: job.data.googleReviewDocumentId, workspaceId: job.data.workspace, userId: business.owner, mode: 'DRY_RUN' });
+      }
+      if (job.name === 'REVIEW_POLLING') return enqueueDiscoveredReviewSync();
+      if (job.name === 'REVIEW_SYNC') {
+        if (!googleConnection) return { status: 'SKIPPED', reasonCode: 'google_not_configured' };
+        const record = await GoogleConnection.findOne({ _id: job.data.connectionId, workspace: job.data.workspace, credentials: { $exists: true }, disconnectPending: { $ne: true }, reconnectRequired: { $ne: true } }).select('_id user workspace').lean();
+        if (!record) return { status: 'SKIPPED', reasonCode: 'connection_unavailable' };
+        return synchronizeLinkedLocation({ target: { ...job.data, userId: record.user }, connection: googleConnection });
+      }
+      if (job.name === 'AUTOMATIC_REVIEW_PUBLISH_PREPARE') {
+        const identity = { workspace: job.data.workspace, accountId: job.data.accountId, locationId: job.data.locationId, googleReviewId: job.data.googleReviewId, googleReviewDocumentId: job.data.googleReviewDocumentId, draftId: job.data.draftId, policyVersion: job.data.policyVersion ?? 'v1' };
+        if (!mongoose.isObjectIdOrHexString(identity.googleReviewDocumentId) || !mongoose.isObjectIdOrHexString(identity.draftId) || typeof identity.googleReviewId !== 'string' || !identity.googleReviewId.trim()) return { status: 'SKIPPED', reasonCode: 'malformed_review_identity' };
+        if (!automaticPublishingEnabled()) return recordPublishingDisabled({ ...identity, reviewId: identity.googleReviewId, draft: identity.draftId });
+        const { enqueueAutomaticPublishingExecution } = await import('./services/jobQueue.js');
+        const reviewForOperation = await GoogleReview.findOne({ _id: identity.googleReviewDocumentId, workspace: identity.workspace }).select('_id reviewId googleConnection accountId locationId').lean();
+        if (!reviewForOperation || reviewForOperation.reviewId !== identity.googleReviewId || reviewForOperation.accountId !== identity.accountId || reviewForOperation.locationId !== identity.locationId) return { status: 'SKIPPED', reasonCode: 'review_identity_mismatch' };
+        const draftForOperation = await (await import('./models/ReviewReplyDraft.js')).default.findOne({ _id: identity.draftId, workspace: identity.workspace, googleConnection: reviewForOperation.googleConnection, accountId: identity.accountId, locationId: identity.locationId, reviewId: identity.googleReviewId }).select('_id').lean();
+        if (!draftForOperation) return { status: 'SKIPPED', reasonCode: 'draft_identity_mismatch' };
+        const operationKey = [identity.workspace, identity.accountId, identity.locationId, identity.googleReviewId, identity.draftId, identity.policyVersion].join(':');
+        const operation = await (await import('./models/AutomaticReviewPublishingOperation.js')).default.findOneAndUpdate({ operationKey }, { $setOnInsert: { workspace: identity.workspace, accountId: identity.accountId, locationId: identity.locationId, reviewId: identity.googleReviewId, draft: identity.draftId, googleConnection: reviewForOperation.googleConnection, policyVersion: identity.policyVersion, operationKey, status: 'ELIGIBILITY_CHECK' } }, { upsert: true, returnDocument: 'after' }).lean();
+        await enqueueAutomaticPublishingExecution({ operationId: operation._id, workspace: identity.workspace });
+        return { status: 'QUEUED', operationId: operation._id };
+      }
+      if (job.name === 'AUTOMATIC_REVIEW_PUBLISH') return publishAutomaticReviewReply({ operationId: job.data.operationId, workspaceId: job.data.workspace, connectionService: googleConnection });
+      if (job.name === 'AUTOMATIC_REVIEW_PUBLISH_SHADOW') return runAutomaticReviewPublishingShadow({ operationId: job.data.operationId, workspaceId: job.data.workspace });
+      const action = await ScheduledAction.findById(job.data.scheduledActionId);
+      if (!action || action.status === 'CANCELLED') return { status: 'SKIPPED' };
+      if (action.actionType === 'GOOGLE_POST_PUBLICATION') throw new Error('Automatic Google publishing is disabled.');
+      await ScheduledAction.updateOne({ _id: action._id }, { status: 'COMPLETED', completedAt: new Date(), $inc: { attempts: 1 } });
+      return { status: 'COMPLETED' };
+    }, { connection: redis });
+    worker.on('failed', async (job, error) => {
+      console.error('Background job failed', { name: job?.name, code: error?.code ?? 'job_failed' });
+      if (job?.data?.scheduledActionId) {
+        await ScheduledAction.updateOne({ _id: job.data.scheduledActionId }, { status: 'FAILED', lastError: 'Scheduled action failed.', $inc: { attempts: 1 } }).catch(() => {});
+      }
+    });
+    worker.on('error', (error) => console.error('BullMQ worker error', { name: error.name, code: error.code ?? 'worker_error' }));
+    await worker.waitUntilReady();
+    console.info('BullMQ worker ready', { queue: queueName });
+    const shutdown = async () => { await worker.close(); await disconnectDatabase(); };
+    process.on('SIGTERM', shutdown); process.on('SIGINT', shutdown);
+  };
+  run().catch((error) => { console.error('Worker startup failed', { name: error.name, code: error.code }); process.exitCode = 1; });
+}
