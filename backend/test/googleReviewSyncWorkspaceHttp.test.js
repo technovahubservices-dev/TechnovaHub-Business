@@ -51,6 +51,6 @@ test('review synchronization HTTP flow locks, records history, isolates failures
   const server = app.listen(0, '127.0.0.1'); await once(server, 'listening'); t.after(() => new Promise((resolve) => server.close(resolve)));
   const request = (query) => fetch(`http://127.0.0.1:${server.address().port}/api/google/reviews/sync?businessId=${workspace}&${query}`, { method: 'POST', headers: { Authorization: `Bearer ${signAccessToken(user, jwtConfig)}` } });
   const first = await request(`accountId=acct&locationId=loc&connectionId=${connection}`); assert.equal(first.status, 200, await first.clone().text()); assert.equal(histories[0].status, 'SUCCESS'); assert.equal(histories[0].paginationComplete, true); assert.equal(calls[0].token, 'selected-token'); assert.equal(lockRows.size, 0);
-  failSecondPage = true; const partial = await request(`accountId=acct&locationId=loc2&connectionId=${connection}`); assert.equal(partial.status, 502); assert.equal(histories[1].status, 'PARTIAL'); assert.equal(lockRows.size, 0);
+  failSecondPage = true; const partial = await request(`accountId=acct&locationId=loc2&connectionId=${connection}`); assert.equal(partial.status, 502); const partialBody = await partial.json(); assert.equal(partialBody.failureStage, 'google_reviews_list'); assert.equal(partialBody.failurePage, 2); assert.equal(histories[1].status, 'PARTIAL'); assert.equal(lockRows.size, 0);
   const body = await first.json(); assert.equal(body.diagnosticCode, 'google_zero_reviews'); assert.doesNotMatch(JSON.stringify(body), /token|secret|credential/i);
 });

@@ -16,6 +16,8 @@ const errorCode = (error) => {
   if (status >= 500) return 'provider_unavailable';
   return 'provider_failed';
 };
+const providerStatus = (error) => Number.isInteger(error?.response?.status) ? error.response.status : undefined;
+const providerCode = (error) => typeof error?.code === 'string' ? error.code : typeof error?.response?.data?.error?.status === 'string' ? error.response.data.error.status : undefined;
 
 export function createGoogleReviewSyncController(connection, reviews = googleReviewsClient) {
   return async (req, res) => {
@@ -55,6 +57,8 @@ export function createGoogleReviewSyncController(connection, reviews = googleRev
     let pages = 0;
     let incomplete = false;
     let failure;
+    let failureStage;
+    let failurePage;
     const finalize = async (status, code, complete) => {
       try { await ReviewSyncHistory.updateOne({ _id: history._id, status: 'RUNNING' }, { $set: { ...counts, status, completedAt: new Date(), paginationComplete: complete, ...(code ? { errorCode: code } : {}) } }); }
       catch (error) { console.error('Review sync history finalization failed', { workspace: String(workspace), code: error?.code ?? 'unknown' }); }
@@ -65,7 +69,7 @@ export function createGoogleReviewSyncController(connection, reviews = googleRev
         do {
           let page;
           try { page = await reviews.list(token, `accounts/${accountId}/locations/${locationId}`, { pageSize: 50, pageToken, orderBy: 'updateTime desc' }); }
-          catch (error) { if (pages > 0) { incomplete = true; failure = error; break; } throw error; }
+          catch (error) { if (pages > 0) { incomplete = true; failure = error; failureStage = 'google_reviews_list'; failurePage = pages + 1; break; } throw error; }
           if (!page || typeof page !== 'object' || Array.isArray(page) || !Array.isArray(page.reviews)) {
             throw Object.assign(new Error('Unexpected Google reviews response shape.'), { code: 'unexpected_response_shape' });
           }
@@ -76,6 +80,7 @@ export function createGoogleReviewSyncController(connection, reviews = googleRev
             if (!reviewId) { invalidReviewCount += 1; continue; }
             counts.totalFetched += 1;
             const values = { workspace, googleConnection: selected.connectionId, accountId, locationId, reviewId, reviewerName: item.reviewer?.displayName ?? null, rating: item.starRating, reviewText: item.comment ?? '', createTime: item.createTime ? new Date(item.createTime) : undefined, updateTime: item.updateTime ? new Date(item.updateTime) : undefined, reply: item.reviewReply ? { comment: item.reviewReply.comment, updateTime: item.reviewReply.updateTime, state: item.reviewReply.reviewReplyState } : null, lastSyncedAt: new Date() };
+            failureStage = 'review_persist'; failurePage = pages;
             const existing = await GoogleReview.findOne({ workspace, accountId, locationId, reviewId }).lean();
             if (!existing) { await GoogleReview.create(values); counts.createdCount += 1; void notifySafely({ workspace, recipient: req.user._id, type: 'REVIEW', title: 'New Google review', message: 'A new Google review is ready to review.', relatedResourceType: 'google_review', relatedResourceId: reviewId }); }
             else { const changed = existing.updateTime?.getTime?.() !== values.updateTime?.getTime?.() || existing.reviewText !== values.reviewText || existing.reply?.comment !== values.reply?.comment; await GoogleReview.updateOne({ _id: existing._id }, { $set: values }); changed ? counts.updatedCount += 1 : counts.unchangedCount += 1; }
@@ -85,14 +90,16 @@ export function createGoogleReviewSyncController(connection, reviews = googleRev
         return counts;
       }, { workspace, connectionId: selected.connectionId });
       if (result?.connectionStatus) { await finalize('FAILED', result.connectionStatus, false); return res.status(409).json({ error: 'Google connection is unavailable.', code: result.connectionStatus }); }
-      if (result?.providerError) { failure = result.providerError; incomplete = pages > 0; }
+      if (result?.providerError) { failure = result.providerError; incomplete = pages > 0; failureStage = 'google_reviews_list'; failurePage = pages + 1; }
       const status = incomplete ? 'PARTIAL' : 'SUCCESS';
       await finalize(status, incomplete ? errorCode(failure) : null, !incomplete);
       const diagnosticCode = incomplete ? errorCode(failure) : providerReviewCount === 0 ? 'google_zero_reviews' : invalidReviewCount === providerReviewCount ? 'review_ids_unparseable' : null;
-      return res.status(incomplete ? 502 : 200).json({ synchronized: !incomplete, status, ...counts, ...(diagnosticCode ? { diagnosticCode } : {}), ...(incomplete ? { error: 'Some review pages could not be synchronized.', code: diagnosticCode } : {}) });
+      const failureDetails = incomplete ? { failureStage, failurePage, ...(providerStatus(failure) !== undefined ? { providerStatus: providerStatus(failure) } : {}), ...(providerCode(failure) ? { providerCode: providerCode(failure) } : {}) } : {};
+      return res.status(incomplete ? 502 : 200).json({ synchronized: !incomplete, status, ...counts, ...(diagnosticCode ? { diagnosticCode } : {}), ...failureDetails, ...(incomplete ? { error: 'Some review pages could not be synchronized.', code: diagnosticCode } : {}) });
     } catch (error) {
+      failureStage = failureStage ?? 'review_persist'; failurePage = failurePage ?? Math.max(pages, 1);
       await finalize(pages > 0 ? 'PARTIAL' : 'FAILED', errorCode(error), false);
-      return res.status(502).json({ error: 'Google reviews could not be synchronized.', code: errorCode(error) });
+      return res.status(502).json({ error: 'Google reviews could not be synchronized.', code: errorCode(error), failureStage, failurePage, ...(providerStatus(error) !== undefined ? { providerStatus: providerStatus(error) } : {}), ...(providerCode(error) ? { providerCode: providerCode(error) } : {}) });
     } finally {
       try { await releaseLock({ ...target, owner: syncLock.owner }); }
       catch (error) { console.error('Review sync lock release failed', { workspace: String(workspace), code: error?.code ?? 'unknown' }); }
