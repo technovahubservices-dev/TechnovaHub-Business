@@ -38,13 +38,16 @@ test('sync-one handles missing reviews and provider failures without writes', as
   const ready = mongoose.connection.readyState; mongoose.connection.readyState = 0;
   t.after(() => { mongoose.connection.readyState = ready; });
   t.mock.method(GoogleLocationLink, 'findOne', () => chain({ _id: 'link' }));
-  let mode = 'missing';
+  let mode = 'missing'; let providerStatus = 503; let providerCode = 'UNAVAILABLE';
   const connection = { withAccessToken: async (_user, operation) => { try { return { data: await operation('safe-access-token') }; } catch (error) { return { providerError: error }; } } };
-  const controller = createGoogleReviewSyncOneController(connection, { get: async () => { if (mode === 'provider') { const error = new Error('provider'); error.response = { status: 503, data: { error: { status: 'UNAVAILABLE' } } }; throw error; } return { name: 'accounts/acct/locations/loc/reviews/other' }; } });
+  const controller = createGoogleReviewSyncOneController(connection, { get: async () => { if (mode === 'provider') { const error = new Error('provider'); error.code = 'ERR_BAD_REQUEST'; error.response = { status: providerStatus, data: { error: { code: providerStatus, status: providerCode } } }; throw error; } return { name: 'accounts/acct/locations/loc/reviews/other' }; } });
   let res = response();
   await controller({ user: { _id: 'user' }, tenant: { businessId: workspace }, query: { accountId: 'acct', locationId: 'loc', reviewId: 'google-review' } }, res);
   assert.equal(res.statusCode, 404); assert.equal(res.body.code, 'review_not_found');
-  mode = 'provider'; res = response();
-  await controller({ user: { _id: 'user' }, tenant: { businessId: workspace }, query: { accountId: 'acct', locationId: 'loc', reviewId: 'google-review' } }, res);
-  assert.equal(res.statusCode, 502); assert.equal(res.body.code, 'provider_failed'); assert.equal(res.body.providerStatus, 503); assert.equal(res.body.providerCode, 'UNAVAILABLE');
+  mode = 'provider';
+  for (const expected of [[403, 'PERMISSION_DENIED'], [404, 'NOT_FOUND'], [429, 'RESOURCE_EXHAUSTED']]) {
+    [providerStatus, providerCode] = expected; res = response();
+    await controller({ user: { _id: 'user' }, tenant: { businessId: workspace }, query: { accountId: 'acct', locationId: 'loc', reviewId: 'google-review' } }, res);
+    assert.equal(res.statusCode, 502); assert.equal(res.body.code, 'provider_failed'); assert.equal(res.body.providerStatus, expected[0]); assert.equal(res.body.providerCode, expected[1]);
+  }
 });

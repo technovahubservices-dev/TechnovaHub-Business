@@ -16,16 +16,15 @@ const errorCode = (error) => {
   if (status >= 500) return 'provider_unavailable';
   return 'provider_failed';
 };
-const providerStatus = (error) => {
-  const status = error?.response?.status ?? error?.status ?? error?.cause?.response?.status;
-  return Number.isInteger(status) ? status : undefined;
-};
-const providerCode = (error) => {
-  const googleError = error?.response?.data?.error ?? error?.cause?.response?.data?.error;
-  return typeof googleError?.status === 'string' ? googleError.status
-    : typeof googleError?.code === 'string' ? googleError.code
-      : typeof error?.code === 'string' ? error.code : undefined;
-};
+function safeProviderDiagnostics(error) {
+  const response = error?.response ?? error?.cause?.response;
+  const details = response?.data?.error ?? response?.data?.errors?.[0] ?? error?.errors?.[0];
+  const statusValue = response?.status ?? error?.status ?? (typeof details?.code === 'number' ? details.code : undefined);
+  const providerStatus = Number.isInteger(statusValue) ? statusValue : undefined;
+  const providerCode = [details?.status, details?.reason, details?.code, error?.code]
+    .find((value) => (typeof value === 'string' && value.trim()) || typeof value === 'number');
+  return { ...(providerStatus === undefined ? {} : { providerStatus }), ...(providerCode === undefined ? {} : { providerCode: String(providerCode) }) };
+}
 
 export function createGoogleReviewSyncController(connection, reviews = googleReviewsClient) {
   return async (req, res) => {
@@ -102,12 +101,12 @@ export function createGoogleReviewSyncController(connection, reviews = googleRev
       const status = incomplete ? 'PARTIAL' : 'SUCCESS';
       await finalize(status, incomplete ? errorCode(failure) : null, !incomplete);
       const diagnosticCode = incomplete ? errorCode(failure) : providerReviewCount === 0 ? 'google_zero_reviews' : invalidReviewCount === providerReviewCount ? 'review_ids_unparseable' : null;
-      const failureDetails = incomplete ? { failureStage, failurePage, ...(providerStatus(failure) !== undefined ? { providerStatus: providerStatus(failure) } : {}), ...(providerCode(failure) ? { providerCode: providerCode(failure) } : {}) } : {};
+      const failureDetails = incomplete ? { failureStage, failurePage, ...safeProviderDiagnostics(failure) } : {};
       return res.status(incomplete ? 502 : 200).json({ synchronized: !incomplete, status, ...counts, ...(diagnosticCode ? { diagnosticCode } : {}), ...failureDetails, ...(incomplete ? { error: 'Some review pages could not be synchronized.', code: diagnosticCode } : {}) });
     } catch (error) {
       failureStage = failureStage ?? 'review_persist'; failurePage = failurePage ?? Math.max(pages, 1);
       await finalize(pages > 0 ? 'PARTIAL' : 'FAILED', errorCode(error), false);
-      return res.status(502).json({ error: 'Google reviews could not be synchronized.', code: errorCode(error), failureStage, failurePage, ...(providerStatus(error) !== undefined ? { providerStatus: providerStatus(error) } : {}), ...(providerCode(error) ? { providerCode: providerCode(error) } : {}) });
+      return res.status(502).json({ error: 'Google reviews could not be synchronized.', code: errorCode(error), failureStage, failurePage, ...safeProviderDiagnostics(error) });
     } finally {
       try { await releaseLock({ ...target, owner: syncLock.owner }); }
       catch (error) { console.error('Review sync lock release failed', { workspace: String(workspace), code: error?.code ?? 'unknown' }); }
@@ -168,14 +167,11 @@ export function createGoogleReviewSyncOneController(connection, reviews = google
     if (result.connectionStatus) return res.status(409).json({ error: 'Google connection is unavailable.', code: result.connectionStatus });
     if (result.providerError) {
       const providerError = result.providerError;
-      const providerStatus = Number.isInteger(providerError?.response?.status) ? providerError.response.status : undefined;
-      const googleError = providerError?.response?.data?.error;
-      const providerCode = typeof googleError?.status === 'string' ? googleError.status : typeof googleError?.code === 'string' ? googleError.code : undefined;
+      const diagnostics = safeProviderDiagnostics(providerError);
       return res.status(502).json({
         error: 'Google could not retrieve the selected review.',
         code: 'provider_failed',
-        ...(providerStatus === undefined ? {} : { providerStatus }),
-        ...(providerCode ? { providerCode } : {}),
+        ...diagnostics,
       });
     }
     if (result.data?.missing) return res.status(404).json({ error: 'Google review was not found at this location.', code: 'review_not_found' });
