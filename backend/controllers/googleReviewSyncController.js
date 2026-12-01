@@ -7,6 +7,12 @@ import { notifySafely } from '../services/notificationService.js';
 import { googleReviewsClient } from '../services/googleReviewsClient.js';
 
 const validPart = (value) => /^[A-Za-z0-9_-]{1,128}$/.test(value ?? '');
+const ratingEnums = new Map([['ONE', 1], ['TWO', 2], ['THREE', 3], ['FOUR', 4], ['FIVE', 5]]);
+export function normalizeGoogleRating(value) {
+  if (typeof value === 'number') return Number.isFinite(value) && value >= 1 && value <= 5 ? value : undefined;
+  if (typeof value === 'string') return ratingEnums.get(value.trim().toUpperCase());
+  return undefined;
+}
 const errorCode = (error) => {
   if (error?.code === 'unexpected_response_shape') return error.code;
   const status = error?.response?.status;
@@ -91,7 +97,7 @@ export function createGoogleReviewSyncController(connection, reviews = googleRev
             const reviewId = item.name?.split('/').at(-1);
             if (!reviewId) { invalidReviewCount += 1; continue; }
             counts.totalFetched += 1;
-            const values = { workspace, googleConnection: selected.connectionId, accountId, locationId, reviewId, reviewerName: item.reviewer?.displayName ?? null, rating: item.starRating, reviewText: item.comment ?? '', createTime: item.createTime ? new Date(item.createTime) : undefined, updateTime: item.updateTime ? new Date(item.updateTime) : undefined, reply: item.reviewReply ? { comment: item.reviewReply.comment, updateTime: item.reviewReply.updateTime, state: item.reviewReply.reviewReplyState } : null, lastSyncedAt: new Date() };
+            const values = { workspace, googleConnection: selected.connectionId, accountId, locationId, reviewId, reviewerName: item.reviewer?.displayName ?? null, ...(normalizeGoogleRating(item.starRating) === undefined ? {} : { rating: normalizeGoogleRating(item.starRating) }), reviewText: item.comment ?? '', createTime: item.createTime ? new Date(item.createTime) : undefined, updateTime: item.updateTime ? new Date(item.updateTime) : undefined, reply: item.reviewReply ? { comment: item.reviewReply.comment, updateTime: item.reviewReply.updateTime, state: item.reviewReply.reviewReplyState } : null, lastSyncedAt: new Date() };
             failureStage = 'review_persist'; failurePage = pages;
             const existing = await GoogleReview.findOne({ workspace, accountId, locationId, reviewId }).lean();
             if (!existing) { await GoogleReview.create(values); counts.createdCount += 1; void notifySafely({ workspace, recipient: req.user._id, type: 'REVIEW', title: 'New Google review', message: 'A new Google review is ready to review.', relatedResourceType: 'google_review', relatedResourceId: reviewId }); }
@@ -155,7 +161,7 @@ export function createGoogleReviewSyncOneController(connection, reviews = google
         locationId,
         reviewId,
         reviewerName: review.reviewer?.displayName ?? null,
-        rating: review.starRating,
+        ...(normalizeGoogleRating(review.starRating) === undefined ? {} : { rating: normalizeGoogleRating(review.starRating) }),
         reviewText: review.comment ?? '',
         createTime: review.createTime ? new Date(review.createTime) : undefined,
         updateTime: review.updateTime ? new Date(review.updateTime) : undefined,
