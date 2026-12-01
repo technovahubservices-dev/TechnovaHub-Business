@@ -72,7 +72,8 @@ if (!redis) {
       return { status: 'COMPLETED' };
     }, { connection: redis });
     worker.on('failed', async (job, error) => {
-      console.error('Background job failed', { name: job?.name, code: error?.code ?? 'job_failed' });
+      const safeMessage = String(error?.message ?? 'job failed').replace(/https?:\/\/[^\s]+/gi, '[endpoint]').replace(/bearer\s+[^\s]+/gi, 'Bearer [redacted]').slice(0, 240);
+      console.error('Background job failed', { jobId: job?.id, name: job?.name, failureStage: job?.name === 'REVIEW_POLLING' ? 'discover_and_enqueue' : 'job_processor', errorName: error?.name, errorMessage: safeMessage, code: error?.code ?? 'job_failed' });
       if (job?.data?.scheduledActionId) {
         await ScheduledAction.updateOne({ _id: job.data.scheduledActionId }, { status: 'FAILED', lastError: 'Scheduled action failed.', $inc: { attempts: 1 } }).catch(() => {});
       }

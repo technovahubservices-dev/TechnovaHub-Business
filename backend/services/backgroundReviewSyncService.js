@@ -6,6 +6,7 @@ import { acquireLock, releaseLock, ReviewSyncLockError } from './reviewSyncLockS
 import { enqueueReviewProcessing, enqueueReviewSync } from './jobQueue.js';
 import { googleReviewsClient } from './googleReviewsClient.js';
 import ReviewSyncHistory from '../models/ReviewSyncHistory.js';
+import mongoose from 'mongoose';
 
 const safeCode = (error) => {
   const status = error?.response?.status;
@@ -19,7 +20,14 @@ export async function discoverPollableLocations() {
   const links = await GoogleLocationLink.find({ status: 'linked' }).select('workspace googleConnection accountResource locationResource').lean();
   const results = [];
   for (const link of links) {
-    const connection = await GoogleConnection.findOne({ _id: link.googleConnection, workspace: link.workspace, credentials: { $exists: true }, disconnectPending: { $ne: true }, reconnectRequired: { $ne: true } }).select('_id user workspace').lean();
+    if (!mongoose.isObjectIdOrHexString(link.workspace) || !mongoose.isObjectIdOrHexString(link.googleConnection)) continue;
+    let connection;
+    try {
+      connection = await GoogleConnection.findOne({ _id: link.googleConnection, workspace: link.workspace, credentials: { $exists: true }, disconnectPending: { $ne: true }, reconnectRequired: { $ne: true } }).select('_id user workspace').lean();
+    } catch (error) {
+      console.warn('Review polling target skipped', { stage: 'connection_lookup', errorName: error?.name, code: error?.code ?? 'connection_lookup_failed' });
+      continue;
+    }
     if (!connection) continue;
     const owner = await Business.findById(link.workspace).select('owner').lean();
     if (!owner) continue;
@@ -33,11 +41,17 @@ export async function discoverPollableLocations() {
 export async function enqueueDiscoveredReviewSync() {
   const targets = await discoverPollableLocations();
   const jobs = [];
+  const failures = [];
   for (const target of targets) {
-    const job = await enqueueReviewSync(target);
-    if (job) jobs.push(job);
+    try {
+      const job = await enqueueReviewSync(target);
+      if (job) jobs.push(job);
+    } catch (error) {
+      failures.push({ workspace: String(target.workspace), accountId: target.accountId, locationId: target.locationId, code: error?.code ?? 'enqueue_failed' });
+      console.warn('Review polling target enqueue failed', { stage: 'enqueue_review_sync', workspace: String(target.workspace), accountId: target.accountId, locationId: target.locationId, errorName: error?.name, code: error?.code ?? 'enqueue_failed' });
+    }
   }
-  return { targets: targets.length, jobs };
+  return { targets: targets.length, jobs, failures };
 }
 
 export async function synchronizeLinkedLocation({ target, connection, reviews = googleReviewsClient }) {
