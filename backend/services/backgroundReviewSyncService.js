@@ -45,17 +45,23 @@ export async function enqueueDiscoveredReviewSync() {
   const targets = await discoverPollableLocations();
   const jobs = [];
   const failures = [];
+  let enqueuedCount = 0;
+  let deduplicatedCount = 0;
   for (const target of targets) {
     try {
       const job = await enqueueReviewSync(target);
-      if (job) jobs.push(job);
+      if (job) {
+        jobs.push(job);
+        if (job.wasCreated) enqueuedCount += 1;
+        else if (job.deduplicated) deduplicatedCount += 1;
+      }
     } catch (error) {
       const safeMessage = String(error?.message ?? 'queue enqueue failed').replace(/redis:\/\/[^\s]+/gi, '[redis]').replace(/rediss:\/\/[^\s]+/gi, '[redis]').replace(/(password|token|secret)=[^\s&]+/gi, '$1=[redacted]').slice(0, 240);
       failures.push({ workspace: String(target.workspace), accountId: target.accountId, locationId: target.locationId, code: error?.code ?? 'enqueue_failed' });
       console.warn('Review polling target enqueue failed', { stage: 'enqueue_review_sync', workspace: String(target.workspace), accountId: target.accountId, locationId: target.locationId, errorName: error?.name, errorMessage: safeMessage, errorCode: error?.code ?? 'enqueue_failed' });
     }
   }
-  return { targets: targets.length, jobs, failures };
+  return { targets: targets.length, jobs, enqueuedCount, deduplicatedCount, failures };
 }
 
 export function buildGoogleReviewValues({ target, connectionId, item, reviewId }) {

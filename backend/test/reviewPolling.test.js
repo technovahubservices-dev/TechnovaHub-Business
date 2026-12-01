@@ -103,3 +103,63 @@ test('background review mapping propagates account and location from the sync ta
   assert.equal(values.googleConnection, 'connection-1');
 });
 
+test('review sync enqueue deduplicates active jobs and recreates terminal jobs', async () => {
+  const { enqueueReviewSync } = await import('../services/jobQueue.js');
+  let stored = null;
+  const queue = {
+    async getJob() { return stored; },
+    async add(name, data, opts) { stored = { id: opts.jobId, name, data, opts, async getState() { return 'active'; } }; return stored; },
+  };
+  const identity = { workspace: 'w', connectionId: 'c', accountId: 'a', locationId: 'l' };
+  const first = await enqueueReviewSync(identity, { queue });
+  assert.equal(first.wasCreated, true);
+  const duplicate = await enqueueReviewSync(identity, { queue });
+  assert.equal(duplicate.wasCreated, false);
+  assert.equal(duplicate.deduplicated, true);
+  stored.getState = async () => 'completed';
+  stored.remove = async () => { stored = null; };
+  const next = await enqueueReviewSync(identity, { queue });
+  assert.equal(next.wasCreated, true);
+  assert.equal(next.opts.attempts, 3);
+  assert.deepEqual(next.opts.backoff, { type: 'exponential', delay: 60_000 });
+  assert.equal(next.opts.removeOnComplete, true);
+  assert.equal(next.opts.removeOnFail, true);
+  assert.equal(typeof next.getState, 'function');
+});
+
+test('concurrent review sync enqueues classify only one caller as newly created', async () => {
+  const { enqueueReviewSync } = await import('../services/jobQueue.js');
+  let stored = null;
+  const queue = {
+    async getJob() { return stored; },
+    async add(name, data, opts) {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      if (!stored) stored = { id: opts.jobId, name, data, opts, async getState() { return 'active'; } };
+      return stored;
+    },
+  };
+  const identity = { workspace: 'cw', connectionId: 'cc', accountId: 'ca', locationId: 'cl' };
+  const [first, second] = await Promise.all([
+    enqueueReviewSync(identity, { queue }),
+    enqueueReviewSync(identity, { queue }),
+  ]);
+  assert.equal([first.wasCreated, second.wasCreated].filter(Boolean).length, 1);
+  assert.equal([first.deduplicated, second.deduplicated].filter(Boolean).length, 1);
+});
+
+test('failed review-sync jobs are removed before a fresh retry job is created', async () => {
+  const { enqueueReviewSync } = await import('../services/jobQueue.js');
+  let stored;
+  let removeCalled = false;
+  stored = { async getState() { return 'failed'; }, async remove() { removeCalled = true; stored = null; } };
+  const queue = {
+    async getJob() { return stored; },
+    async add(name, data, opts) { stored = { id: opts.jobId, name, data, opts, async getState() { return 'active'; } }; return stored; },
+  };
+  const fresh = await enqueueReviewSync({ workspace: 'fw', connectionId: 'fc', accountId: 'fa', locationId: 'fl' }, { queue });
+  assert.equal(removeCalled, true);
+  assert.equal(fresh.wasCreated, true);
+  assert.equal(fresh.opts.attempts, 3);
+  assert.deepEqual(fresh.opts.backoff, { type: 'exponential', delay: 60_000 });
+});
+
