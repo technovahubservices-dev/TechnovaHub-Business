@@ -166,7 +166,18 @@ export function createGoogleReviewSyncOneController(connection, reviews = google
       return { reviewId: persisted._id };
     }, { workspace, connectionId: selected.connectionId });
     if (result.connectionStatus) return res.status(409).json({ error: 'Google connection is unavailable.', code: result.connectionStatus });
-    if (result.providerError) return res.status(502).json({ error: 'Google could not retrieve the selected review.', code: 'provider_failed' });
+    if (result.providerError) {
+      const providerError = result.providerError;
+      const providerStatus = Number.isInteger(providerError?.response?.status) ? providerError.response.status : undefined;
+      const googleError = providerError?.response?.data?.error;
+      const providerCode = typeof googleError?.status === 'string' ? googleError.status : typeof googleError?.code === 'string' ? googleError.code : undefined;
+      return res.status(502).json({
+        error: 'Google could not retrieve the selected review.',
+        code: 'provider_failed',
+        ...(providerStatus === undefined ? {} : { providerStatus }),
+        ...(providerCode ? { providerCode } : {}),
+      });
+    }
     if (result.data?.missing) return res.status(404).json({ error: 'Google review was not found at this location.', code: 'review_not_found' });
     return res.json({ review: { _id: result.data.reviewId } });
   };

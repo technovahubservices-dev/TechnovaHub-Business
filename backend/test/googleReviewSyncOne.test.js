@@ -40,11 +40,11 @@ test('sync-one handles missing reviews and provider failures without writes', as
   t.mock.method(GoogleLocationLink, 'findOne', () => chain({ _id: 'link' }));
   let mode = 'missing';
   const connection = { withAccessToken: async (_user, operation) => { try { return { data: await operation('safe-access-token') }; } catch (error) { return { providerError: error }; } } };
-  const controller = createGoogleReviewSyncOneController(connection, { get: async () => { if (mode === 'provider') { const error = new Error('provider'); error.response = { status: 503 }; throw error; } return { name: 'accounts/acct/locations/loc/reviews/other' }; } });
+  const controller = createGoogleReviewSyncOneController(connection, { get: async () => { if (mode === 'provider') { const error = new Error('provider'); error.response = { status: 503, data: { error: { status: 'UNAVAILABLE' } } }; throw error; } return { name: 'accounts/acct/locations/loc/reviews/other' }; } });
   let res = response();
   await controller({ user: { _id: 'user' }, tenant: { businessId: workspace }, query: { accountId: 'acct', locationId: 'loc', reviewId: 'google-review' } }, res);
   assert.equal(res.statusCode, 404); assert.equal(res.body.code, 'review_not_found');
   mode = 'provider'; res = response();
   await controller({ user: { _id: 'user' }, tenant: { businessId: workspace }, query: { accountId: 'acct', locationId: 'loc', reviewId: 'google-review' } }, res);
-  assert.equal(res.statusCode, 502); assert.equal(res.body.code, 'provider_failed');
+  assert.equal(res.statusCode, 502); assert.equal(res.body.code, 'provider_failed'); assert.equal(res.body.providerStatus, 503); assert.equal(res.body.providerCode, 'UNAVAILABLE');
 });
