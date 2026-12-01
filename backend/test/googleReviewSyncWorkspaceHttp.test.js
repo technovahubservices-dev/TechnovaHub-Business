@@ -25,7 +25,9 @@ test('review synchronization HTTP flow locks, records history, isolates failures
   const ready = mongoose.connection.readyState; mongoose.connection.readyState = 1;
   t.after(() => { mongoose.connection.readyState = ready; });
   const lockRows = new Map(); const histories = []; const reviews = [];
-  t.mock.method(User.collection, 'findOne', async () => ({ _id: user, isActive: true, activeWorkspace: workspace }));
+  // Deliberately keep the user's persisted activeWorkspace different from the
+  // tenant selected on the request; sync must use authorized tenant context.
+  t.mock.method(User.collection, 'findOne', async () => ({ _id: user, isActive: true, activeWorkspace: otherWorkspace }));
   t.mock.method(Business, 'findById', () => chain({ _id: workspace, owner: user }));
   t.mock.method(Business, 'exists', async () => true);
   t.mock.method(WorkspaceMembership, 'exists', async () => true);
@@ -50,5 +52,5 @@ test('review synchronization HTTP flow locks, records history, isolates failures
   const request = (query) => fetch(`http://127.0.0.1:${server.address().port}/api/google/reviews/sync?businessId=${workspace}&${query}`, { method: 'POST', headers: { Authorization: `Bearer ${signAccessToken(user, jwtConfig)}` } });
   const first = await request(`accountId=acct&locationId=loc&connectionId=${connection}`); assert.equal(first.status, 200, await first.clone().text()); assert.equal(histories[0].status, 'SUCCESS'); assert.equal(histories[0].paginationComplete, true); assert.equal(calls[0].token, 'selected-token'); assert.equal(lockRows.size, 0);
   failSecondPage = true; const partial = await request(`accountId=acct&locationId=loc2&connectionId=${connection}`); assert.equal(partial.status, 502); assert.equal(histories[1].status, 'PARTIAL'); assert.equal(lockRows.size, 0);
-  const body = await first.json(); assert.doesNotMatch(JSON.stringify(body), /token|secret|credential/i);
+  const body = await first.json(); assert.equal(body.diagnosticCode, 'google_zero_reviews'); assert.doesNotMatch(JSON.stringify(body), /token|secret|credential/i);
 });

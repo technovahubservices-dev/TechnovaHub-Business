@@ -7,6 +7,7 @@ import { notifySafely } from '../services/notificationService.js';
 
 const validPart = (value) => /^[A-Za-z0-9_-]{1,128}$/.test(value ?? '');
 const errorCode = (error) => {
+  if (error?.code === 'unexpected_response_shape') return error.code;
   const status = error?.response?.status;
   if (status === 429) return 'rate_limited';
   if (status === 403) return 'permission_denied';
@@ -21,12 +22,12 @@ export function createGoogleReviewSyncController(connection, reviews) {
     if (!validPart(accountId) || !validPart(locationId)) return res.status(400).json({ error: 'Choose a valid account and location.' });
     let selected;
     try {
-      selected = await resolveWorkspaceConnection({ userId: req.user._id, workspaceId: req.user.activeWorkspace, connectionId: req.query.connectionId });
+      selected = await resolveWorkspaceConnection({ userId: req.user._id, workspaceId: req.tenant?.businessId ?? req.user.activeWorkspace, connectionId: req.query.connectionId });
     } catch (error) {
       if (error instanceof ConnectionResolutionError) return res.status(error.status).json({ error: error.message, code: error.code });
       throw error;
     }
-    const workspace = req.user.activeWorkspace;
+    const workspace = req.tenant?.businessId ?? req.user.activeWorkspace;
     const link = await GoogleLocationLink.findOne({ workspace, googleConnection: selected.connectionId, locationResource: `accounts/${accountId}/locations/${locationId}`, status: 'linked' }).select('_id').lean();
     if (!link) return res.status(409).json({ error: 'The selected Google connection is not linked to this location.', code: 'connection_location_mismatch' });
 
@@ -48,6 +49,8 @@ export function createGoogleReviewSyncController(connection, reviews) {
     }
 
     const counts = { totalFetched: 0, createdCount: 0, updatedCount: 0, unchangedCount: 0 };
+    let providerReviewCount = 0;
+    let invalidReviewCount = 0;
     let pages = 0;
     let incomplete = false;
     let failure;
@@ -62,10 +65,14 @@ export function createGoogleReviewSyncController(connection, reviews) {
           let page;
           try { page = await reviews.list(token, `accounts/${accountId}/locations/${locationId}`, { pageSize: 50, pageToken, orderBy: 'updateTime desc' }); }
           catch (error) { if (pages > 0) { incomplete = true; failure = error; break; } throw error; }
+          if (!page || typeof page !== 'object' || Array.isArray(page) || !Array.isArray(page.reviews)) {
+            throw Object.assign(new Error('Unexpected Google reviews response shape.'), { code: 'unexpected_response_shape' });
+          }
           pages += 1;
+          providerReviewCount += page.reviews.length;
           for (const item of page.reviews ?? []) {
             const reviewId = item.name?.split('/').at(-1);
-            if (!reviewId) continue;
+            if (!reviewId) { invalidReviewCount += 1; continue; }
             counts.totalFetched += 1;
             const values = { workspace, googleConnection: selected.connectionId, accountId, locationId, reviewId, reviewerName: item.reviewer?.displayName ?? null, rating: item.starRating, reviewText: item.comment ?? '', createTime: item.createTime ? new Date(item.createTime) : undefined, updateTime: item.updateTime ? new Date(item.updateTime) : undefined, reply: item.reviewReply ? { comment: item.reviewReply.comment, updateTime: item.reviewReply.updateTime, state: item.reviewReply.reviewReplyState } : null, lastSyncedAt: new Date() };
             const existing = await GoogleReview.findOne({ workspace, accountId, locationId, reviewId }).lean();
@@ -80,7 +87,8 @@ export function createGoogleReviewSyncController(connection, reviews) {
       if (result?.providerError) { failure = result.providerError; incomplete = pages > 0; }
       const status = incomplete ? 'PARTIAL' : 'SUCCESS';
       await finalize(status, incomplete ? errorCode(failure) : null, !incomplete);
-      return res.status(incomplete ? 502 : 200).json({ synchronized: !incomplete, status, ...counts, ...(incomplete ? { error: 'Some review pages could not be synchronized.', code: errorCode(failure) } : {}) });
+      const diagnosticCode = incomplete ? errorCode(failure) : providerReviewCount === 0 ? 'google_zero_reviews' : invalidReviewCount === providerReviewCount ? 'review_ids_unparseable' : null;
+      return res.status(incomplete ? 502 : 200).json({ synchronized: !incomplete, status, ...counts, ...(diagnosticCode ? { diagnosticCode } : {}), ...(incomplete ? { error: 'Some review pages could not be synchronized.', code: diagnosticCode } : {}) });
     } catch (error) {
       await finalize(pages > 0 ? 'PARTIAL' : 'FAILED', errorCode(error), false);
       return res.status(502).json({ error: 'Google reviews could not be synchronized.', code: errorCode(error) });
