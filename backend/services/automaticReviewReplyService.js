@@ -30,7 +30,8 @@ export async function processAutomaticReviewReply({ reviewId, workspaceId, userI
   const settings = await WorkspaceAISettings.findOne({ workspace: workspaceId }).lean();
   const draft = await ReviewReplyDraft.findOne({ workspace: workspaceId, accountId: review.accountId, locationId: review.locationId, reviewId: review.reviewId }).sort('-createdAt').lean();
   const decision = evaluateReviewEligibility({ workspaceId, review, settings, existingDraft: draft });
-  if (mode === 'DISABLED' || !decision.eligible) { await AutomaticReviewReplyProcessing.create({ workspace: workspaceId, accountId: review.accountId, locationId: review.locationId, reviewId: review.reviewId, mode, status: 'SKIPPED_INELIGIBLE', reasonCode: mode === 'DISABLED' ? 'processing_disabled' : decision.reasonCode }); return { ...decision, status: 'SKIPPED_INELIGIBLE' }; }
+  const draftOnlyEligible = decision.reasonCode === 'automation_disabled' && decision.draftEligible;
+  if (mode === 'DISABLED' || (!decision.eligible && !draftOnlyEligible)) { await AutomaticReviewReplyProcessing.create({ workspace: workspaceId, accountId: review.accountId, locationId: review.locationId, reviewId: review.reviewId, mode, status: 'SKIPPED_INELIGIBLE', reasonCode: mode === 'DISABLED' ? 'processing_disabled' : decision.reasonCode }); return { ...decision, status: 'SKIPPED_INELIGIBLE' }; }
   if (draft || active.has(keyFor(review))) { return { ...decision, status: 'SKIPPED_DUPLICATE', reasonCode: 'duplicate_processing' }; }
   const identity = { workspace: workspaceId, accountId: review.accountId, locationId: review.locationId, reviewId: review.reviewId, operationVersion: 'v1' };
   const claim = await acquireReviewProcessingClaim(identity, { owner: String(userId) });

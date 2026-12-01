@@ -18,14 +18,15 @@ function commonMocks(t, reviewValue = review, settingsValue = settings(), draftV
   t.mock.method(ReviewReplyDraft, 'findOne', () => chain(draftValue));
 }
 
-test('processing safely skips disabled, suggestions-only, consent and ineligible reviews', async (t) => {
+test('processing generates suggestions-only drafts and skips non-draft-eligible cases', async (t) => {
   t.mock.method(AutomaticReviewReplyProcessing, 'create', async (value) => value);
+  t.mock.method(ReviewReplyDraft, 'create', async (value) => ({ ...value, _id: 'draft-suggestions' }));
   commonMocks(t, review, settings({ automaticRepliesEnabled: false }));
-  let result = await processAutomaticReviewReply({ reviewId: reviewObjectId, workspaceId: workspace, userId: 'owner', ai: { generate: async () => { throw new Error('must not call'); } } });
-  assert.equal(result.status, 'SKIPPED_INELIGIBLE');
+  let result = await processAutomaticReviewReply({ reviewId: reviewObjectId, workspaceId: workspace, userId: 'owner', ai: { generate: async () => JSON.stringify({ content: 'Thanks for visiting.' }) }, notify: async () => null });
+  assert.equal(result.status, 'GENERATED');
   commonMocks(t, review, settings({ reviewReplyMode: 'SUGGESTIONS_ONLY' }));
-  result = await processAutomaticReviewReply({ reviewId: reviewObjectId, workspaceId: workspace, userId: 'owner', ai: { generate: async () => { throw new Error('must not call'); } } });
-  assert.equal(result.status, 'SKIPPED_INELIGIBLE');
+  result = await processAutomaticReviewReply({ reviewId: reviewObjectId, workspaceId: workspace, userId: 'owner', ai: { generate: async () => JSON.stringify({ content: 'Thanks for visiting.' }) }, notify: async () => null });
+  assert.equal(result.status, 'GENERATED');
   commonMocks(t, review, settings({ consentStatus: 'NOT_GRANTED' }));
   result = await processAutomaticReviewReply({ reviewId: reviewObjectId, workspaceId: workspace, userId: 'owner', ai: { generate: async () => { throw new Error('must not call'); } } });
   assert.equal(result.reasonCode, 'consent_missing');
