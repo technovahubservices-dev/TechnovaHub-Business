@@ -226,6 +226,11 @@ export function createGoogleConnectionService(config, google = createGoogleOAuth
         return { data: await operation(access) };
       } catch (error) {
         const httpStatus = error?.response?.status;
+        const providerError = error?.response?.data?.error ?? error?.response?.data?.errors?.[0];
+        console.warn('Google provider request failed', {
+          httpStatus: Number.isFinite(Number(httpStatus)) ? Number(httpStatus) : undefined,
+          providerCode: providerError?.status ?? providerError?.reason ?? providerError?.code ?? error?.code,
+        });
         const missingScope = httpStatus === 403 && error.response?.data?.error?.details
           ?.some?.((item) => item?.reason === 'ACCESS_TOKEN_SCOPE_INSUFFICIENT');
         if (httpStatus === 401 && attempt === 0) {

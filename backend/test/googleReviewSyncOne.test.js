@@ -51,3 +51,14 @@ test('sync-one handles missing reviews and provider failures without writes', as
     assert.equal(res.statusCode, 502); assert.equal(res.body.code, 'provider_failed'); assert.equal(res.body.providerStatus, expected[0]); assert.equal(res.body.providerCode, expected[1]);
   }
 });
+
+test('sync-one normalizes wrapped Gaxios-style provider errors', async (t) => {
+  const ready = mongoose.connection.readyState; mongoose.connection.readyState = 0;
+  t.after(() => { mongoose.connection.readyState = ready; });
+  t.mock.method(GoogleLocationLink, 'findOne', () => chain({ _id: 'link' }));
+  const connection = { withAccessToken: async (_user, operation) => { try { return { data: await operation('safe-access-token') }; } catch (error) { return { providerError: error }; } } };
+  const controller = createGoogleReviewSyncOneController(connection, { get: async () => { const error = new Error('provider'); error.cause = { response: { status: '403', data: { error: { code: 403, status: 'PERMISSION_DENIED' } } } }; throw error; } });
+  const res = response();
+  await controller({ user: { _id: 'user' }, tenant: { businessId: workspace }, query: { accountId: 'acct', locationId: 'loc', reviewId: 'google-review' } }, res);
+  assert.equal(res.statusCode, 502); assert.equal(res.body.providerStatus, 403); assert.equal(res.body.providerCode, 'PERMISSION_DENIED');
+});

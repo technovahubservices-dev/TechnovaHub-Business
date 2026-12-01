@@ -20,7 +20,8 @@ function safeProviderDiagnostics(error) {
   const response = error?.response ?? error?.cause?.response;
   const details = response?.data?.error ?? response?.data?.errors?.[0] ?? error?.errors?.[0];
   const statusValue = response?.status ?? error?.status ?? (typeof details?.code === 'number' ? details.code : undefined);
-  const providerStatus = Number.isInteger(statusValue) ? statusValue : undefined;
+  const numericStatus = Number(statusValue);
+  const providerStatus = Number.isInteger(numericStatus) ? numericStatus : undefined;
   const providerCode = [details?.status, details?.reason, details?.code, error?.code]
     .find((value) => (typeof value === 'string' && value.trim()) || typeof value === 'number');
   return { ...(providerStatus === undefined ? {} : { providerStatus }), ...(providerCode === undefined ? {} : { providerCode: String(providerCode) }) };
@@ -168,6 +169,7 @@ export function createGoogleReviewSyncOneController(connection, reviews = google
     if (result.providerError) {
       const providerError = result.providerError;
       const diagnostics = safeProviderDiagnostics(providerError);
+      console.warn('Single Google review retrieval failed', { failureStage: 'google_review_get', ...diagnostics });
       return res.status(502).json({
         error: 'Google could not retrieve the selected review.',
         code: 'provider_failed',
