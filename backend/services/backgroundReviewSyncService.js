@@ -8,6 +8,7 @@ import { googleReviewsClient } from './googleReviewsClient.js';
 import ReviewSyncHistory from '../models/ReviewSyncHistory.js';
 import mongoose from 'mongoose';
 import WorkspaceAISettings from '../models/WorkspaceAISettings.js';
+import { normalizeGoogleRating } from './googleReviewRating.js';
 
 const safeCode = (error) => {
   const status = error?.response?.status;
@@ -94,7 +95,8 @@ export async function synchronizeLinkedLocation({ target, connection, reviews = 
           const reviewId = item.name?.split('/').at(-1);
           if (!reviewId) continue;
           counts.totalFetched += 1;
-          const values = { workspace: target.workspace, googleConnection: target.connectionId, accountId: target.accountId, locationId: target.locationId, reviewId, reviewerName: item.reviewer?.displayName ?? null, rating: item.starRating, reviewText: item.comment ?? '', createTime: item.createTime ? new Date(item.createTime) : undefined, updateTime: item.updateTime ? new Date(item.updateTime) : undefined, reply: item.reviewReply ? { comment: item.reviewReply.comment, updateTime: item.reviewReply.updateTime, state: item.reviewReply.reviewReplyState } : null, lastSyncedAt: new Date() };
+          const normalizedRating = normalizeGoogleRating(item.starRating);
+          const values = { workspace: target.workspace, googleConnection: target.connectionId, accountId, locationId, reviewId, reviewerName: item.reviewer?.displayName ?? null, ...(normalizedRating === undefined ? {} : { rating: normalizedRating }), reviewText: item.comment ?? '', createTime: item.createTime ? new Date(item.createTime) : undefined, updateTime: item.updateTime ? new Date(item.updateTime) : undefined, reply: item.reviewReply ? { comment: item.reviewReply.comment, updateTime: item.reviewReply.updateTime, state: item.reviewReply.reviewReplyState } : null, lastSyncedAt: new Date() };
           const existing = await GoogleReview.findOne({ workspace: target.workspace, accountId: target.accountId, locationId: target.locationId, reviewId }).lean();
           if (!existing) { const created = await GoogleReview.create(values); counts.createdCount += 1; await enqueueReviewProcessing({ workspace: target.workspace, accountId: target.accountId, locationId: target.locationId, googleReviewId: reviewId, googleReviewDocumentId: created._id }); }
           else { const changed = existing.updateTime?.getTime?.() !== values.updateTime?.getTime?.() || existing.reviewText !== values.reviewText || existing.reply?.comment !== values.reply?.comment; await GoogleReview.updateOne({ _id: existing._id }, { $set: values }); changed ? counts.updatedCount += 1 : counts.unchangedCount += 1; }

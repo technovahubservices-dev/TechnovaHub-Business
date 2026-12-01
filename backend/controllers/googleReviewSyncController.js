@@ -5,14 +5,9 @@ import GoogleLocationLink from '../models/GoogleLocationLink.js';
 import { ConnectionResolutionError, resolveWorkspaceConnection } from '../services/googleConnectionResolver.js';
 import { notifySafely } from '../services/notificationService.js';
 import { googleReviewsClient } from '../services/googleReviewsClient.js';
-
+import { normalizeGoogleRating } from '../services/googleReviewRating.js';
 const validPart = (value) => /^[A-Za-z0-9_-]{1,128}$/.test(value ?? '');
-const ratingEnums = new Map([['ONE', 1], ['TWO', 2], ['THREE', 3], ['FOUR', 4], ['FIVE', 5]]);
-export function normalizeGoogleRating(value) {
-  if (typeof value === 'number') return Number.isFinite(value) && value >= 1 && value <= 5 ? value : undefined;
-  if (typeof value === 'string') return ratingEnums.get(value.trim().toUpperCase());
-  return undefined;
-}
+export { normalizeGoogleRating } from '../services/googleReviewRating.js';
 const errorCode = (error) => {
   if (error?.code === 'unexpected_response_shape') return error.code;
   const status = error?.response?.status;

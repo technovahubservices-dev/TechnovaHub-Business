@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { normalizeGoogleRating } from '../controllers/googleReviewSyncController.js';
+import { normalizeGoogleRating } from '../services/googleReviewRating.js';
 
 test('normalizes Google review rating enums and preserves valid numbers', () => {
   assert.deepEqual(['ONE', 'TWO', 'THREE', 'FOUR', 'FIVE'].map(normalizeGoogleRating), [1, 2, 3, 4, 5]);
