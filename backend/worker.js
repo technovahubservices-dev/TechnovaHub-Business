@@ -40,7 +40,7 @@ if (!redis) {
         const business = await Business.findById(job.data.workspace).select('owner').lean();
         if (!business) return { status: 'SKIPPED', reasonCode: 'workspace_not_found' };
         if (job.data.googleReviewId && review.reviewId !== job.data.googleReviewId) return { status: 'SKIPPED', reasonCode: 'review_identity_mismatch' };
-        return processAutomaticReviewReply({ reviewId: job.data.googleReviewDocumentId, workspaceId: job.data.workspace, userId: business.owner, mode: 'DRY_RUN' });
+        return processAutomaticReviewReply({ reviewId: job.data.googleReviewDocumentId, workspaceId: job.data.workspace, userId: business.owner, mode: 'DRY_RUN', draftOnly: !automaticPublishingEnabled() });
       }
       if (job.name === 'REVIEW_POLLING') return enqueueDiscoveredReviewSync();
       if (job.name === 'REVIEW_SYNC') {
