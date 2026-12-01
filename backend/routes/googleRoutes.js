@@ -7,7 +7,7 @@ import { createGooglePostsController, listPostBusinesses } from '../controllers/
 import { createGoogleReviewsController } from '../controllers/googleReviewsController.js';
 import { createGooglePhotosController } from '../controllers/googlePhotosController.js';
 import { createGoogleAnalyticsController } from '../controllers/googleAnalyticsController.js';
-import { createGoogleReviewSyncController } from '../controllers/googleReviewSyncController.js';
+import { createGoogleReviewSyncController, createGoogleReviewSyncOneController } from '../controllers/googleReviewSyncController.js';
 import { createGoogleReviewSyncHistoryController } from '../controllers/googleReviewSyncHistoryController.js';
 import { requireAuth } from '../middleware/authMiddleware.js';
 import { requireTenantAccess } from '../middleware/tenantMiddleware.js';
@@ -26,6 +26,7 @@ export default function createGoogleRoutes(jwtConfig, googleConfig, googleClient
   const posts = connection && createGooglePostsController(connection, profileClient, postsClient);
   const reviews = connection && createGoogleReviewsController(connection, reviewsClient);
   const reviewSync = connection && createGoogleReviewSyncController(connection, reviewsClient);
+  const reviewSyncOne = connection && createGoogleReviewSyncOneController(connection, reviewsClient);
   const syncHistory = createGoogleReviewSyncHistoryController();
   const photos = connection && createGooglePhotosController(connection, photosClient);
   const analytics = connection && createGoogleAnalyticsController(connection, analyticsClient);
@@ -57,6 +58,7 @@ export default function createGoogleRoutes(jwtConfig, googleConfig, googleClient
   router.delete(`${location}/posts/:postId`, authenticate, tenant, posts?.remove ?? disabled);
   router.get('/reviews', authenticate, reviewsTenant, reviews?.list ?? disabled);
   router.post('/reviews/sync', authenticate, reviewsTenant, reviewSync ?? disabled);
+  router.post('/reviews/sync-one', authenticate, reviewsTenant, reviewSyncOne ?? disabled);
   router.get('/reviews/sync/history', authenticate, reviewsTenant, syncHistory.history);
   router.get('/reviews/sync/status', authenticate, reviewsTenant, syncHistory.status);
   router.put('/reviews/:reviewId/reply', authenticate, reviewsTenant, reviews?.update ?? disabled);

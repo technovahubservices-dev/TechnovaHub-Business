@@ -114,3 +114,60 @@ export function createGoogleReviewSyncController(connection, reviews = googleRev
     }
   };
 }
+
+export function createGoogleReviewSyncOneController(connection, reviews = googleReviewsClient) {
+  return async (req, res) => {
+    const { accountId, locationId, reviewId } = req.query;
+    if (!validPart(accountId) || !validPart(locationId) || !validPart(reviewId)) {
+      return res.status(400).json({ error: 'Choose valid account, location and review identifiers.' });
+    }
+    const workspace = req.tenant?.businessId ?? req.user.activeWorkspace;
+    let selected;
+    try {
+      selected = await resolveWorkspaceConnection({ userId: req.user._id, workspaceId: workspace, connectionId: req.query.connectionId });
+    } catch (error) {
+      if (error instanceof ConnectionResolutionError) return res.status(error.status).json({ error: error.message, code: error.code });
+      throw error;
+    }
+    const link = await GoogleLocationLink.findOne({
+      workspace,
+      googleConnection: selected.connectionId,
+      accountResource: `accounts/${accountId}`,
+      locationResource: `accounts/${accountId}/locations/${locationId}`,
+      status: 'linked',
+    }).select('_id').lean();
+    if (!link) return res.status(409).json({ error: 'The selected Google connection is not linked to this location.', code: 'connection_location_mismatch' });
+
+    const parent = `accounts/${accountId}/locations/${locationId}`;
+    const result = await connection.withAccessToken(req.user._id, async (token) => {
+      const review = await reviews.get(token, parent, reviewId);
+      if (review?.name !== `${parent}/reviews/${reviewId}`) {
+        return { missing: true };
+      }
+      const values = {
+        workspace,
+        googleConnection: selected.connectionId,
+        accountId,
+        locationId,
+        reviewId,
+        reviewerName: review.reviewer?.displayName ?? null,
+        rating: review.starRating,
+        reviewText: review.comment ?? '',
+        createTime: review.createTime ? new Date(review.createTime) : undefined,
+        updateTime: review.updateTime ? new Date(review.updateTime) : undefined,
+        reply: review.reviewReply ? { comment: review.reviewReply.comment, updateTime: review.reviewReply.updateTime, state: review.reviewReply.reviewReplyState } : null,
+        lastSyncedAt: new Date(),
+      };
+      const persisted = await GoogleReview.findOneAndUpdate(
+        { workspace, accountId, locationId, reviewId },
+        { $set: values, $setOnInsert: { firstSeenAt: new Date() } },
+        { upsert: true, returnDocument: 'after', runValidators: true },
+      ).select('_id').lean();
+      return { reviewId: persisted._id };
+    }, { workspace, connectionId: selected.connectionId });
+    if (result.connectionStatus) return res.status(409).json({ error: 'Google connection is unavailable.', code: result.connectionStatus });
+    if (result.providerError) return res.status(502).json({ error: 'Google could not retrieve the selected review.', code: 'provider_failed' });
+    if (result.data?.missing) return res.status(404).json({ error: 'Google review was not found at this location.', code: 'review_not_found' });
+    return res.json({ review: { _id: result.data.reviewId } });
+  };
+}
