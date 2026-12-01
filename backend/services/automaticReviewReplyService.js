@@ -22,7 +22,7 @@ const validateReply = (value) => {
 const retryableGenerationError = (error) => ['GeminiTimeoutError', 'GeminiRateLimitError', 'GeminiQuotaError'].includes(error?.name)
   || [429, 500, 502, 503, 504].includes(Number(error?.status ?? error?.response?.status));
 
-export async function processAutomaticReviewReply({ reviewId, workspaceId, userId, mode = 'DRY_RUN', ai = createGeminiService(readAiConfig()), notify = notifySafely }) {
+export async function processAutomaticReviewReply({ reviewId, workspaceId, userId, mode = 'DRY_RUN', draftOnly = false, ai = createGeminiService(readAiConfig()), notify = notifySafely, enqueuePreparation = enqueueAutomaticPublishingPreparation }) {
   if (mode !== 'DRY_RUN' && mode !== 'DISABLED') return { status: 'SKIPPED_INELIGIBLE', reasonCode: 'unsupported_mode' };
   const review = await GoogleReview.findOne({ _id: reviewId, workspace: workspaceId }).lean();
   if (!review) return { status: 'SKIPPED_INELIGIBLE', reasonCode: 'review_not_found' };
@@ -51,7 +51,7 @@ export async function processAutomaticReviewReply({ reviewId, workspaceId, userI
     const created = await ReviewReplyDraft.create({ workspace: workspaceId, googleConnection: review.googleConnection, accountId: review.accountId, locationId: review.locationId, reviewId: review.reviewId, rating: review.rating, reviewText: review.reviewText, reviewerName: review.reviewerName, generatedReply: content, status: 'GENERATED', aiModel: process.env.GEMINI_MODEL, createdBy: userId });
     await AutomaticReviewReplyProcessing.create({ workspace: workspaceId, accountId: review.accountId, locationId: review.locationId, reviewId: review.reviewId, mode, status: 'GENERATED', reasonCode: 'generated', draft: created._id });
     await finishReviewProcessingClaim(claim, 'GENERATED', { draft: created._id });
-    if (decision.automaticEligible) void enqueueAutomaticPublishingPreparation({ workspace: workspaceId, accountId: review.accountId, locationId: review.locationId, googleReviewId: review.reviewId, googleReviewDocumentId: review._id, draftId: created._id, policyVersion: 'v1' }).catch(() => {});
+    if (decision.automaticEligible && !draftOnly) void enqueuePreparation({ workspace: workspaceId, accountId: review.accountId, locationId: review.locationId, googleReviewId: review.reviewId, googleReviewDocumentId: review._id, draftId: created._id, policyVersion: 'v1' }).catch(() => {});
     void Promise.resolve(notify({ workspace: workspaceId, recipient: userId, type: 'DRAFT_APPROVAL', title: 'AI review draft generated', message: 'An AI review reply draft is ready for approval.', relatedResourceType: 'review_reply_draft', relatedResourceId: String(created._id) })).catch(() => {});
     return { ...decision, status: 'GENERATED', draftId: created._id };
   } catch (error) {

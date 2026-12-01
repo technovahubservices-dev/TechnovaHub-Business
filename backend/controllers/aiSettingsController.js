@@ -68,7 +68,9 @@ export function createAISettingsController() {
     process: async (req, res) => {
       if (req.workspace.role !== 'business_owner') return res.status(403).json({ error: 'Workspace owner access is required.' });
       if (!mongoose.isObjectIdOrHexString(req.body?.reviewId)) return res.status(400).json({ error: 'A valid review ID is required.' });
-      const result = await processAutomaticReviewReply({ reviewId: req.body.reviewId, workspaceId: workspace(req), userId: req.user._id, mode: 'DRY_RUN' });
+      // This owner-authorized endpoint is intentionally draft-only. The client
+      // cannot opt into or override automatic publishing behavior.
+      const result = await processAutomaticReviewReply({ reviewId: req.body.reviewId, workspaceId: workspace(req), userId: req.user._id, mode: 'DRY_RUN', draftOnly: true });
       return res.json({ processing: result });
     },
     searchReviews: async (req, res) => {

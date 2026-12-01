@@ -49,6 +49,38 @@ test('eligible processing creates a draft, records history and never publishes',
   assert.match(prompt, /Family-owned bakery/);
 });
 
+test('draft-only processing never enqueues publishing preparation', async (t) => {
+  let createdDraft; const history = []; let enqueueCalls = 0;
+  t.mock.method(ReviewReplyDraft, 'create', async (value) => { createdDraft = { ...value, _id: 'draft-draft-only' }; return createdDraft; });
+  t.mock.method(AutomaticReviewReplyProcessing, 'create', async (value) => { history.push(value); return value; });
+  commonMocks(t);
+  const result = await processAutomaticReviewReply({
+    reviewId: reviewObjectId, workspaceId: workspace, userId: 'owner', draftOnly: true,
+    enqueuePreparation: async () => { enqueueCalls += 1; throw new Error('must not enqueue'); },
+    notify: async () => null,
+    ai: { generate: async () => JSON.stringify({ content: 'Thank you for visiting.' }) },
+  });
+  assert.equal(result.status, 'GENERATED');
+  assert.equal(createdDraft.status, 'GENERATED');
+  assert.equal(history.at(-1).status, 'GENERATED');
+  assert.equal(enqueueCalls, 0);
+});
+
+test('normal eligible processing retains publishing-preparation behavior', async (t) => {
+  let enqueueCalls = 0;
+  t.mock.method(ReviewReplyDraft, 'create', async (value) => ({ ...value, _id: 'draft-normal' }));
+  t.mock.method(AutomaticReviewReplyProcessing, 'create', async (value) => value);
+  commonMocks(t);
+  const result = await processAutomaticReviewReply({
+    reviewId: reviewObjectId, workspaceId: workspace, userId: 'owner',
+    enqueuePreparation: async () => { enqueueCalls += 1; return { id: 'prepare-job' }; },
+    notify: async () => null,
+    ai: { generate: async () => JSON.stringify({ content: 'Thank you for visiting.' }) },
+  });
+  assert.equal(result.status, 'GENERATED');
+  assert.equal(enqueueCalls, 1);
+});
+
 test('policy decisions distinguish approval-required ratings and sensitive reviews', async (t) => {
   const { evaluateReviewEligibility } = await import('../services/reviewReplyEligibilityService.js');
   const automatic = settings({ eligibleRatings: [4, 5], excludedReviewConditions: ['negative'] });
