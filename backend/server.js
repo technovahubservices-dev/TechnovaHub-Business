@@ -61,6 +61,10 @@ async function start() {
   const { mongoUri, port, clientOrigin, jwtConfig, googleConfig, aiConfig } = readConfig();
 
   app.use(helmet());
+  // Render terminates TLS and forwards one client request through its proxy.
+  // Trusting exactly one hop lets Express/rate-limit use the real client IP
+  // without accepting arbitrary X-Forwarded-For values.
+  app.set('trust proxy', 1);
   app.use('/api/google', cors({ origin: [clientOrigin], credentials: true }));
   app.use(cors({ origin: [clientOrigin] }));
   app.use('/api', rateLimit({
