@@ -62,3 +62,15 @@ test('sync-one normalizes wrapped Gaxios-style provider errors', async (t) => {
   await controller({ user: { _id: 'user' }, tenant: { businessId: workspace }, query: { accountId: 'acct', locationId: 'loc', reviewId: 'google-review' } }, res);
   assert.equal(res.statusCode, 502); assert.equal(res.body.providerStatus, 403); assert.equal(res.body.providerCode, 'PERMISSION_DENIED');
 });
+
+test('sync-one safely handles pre-response network errors', async (t) => {
+  const ready = mongoose.connection.readyState; mongoose.connection.readyState = 0;
+  t.after(() => { mongoose.connection.readyState = ready; });
+  t.mock.method(GoogleLocationLink, 'findOne', () => chain({ _id: 'link' }));
+  const connection = { withAccessToken: async (_user, operation) => { try { return { data: await operation('safe-access-token') }; } catch (error) { return { providerError: error }; } } };
+  const controller = createGoogleReviewSyncOneController(connection, { get: async () => { throw Object.assign(new Error('connect ETIMEDOUT https://mybusiness.googleapis.com/v4/?access_token=secret'), { name: 'GaxiosError', code: 'ETIMEDOUT' }); } });
+  const res = response();
+  await controller({ user: { _id: 'user' }, tenant: { businessId: workspace }, query: { accountId: 'acct', locationId: 'loc', reviewId: 'google-review' } }, res);
+  assert.equal(res.statusCode, 502); assert.equal(res.body.providerStatus, undefined); assert.equal(res.body.providerCode, 'ETIMEDOUT');
+  assert.doesNotMatch(JSON.stringify(res.body), /secret|access_token|https?:/i);
+});

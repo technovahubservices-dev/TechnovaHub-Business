@@ -227,7 +227,10 @@ export function createGoogleConnectionService(config, google = createGoogleOAuth
       } catch (error) {
         const httpStatus = error?.response?.status;
         const providerError = error?.response?.data?.error ?? error?.response?.data?.errors?.[0];
+        const safeMessage = String(error?.message ?? 'provider request failed').replace(/https?:\/\/[^\s]+/gi, '[endpoint]').replace(/bearer\s+[^\s]+/gi, 'Bearer [redacted]').slice(0, 240);
         console.warn('Google provider request failed', {
+          errorName: error?.name,
+          errorMessage: safeMessage,
           httpStatus: Number.isFinite(Number(httpStatus)) ? Number(httpStatus) : undefined,
           providerCode: providerError?.status ?? providerError?.reason ?? providerError?.code ?? error?.code,
         });
