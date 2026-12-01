@@ -3,7 +3,7 @@ import test from 'node:test';
 import { configureReviewPolling, pollingEnabled, pollingIntervalMs } from '../services/reviewPollingScheduler.js';
 import { reviewProcessingJobId, automaticPublishingJobId, reviewSyncJobId } from '../services/jobQueue.js';
 import GoogleLocationLink from '../models/GoogleLocationLink.js';
-import { discoverPollableLocations } from '../services/backgroundReviewSyncService.js';
+import { buildGoogleReviewValues, discoverPollableLocations } from '../services/backgroundReviewSyncService.js';
 import { enqueueReviewSync, getJobQueueCounts, getReviewPollingSchedulerMetadata, reviewSyncJobPayload, sanitizeJobError } from '../services/jobQueue.js';
 
 test('review polling is disabled unless explicitly enabled and validates interval', () => {
@@ -88,5 +88,18 @@ test('scheduler metadata diagnostic propagates Redis errors for the worker start
     () => getReviewPollingSchedulerMetadata({ getJobScheduler: async () => { throw Object.assign(new Error('redis unavailable'), { code: 'ECONNREFUSED' }); } }),
     (error) => error.code === 'ECONNREFUSED'
   );
+});
+
+test('background review mapping propagates account and location from the sync target', () => {
+  const values = buildGoogleReviewValues({
+    target: { workspace: 'workspace-1', accountId: 'account-1', locationId: 'location-1' },
+    connectionId: 'connection-1',
+    reviewId: 'review-1',
+    item: { starRating: 'FIVE', comment: 'Great', reviewer: { displayName: 'Reviewer' } },
+  });
+  assert.equal(values.accountId, 'account-1');
+  assert.equal(values.locationId, 'location-1');
+  assert.equal(values.rating, 5);
+  assert.equal(values.googleConnection, 'connection-1');
 });
 
