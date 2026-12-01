@@ -4,6 +4,7 @@ import GoogleReview from '../models/GoogleReview.js';
 import GoogleLocationLink from '../models/GoogleLocationLink.js';
 import { ConnectionResolutionError, resolveWorkspaceConnection } from '../services/googleConnectionResolver.js';
 import { notifySafely } from '../services/notificationService.js';
+import { googleReviewsClient } from '../services/googleReviewsClient.js';
 
 const validPart = (value) => /^[A-Za-z0-9_-]{1,128}$/.test(value ?? '');
 const errorCode = (error) => {
@@ -16,7 +17,7 @@ const errorCode = (error) => {
   return 'provider_failed';
 };
 
-export function createGoogleReviewSyncController(connection, reviews) {
+export function createGoogleReviewSyncController(connection, reviews = googleReviewsClient) {
   return async (req, res) => {
     const { accountId, locationId } = req.query;
     if (!validPart(accountId) || !validPart(locationId)) return res.status(400).json({ error: 'Choose a valid account and location.' });
