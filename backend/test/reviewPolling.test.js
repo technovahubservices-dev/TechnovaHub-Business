@@ -4,7 +4,7 @@ import { pollingEnabled, pollingIntervalMs } from '../services/reviewPollingSche
 import { reviewProcessingJobId, automaticPublishingJobId, reviewSyncJobId } from '../services/jobQueue.js';
 import GoogleLocationLink from '../models/GoogleLocationLink.js';
 import { discoverPollableLocations } from '../services/backgroundReviewSyncService.js';
-import { enqueueReviewSync, getJobQueueCounts, reviewSyncJobPayload } from '../services/jobQueue.js';
+import { enqueueReviewSync, getJobQueueCounts, reviewSyncJobPayload, sanitizeJobError } from '../services/jobQueue.js';
 
 test('review polling is disabled unless explicitly enabled and validates interval', () => {
   assert.equal(pollingEnabled({}), false);
@@ -59,5 +59,11 @@ test('queue diagnostics fail closed without Redis configuration', async () => {
     if (previous === undefined) delete process.env.REDIS_URL;
     else process.env.REDIS_URL = previous;
   }
+});
+
+test('failed-job diagnostics sanitize provider details', () => {
+  const message = sanitizeJobError('request https://example.test/x bearer secret redis://user:pass@host:6379');
+  assert.doesNotMatch(message, /secret|user:pass|example\.test/);
+  assert.match(message, /\[endpoint\]|\[redacted\]/);
 });
 

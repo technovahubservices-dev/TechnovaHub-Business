@@ -33,4 +33,22 @@ export async function getJobQueueCounts() {
   if (!q) return null;
   return q.getJobCounts('waiting', 'active', 'delayed', 'completed', 'failed');
 }
+export const sanitizeJobError = (error) => String(error ?? 'job failed')
+  .replace(/https?:\/\/[^\s]+/gi, '[endpoint]')
+  .replace(/bearer\s+[^\s]+/gi, 'Bearer [redacted]')
+  .replace(/(redis|mongodb(?:\+srv)?):\/\/[^\s]+/gi, '$1://[redacted]')
+  .slice(0, 240);
+export async function getFailedJobDiagnostics(limit = 10) {
+  const q = await getJobQueue();
+  if (!q) return null;
+  const jobs = await q.getFailed(0, Math.max(0, limit - 1));
+  return jobs.map((job) => ({
+    jobName: job.name,
+    jobId: job.id,
+    attemptsMade: job.attemptsMade,
+    maxAttempts: job.opts?.attempts ?? 1,
+    errorName: job.failedReason ? (job.failedReason.name ?? 'Error') : 'Error',
+    errorMessage: sanitizeJobError(job.failedReason?.message ?? job.failedReason),
+  }));
+}
 export async function closeJobQueue(){if(queue){await queue.close();queue=null;}}

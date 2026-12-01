@@ -7,7 +7,7 @@ import GoogleReview from './models/GoogleReview.js';
 import ScheduledAction from './models/ScheduledAction.js';
 import { processAutomaticReviewReply } from './services/automaticReviewReplyService.js';
 import { configureReviewPolling } from './services/reviewPollingScheduler.js';
-import { getJobQueueCounts, redisOptions } from './services/jobQueue.js';
+import { getFailedJobDiagnostics, getJobQueueCounts, redisOptions } from './services/jobQueue.js';
 import { readGoogleConfig } from './config/google.js';
 import { createGoogleConnectionService } from './services/googleConnectionService.js';
 import { synchronizeLinkedLocation, enqueueDiscoveredReviewSync } from './services/backgroundReviewSyncService.js';
@@ -50,6 +50,10 @@ if (!redis) {
           const counts = await getJobQueueCounts();
           if (counts) console.info('BullMQ queue counts after review polling', { queue: queueName, waiting: counts.waiting ?? 0, active: counts.active ?? 0, delayed: counts.delayed ?? 0, completed: counts.completed ?? 0, failed: counts.failed ?? 0 });
           else console.warn('BullMQ queue counts unavailable', { queue: queueName, reason: 'queue_not_configured' });
+          if (counts) {
+            const failedJobs = await getFailedJobDiagnostics();
+            if (failedJobs?.length) console.warn('BullMQ failed job diagnostics', { queue: queueName, jobs: failedJobs });
+          }
         } catch (error) {
           console.warn('BullMQ queue counts unavailable', { queue: queueName, errorName: error?.name, code: error?.code ?? 'queue_counts_unavailable' });
         }
