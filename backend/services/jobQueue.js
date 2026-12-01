@@ -28,4 +28,9 @@ export async function enqueueReviewSync({ workspace, connectionId, accountId, lo
 }
 export const reviewSyncJobPayload = ({ workspace, connectionId, accountId, locationId }) => ({ workspace: String(workspace), connectionId: String(connectionId), accountId, locationId });
 export const reviewSyncJobId = ({ workspace, connectionId, accountId, locationId }) => `review-sync-${workspace}-${connectionId}-${accountId}-${locationId}`;
+export async function getJobQueueCounts() {
+  const q = await getJobQueue();
+  if (!q) return null;
+  return q.getJobCounts('waiting', 'active', 'delayed', 'completed', 'failed');
+}
 export async function closeJobQueue(){if(queue){await queue.close();queue=null;}}

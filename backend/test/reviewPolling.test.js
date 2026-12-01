@@ -4,7 +4,7 @@ import { pollingEnabled, pollingIntervalMs } from '../services/reviewPollingSche
 import { reviewProcessingJobId, automaticPublishingJobId, reviewSyncJobId } from '../services/jobQueue.js';
 import GoogleLocationLink from '../models/GoogleLocationLink.js';
 import { discoverPollableLocations } from '../services/backgroundReviewSyncService.js';
-import { enqueueReviewSync, reviewSyncJobPayload } from '../services/jobQueue.js';
+import { enqueueReviewSync, getJobQueueCounts, reviewSyncJobPayload } from '../services/jobQueue.js';
 
 test('review polling is disabled unless explicitly enabled and validates interval', () => {
   assert.equal(pollingEnabled({}), false);
@@ -48,5 +48,16 @@ test('review-sync job IDs are deterministic and BullMQ-safe', () => {
 test('review-sync jobs use the worker-compatible name and payload contract', () => {
   const payload = reviewSyncJobPayload({ workspace: 'w', connectionId: 'c', accountId: 'a', locationId: 'l' });
   assert.deepEqual(payload, { workspace: 'w', connectionId: 'c', accountId: 'a', locationId: 'l' });
+});
+
+test('queue diagnostics fail closed without Redis configuration', async () => {
+  const previous = process.env.REDIS_URL;
+  delete process.env.REDIS_URL;
+  try {
+    assert.equal(await getJobQueueCounts(), null);
+  } finally {
+    if (previous === undefined) delete process.env.REDIS_URL;
+    else process.env.REDIS_URL = previous;
+  }
 });
 
