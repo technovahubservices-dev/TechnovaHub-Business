@@ -4,7 +4,7 @@ import { pollingEnabled, pollingIntervalMs } from '../services/reviewPollingSche
 import { reviewProcessingJobId, automaticPublishingJobId, reviewSyncJobId } from '../services/jobQueue.js';
 import GoogleLocationLink from '../models/GoogleLocationLink.js';
 import { discoverPollableLocations } from '../services/backgroundReviewSyncService.js';
-import { enqueueReviewSync } from '../services/jobQueue.js';
+import { enqueueReviewSync, reviewSyncJobPayload } from '../services/jobQueue.js';
 
 test('review polling is disabled unless explicitly enabled and validates interval', () => {
   assert.equal(pollingEnabled({}), false);
@@ -43,5 +43,10 @@ test('review-sync job IDs are deterministic and BullMQ-safe', () => {
   const input = { workspace: 'w', connectionId: 'c', accountId: 'a', locationId: 'l' };
   assert.equal(reviewSyncJobId(input), reviewSyncJobId({ ...input }));
   assert.doesNotMatch(reviewSyncJobId(input), /:/);
+});
+
+test('review-sync jobs use the worker-compatible name and payload contract', () => {
+  const payload = reviewSyncJobPayload({ workspace: 'w', connectionId: 'c', accountId: 'a', locationId: 'l' });
+  assert.deepEqual(payload, { workspace: 'w', connectionId: 'c', accountId: 'a', locationId: 'l' });
 });
 

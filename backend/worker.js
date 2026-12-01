@@ -49,10 +49,29 @@ if (!redis) {
         return result;
       }
       if (job.name === 'REVIEW_SYNC') {
-        if (!googleConnection) return { status: 'SKIPPED', reasonCode: 'google_not_configured' };
-        const record = await GoogleConnection.findOne({ _id: job.data.connectionId, workspace: job.data.workspace, credentials: { $exists: true }, disconnectPending: { $ne: true }, reconnectRequired: { $ne: true } }).select('_id user workspace').lean();
-        if (!record) return { status: 'SKIPPED', reasonCode: 'connection_unavailable' };
-        return synchronizeLinkedLocation({ target: { ...job.data, userId: record.user }, connection: googleConnection });
+        const identity = { workspace: job.data?.workspace, connectionId: job.data?.connectionId, accountId: job.data?.accountId, locationId: job.data?.locationId };
+        console.info('Review-sync job received', { jobId: job.id, jobName: job.name, ...identity });
+        console.info('Review-sync job processing started', { jobId: job.id, jobName: job.name });
+        try {
+          if (!googleConnection) {
+            const result = { status: 'SKIPPED', reasonCode: 'google_not_configured' };
+            console.info('Review-sync job processing completed', { jobId: job.id, jobName: job.name, status: result.status, reasonCode: result.reasonCode });
+            return result;
+          }
+          const record = await GoogleConnection.findOne({ _id: job.data.connectionId, workspace: job.data.workspace, credentials: { $exists: true }, disconnectPending: { $ne: true }, reconnectRequired: { $ne: true } }).select('_id user workspace').lean();
+          if (!record) {
+            const result = { status: 'SKIPPED', reasonCode: 'connection_unavailable' };
+            console.info('Review-sync job processing completed', { jobId: job.id, jobName: job.name, status: result.status, reasonCode: result.reasonCode });
+            return result;
+          }
+          const result = await synchronizeLinkedLocation({ target: { ...job.data, userId: record.user }, connection: googleConnection });
+          console.info('Review-sync job processing completed', { jobId: job.id, jobName: job.name, status: result?.status, totalFetched: result?.totalFetched ?? 0, createdCount: result?.createdCount ?? 0, updatedCount: result?.updatedCount ?? 0, unchangedCount: result?.unchangedCount ?? 0 });
+          return result;
+        } catch (error) {
+          const safeMessage = String(error?.message ?? 'review sync job failed').replace(/https?:\/\/[^\s]+/gi, '[endpoint]').replace(/bearer\s+[^\s]+/gi, 'Bearer [redacted]').slice(0, 240);
+          console.error('Review-sync job processing failed', { jobId: job.id, jobName: job.name, errorName: error?.name, errorMessage: safeMessage, code: error?.code ?? 'review_sync_failed' });
+          throw error;
+        }
       }
       if (job.name === 'AUTOMATIC_REVIEW_PUBLISH_PREPARE') {
         const identity = { workspace: job.data.workspace, accountId: job.data.accountId, locationId: job.data.locationId, googleReviewId: job.data.googleReviewId, googleReviewDocumentId: job.data.googleReviewDocumentId, draftId: job.data.draftId, policyVersion: job.data.policyVersion ?? 'v1' };

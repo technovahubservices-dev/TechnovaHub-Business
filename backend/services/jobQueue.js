@@ -20,11 +20,12 @@ export async function enqueueReviewSync({ workspace, connectionId, accountId, lo
   if (!q) return null;
   const jobId = reviewSyncJobId({ workspace, connectionId, accountId, locationId });
   try {
-    return await q.add('REVIEW_SYNC', { workspace: String(workspace), connectionId: String(connectionId), accountId, locationId }, { jobId, attempts: 3, backoff: { type: 'exponential', delay: 60_000 } });
+    return await q.add('REVIEW_SYNC', reviewSyncJobPayload({ workspace, connectionId, accountId, locationId }), { jobId, attempts: 3, backoff: { type: 'exponential', delay: 60_000 } });
   } catch (error) {
     error.code = error.code ?? 'review_sync_enqueue_failed';
     throw error;
   }
 }
+export const reviewSyncJobPayload = ({ workspace, connectionId, accountId, locationId }) => ({ workspace: String(workspace), connectionId: String(connectionId), accountId, locationId });
 export const reviewSyncJobId = ({ workspace, connectionId, accountId, locationId }) => `review-sync-${workspace}-${connectionId}-${accountId}-${locationId}`;
 export async function closeJobQueue(){if(queue){await queue.close();queue=null;}}
