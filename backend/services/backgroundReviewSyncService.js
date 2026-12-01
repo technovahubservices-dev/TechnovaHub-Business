@@ -49,8 +49,9 @@ export async function enqueueDiscoveredReviewSync() {
       const job = await enqueueReviewSync(target);
       if (job) jobs.push(job);
     } catch (error) {
+      const safeMessage = String(error?.message ?? 'queue enqueue failed').replace(/redis:\/\/[^\s]+/gi, '[redis]').replace(/rediss:\/\/[^\s]+/gi, '[redis]').replace(/(password|token|secret)=[^\s&]+/gi, '$1=[redacted]').slice(0, 240);
       failures.push({ workspace: String(target.workspace), accountId: target.accountId, locationId: target.locationId, code: error?.code ?? 'enqueue_failed' });
-      console.warn('Review polling target enqueue failed', { stage: 'enqueue_review_sync', workspace: String(target.workspace), accountId: target.accountId, locationId: target.locationId, errorName: error?.name, code: error?.code ?? 'enqueue_failed' });
+      console.warn('Review polling target enqueue failed', { stage: 'enqueue_review_sync', workspace: String(target.workspace), accountId: target.accountId, locationId: target.locationId, errorName: error?.name, errorMessage: safeMessage, errorCode: error?.code ?? 'enqueue_failed' });
     }
   }
   return { targets: targets.length, jobs, failures };

@@ -15,9 +15,15 @@ export async function enqueueAutomaticPublishingExecution({ operationId, workspa
 export async function enqueueAutomaticPublishingShadow({ operationId, workspace }) { const q = await getJobQueue(); if (!q) return null; return q.add('AUTOMATIC_REVIEW_PUBLISH_SHADOW', { operationId: String(operationId), workspace: String(workspace) }, { jobId: `automatic-review-shadow:${workspace}:${operationId}`, attempts: 1 }); }
 
 export async function enqueueReviewSync({ workspace, connectionId, accountId, locationId }) {
+  if (!workspace || !connectionId || !accountId || !locationId) throw Object.assign(new Error('Review sync job identity is incomplete.'), { code: 'invalid_review_sync_identity' });
   const q = await getJobQueue();
   if (!q) return null;
   const jobId = `review-sync:${workspace}:${connectionId}:${accountId}:${locationId}`;
-  return q.add('REVIEW_SYNC', { workspace: String(workspace), connectionId: String(connectionId), accountId, locationId }, { jobId, attempts: 3, backoff: { type: 'exponential', delay: 60_000 } });
+  try {
+    return await q.add('REVIEW_SYNC', { workspace: String(workspace), connectionId: String(connectionId), accountId, locationId }, { jobId, attempts: 3, backoff: { type: 'exponential', delay: 60_000 } });
+  } catch (error) {
+    error.code = error.code ?? 'review_sync_enqueue_failed';
+    throw error;
+  }
 }
 export async function closeJobQueue(){if(queue){await queue.close();queue=null;}}

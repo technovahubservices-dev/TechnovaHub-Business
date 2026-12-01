@@ -4,6 +4,7 @@ import { pollingEnabled, pollingIntervalMs } from '../services/reviewPollingSche
 import { reviewProcessingJobId, automaticPublishingJobId } from '../services/jobQueue.js';
 import GoogleLocationLink from '../models/GoogleLocationLink.js';
 import { discoverPollableLocations } from '../services/backgroundReviewSyncService.js';
+import { enqueueReviewSync } from '../services/jobQueue.js';
 
 test('review polling is disabled unless explicitly enabled and validates interval', () => {
   assert.equal(pollingEnabled({}), false);
@@ -29,5 +30,9 @@ test('automatic publishing preparation IDs retain both review identities and the
 test('polling skips malformed linked-location identifiers safely', async (t) => {
   t.mock.method(GoogleLocationLink, 'find', () => ({ select: () => ({ lean: async () => [{ workspace: 'not-an-object-id', googleConnection: 'also-invalid', accountResource: 'accounts/a', locationResource: 'accounts/a/locations/l' }] }) }));
   assert.deepEqual(await discoverPollableLocations(), []);
+});
+
+test('review sync enqueue rejects incomplete identities before Redis access', async () => {
+  await assert.rejects(() => enqueueReviewSync({ workspace: 'w', connectionId: 'c', accountId: '', locationId: 'l' }), (error) => error.code === 'invalid_review_sync_identity');
 });
 
