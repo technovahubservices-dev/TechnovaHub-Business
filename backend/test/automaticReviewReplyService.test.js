@@ -4,13 +4,64 @@ import GoogleReview from '../models/GoogleReview.js';
 import WorkspaceAISettings from '../models/WorkspaceAISettings.js';
 import ReviewReplyDraft from '../models/ReviewReplyDraft.js';
 import AutomaticReviewReplyProcessing from '../models/AutomaticReviewReplyProcessing.js';
-import { processAutomaticReviewReply } from '../services/automaticReviewReplyService.js';
+import { buildReviewReplyPrompt, processAutomaticReviewReply } from '../services/automaticReviewReplyService.js';
 
 const workspace = '507f1f77bcf86cd799439301';
 const reviewObjectId = '507f1f77bcf86cd799439302';
 const review = { _id: reviewObjectId, workspace, googleConnection: '507f1f77bcf86cd799439303', accountId: 'acct', locationId: 'loc', reviewId: 'review-1', rating: 5, reviewText: 'Great service and friendly staff.', reviewerName: 'Customer' };
 const chain = (value) => ({ sort: () => ({ lean: async () => value }), lean: async () => value });
 const settings = (overrides = {}) => ({ workspace, reviewReplyMode: 'AUTOMATIC', automaticRepliesEnabled: true, consentStatus: 'GRANTED', consentAcceptedBy: 'owner', consentAcceptedAt: new Date(), consentVersion: 'v1', eligibleRatings: [4, 5], excludedReviewConditions: ['negative', 'sensitive'], replyTone: 'FRIENDLY', ...overrides });
+
+test('review reply instructions produce natural rating-only and feedback-aware styles', () => {
+  const ratingOnly = buildReviewReplyPrompt({ review: { ...review, reviewText: '' }, settings: settings() });
+  assert.match(ratingOnly, /rating only and no written feedback/i);
+  assert.match(ratingOnly, /without mentioning stars, the rating value/i);
+  assert.match(ratingOnly, /Thank you for choosing TechnovaHub/);
+  assert.doesNotMatch(ratingOnly, /5-star rating|five-star rating/i);
+
+  const positive = buildReviewReplyPrompt({ review: { ...review, reviewText: 'The team resolved my account issue quickly.' }, settings: settings() });
+  assert.match(positive, /Read the feedback and address its specific points/);
+  assert.match(positive, /The team resolved my account issue quickly/);
+  assert.match(positive, /Never invent customer experiences/);
+
+  const neutral = buildReviewReplyPrompt({ review: { ...review, reviewText: 'The setup was fine.' }, settings: settings() });
+  assert.match(neutral, /The setup was fine/);
+  assert.match(neutral, /professional and friendly/);
+
+  const criticism = buildReviewReplyPrompt({ review: { ...review, reviewText: 'I waited longer than expected for a response.' }, settings: settings() });
+  assert.match(criticism, /Acknowledge constructive criticism politely and without defensiveness/);
+  assert.match(criticism, /I waited longer than expected/);
+});
+
+test('future rating-only suggestions use a neutral support reply without modifying existing drafts', async (t) => {
+  const ratingOnly = { ...review, reviewText: '' };
+  const existingDraft = { _id: 'existing-generated', status: 'GENERATED', generatedReply: 'Existing approved wording.' };
+  let generatedPrompt;
+  let writes = 0;
+  t.mock.method(ReviewReplyDraft, 'create', async (value) => { writes += 1; return { ...value, _id: 'new-draft' }; });
+  t.mock.method(AutomaticReviewReplyProcessing, 'create', async (value) => value);
+  t.mock.method(ReviewReplyDraft, 'findOneAndUpdate', async () => assert.fail('must not update existing drafts'));
+  commonMocks(t, ratingOnly, settings({ reviewReplyMode: 'SUGGESTIONS_ONLY', automaticRepliesEnabled: false }));
+  const result = await processAutomaticReviewReply({
+    reviewId: reviewObjectId, workspaceId: workspace, userId: 'owner', draftOnly: true,
+    ai: { model: 'gemini-test', generate: async (prompt) => {
+      generatedPrompt = prompt;
+      return JSON.stringify({ content: 'Thank you for choosing TechnovaHub. We truly appreciate your support.' });
+    } },
+    notify: async () => null,
+  });
+  assert.equal(result.status, 'GENERATED');
+  assert.match(generatedPrompt, /without mentioning stars, the rating value/i);
+  assert.equal(writes, 1);
+
+  commonMocks(t, ratingOnly, settings(), existingDraft);
+  const unchanged = await processAutomaticReviewReply({
+    reviewId: reviewObjectId, workspaceId: workspace, userId: 'owner',
+    ai: { generate: async () => assert.fail('existing drafts must not be regenerated') },
+  });
+  assert.equal(unchanged.status, 'SKIPPED_INELIGIBLE');
+  assert.equal(existingDraft.generatedReply, 'Existing approved wording.');
+});
 
 function commonMocks(t, reviewValue = review, settingsValue = settings(), draftValue = null) {
   t.mock.method(GoogleReview, 'findOne', () => chain(reviewValue));

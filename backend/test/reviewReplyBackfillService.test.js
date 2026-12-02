@@ -84,7 +84,8 @@ test('location backfill finds older text and rating-only reviews and preserves e
   assert.deepEqual(drafts.slice(0, 3), preserved);
   assert.deepEqual(drafts.slice(3).map(({ reviewId, status }) => [reviewId, status]), [['old-text', 'GENERATED'], ['rating-only', 'GENERATED']]);
   assert.equal(prompts.length, 2);
-  assert.match(prompts[1], /Rating: 5.*rating-only review/);
+  assert.match(prompts[1], /Rating: 5/);
+  assert.match(prompts[1], /rating only and no written feedback/i);
   assert.deepEqual(delays, [1000]);
   assert.equal((await loadReviewDraftState(scope)).undrafted[0].reasonCode, 'already_replied');
 });

@@ -10,6 +10,14 @@ import { acquireReviewProcessingClaim, finishReviewProcessingClaim, releaseRevie
 import { enqueueAutomaticPublishingPreparation } from './jobQueue.js';
 
 export const GENERATION_COOLDOWN_MS = 30_000;
+export function buildReviewReplyPrompt({ review, settings }) {
+  const reviewText = review.reviewText?.trim() || '';
+  const feedback = reviewText
+    ? `Review feedback: "${reviewText}". Read the feedback and address its specific points. Acknowledge constructive criticism politely and without defensiveness.`
+    : 'This review contains a rating only and no written feedback. Thank the reviewer for their support without mentioning stars, the rating value, or anything they experienced.';
+  const businessContext = settings?.businessContext?.trim().slice(0, 2000) || '';
+  return `Write a concise, natural, professional and friendly public reply on behalf of TechnovaHub to a Google Business Profile review. Return only a JSON object with a content string. ${feedback} For rating-only reviews, use a warm, simple acknowledgement such as "Thank you for choosing TechnovaHub. We truly appreciate your support.", "We appreciate your support and look forward to serving you again.", or "Thank you for your continued support." Vary sentence openings and wording. Do not overstate, advertise, or use repetitive thank-you templates. Never invent customer experiences, services, events, outcomes, or facts. Use only details present in the review or approved business context. Rating: ${review.rating}. Tone: ${settings?.replyTone || 'FRIENDLY'}. ${businessContext ? `Approved business context: ${businessContext}.` : ''} Keep the reply under 1500 characters.`;
+}
 const parseReply = (raw) => { try { const parsed = JSON.parse(raw); return typeof parsed.content === 'string' ? parsed.content.trim() : ''; } catch { return String(raw ?? '').trim(); } };
 const validateReply = (value) => {
   if (typeof value !== 'string') return null;
@@ -49,9 +57,7 @@ export async function processAutomaticReviewReply({ reviewId, workspaceId, userI
       await finishReviewProcessingClaim(claim, 'SKIPPED', { lastErrorCode: 'duplicate_draft', draft: existing._id });
       return { ...decision, status: 'SKIPPED_DUPLICATE', reasonCode: 'duplicate_processing', draftId: existing._id };
     }
-    const businessContext = settings?.businessContext?.trim().slice(0, 2000) || '';
-    const reviewText = review.reviewText?.trim() || '(rating-only review)';
-    const prompt = `Return only a concise JSON object with a content string. Write a natural reply to this Google review. Tone: ${settings?.replyTone || 'FRIENDLY'}. Rating: ${review.rating}. Review: ${reviewText}. ${businessContext ? `Business context (use only as background and do not repeat private details): ${businessContext}.` : ''} Do not invent facts or claims. Keep under 1500 characters.`;
+    const prompt = buildReviewReplyPrompt({ review, settings });
     let content;
     try { content = validateReply(parseReply(await ai.generate(prompt))); if (!content) throw Object.assign(new Error('invalid_generation'), { code: 'invalid_generation' }); }
     catch (error) {
