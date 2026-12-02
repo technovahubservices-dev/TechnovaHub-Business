@@ -46,7 +46,7 @@ GOOGLE_CLIENT_SECRET
 GOOGLE_REDIRECT_URI=https://<api-host>/api/google/callback
 GOOGLE_TOKEN_ENCRYPTION_KEY
 GEMINI_API_KEY
-GEMINI_MODEL=gemini-2.5-flash
+GEMINI_MODEL=gemini-3.5-flash-lite
 ```
 
 Required by the web service:
@@ -57,11 +57,11 @@ CLIENT_URL           # exact frontend origin, including https
 FRONTEND_URL         # callback redirect destination used by OAuth flow
 ```
 
-Keep these safety values disabled until external policy and infrastructure checks are complete:
+Keep publishing, shadow mode, and retention execution disabled. Preserve the current review polling interval during verification:
 
 ```text
-REVIEW_POLLING_ENABLED=false
-REVIEW_POLLING_INTERVAL_MS=900000
+REVIEW_POLLING_ENABLED=true
+REVIEW_POLLING_INTERVAL_MS=<current production value during verification>
 AUTOMATIC_REVIEW_PUBLISHING_ENABLED=false
 AUTOMATIC_REVIEW_PUBLISHING_SHADOW_MODE=false
 GOOGLE_REVIEW_RETENTION_EXECUTION_ENABLED=false
@@ -71,29 +71,22 @@ GOOGLE_REVIEW_RETENTION_EXECUTION_ENABLED=false
 
 ## Redis
 
-`REDIS_URL` is parsed by `backend/services/jobQueue.js`. It supports `redis://` and `rediss://`, including username/password and TLS. The worker fails startup when Redis is missing. Do not put tokens or credentials in job data; current jobs contain only workspace, connection, account/location, review, draft or operation identifiers.
+`REDIS_URL` supports `redis://` and `rediss://`, including username/password, TLS, and an optional numeric database path. Use the same Redis instance and database for both processes. The worker fails startup when it cannot connect. Job payloads carry identifiers only. A Redis lease and cooldown coordinate Gemini calls across review workers using the same credential.
+
+The previous queue configuration ignored the URL's database path. If the current URL specifies a nonzero database, verify where `technovahub-actions` is stored before deployment and point both new processes to that same database so existing jobs remain visible.
 
 ## Deployment order
 
-1. Provision MongoDB and Redis.
-2. Configure identical shared environment values on the web and worker services.
-3. Deploy the web service and verify `/api/health`.
-4. Deploy the worker service and verify startup logs show no Redis/MongoDB failure.
-5. Keep polling and automatic publishing disabled while validating.
-6. Validate manual OAuth, review synchronization and manual replies.
+1. On Render, set the same `MONGODB_URI`, `REDIS_URL`, `JOB_QUEUE_NAME=technovahub-actions`, `GEMINI_API_KEY`, and `GEMINI_MODEL=gemini-3.5-flash-lite` on the API and worker. Retain the existing Google OAuth variables and connections. Keep `AUTOMATIC_REVIEW_PUBLISHING_ENABLED=false` and `AUTOMATIC_REVIEW_PUBLISHING_SHADOW_MODE=false`.
+2. Deploy the worker from the reviewed revision before the API and frontend, or deploy both backend processes together with `npm run start:combined`. Confirm the worker logs show `BullMQ worker ready`, queue `technovahub-actions`, the configured model, and `geminiKeyConfigured: true`. Confirm the API answers `GET /api/health`. Deploy the matching frontend build with its existing API origin.
+3. In Settings confirm **Suggestions only**, **Automatic Review Sync**, and **AI Reply Generation** for the workspace. In Reviews, select the linked location and choose **Generate missing AI drafts**. Confirm the API returns a job ID with HTTP 202 and the dashboard progresses from queued to processing to its retained result. If Gemini rate-limits a request, confirm **Waiting for Gemini cooldown** and let the worker resume at the displayed time.
+4. Confirm eligible text and rating-only reviews have one draft ready for approval per review, and previously approved, published, or independently replied reviews keep their existing replies. Run **Sync reviews** again and observe an automatic suggestion for a newly eligible or recoverable review, even if the review was already stored.
+5. After production verification succeeds, set `REVIEW_POLLING_INTERVAL_MS=900000` on the worker or combined service and restart it. Confirm the scheduler log registers `intervalMs: 900000` and a scheduled sync completes. If using separate services, keep the environment value consistent across them.
 
-## Controlled activation
+## Isolated verification
 
-Automatic replies require all three independent controls:
-
-1. Workspace `reviewReplyMode=AUTOMATIC`.
-2. Workspace owner consent with current consent metadata.
-3. Server-side `AUTOMATIC_REVIEW_PUBLISHING_ENABLED=true`.
-
-The server switch must never be enabled through the frontend or a queue payload. Enabling it permits the worker to call Google `updateReply` for reviews that pass every eligibility and connection/location check.
-
-Before activation, obtain Google policy clarification for the shared multi-tenant project and complete Redis-backed multi-worker verification.
+Run Redis and MongoDB locally, bound to loopback. Set `REVIEW_AUTOMATION_TEST_REDIS_URL` and `REVIEW_AUTOMATION_TEST_MONGODB_URI` to those instances before running `node --test test/reviewAutomation.integration.test.js` from `backend`. The test uses a randomized queue and database with synthetic reviews and Gemini responses. It exercises authenticated enqueueing, worker consumption, quota delay, draft writes, failed-job retry, and synchronization recovery.
 
 ## Rollback
 
-Set `AUTOMATIC_REVIEW_PUBLISHING_ENABLED=false`, then disable polling. Stop the worker after in-flight jobs are inspected. Do not delete operation records; `UNCERTAIN` operations require explicit reconciliation.
+Keep automatic publishing disabled. If a rollback is needed, stop the worker after checking active suggestion jobs and preserve Redis and MongoDB so delayed jobs and drafts remain available.

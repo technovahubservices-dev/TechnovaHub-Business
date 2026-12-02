@@ -3,10 +3,7 @@ import WorkspaceAISettings from '../models/WorkspaceAISettings.js';
 import ReviewReplyDraft from '../models/ReviewReplyDraft.js';
 import AutomaticReviewReplyProcessing from '../models/AutomaticReviewReplyProcessing.js';
 import { evaluateReviewEligibility, suggestionBlockReason } from './reviewReplyEligibilityService.js';
-import {
-  createGeminiService, GeminiInvalidKeyError, GeminiMissingKeyError, GeminiModelError,
-  GeminiQuotaError, GeminiRateLimitError, GeminiResponseError, GeminiTimeoutError,
-} from './geminiService.js';
+import { createGeminiService, geminiFailure } from './geminiService.js';
 import { readAiConfig } from '../config/ai.js';
 import { notifySafely } from './notificationService.js';
 import { acquireReviewProcessingClaim, finishReviewProcessingClaim, releaseReviewProcessingClaim, renewReviewProcessingClaim } from './reviewProcessingClaimService.js';
@@ -21,16 +18,6 @@ const validateReply = (value) => {
   if (/(?:api[_ -]?key|access[_ -]?token|refresh[_ -]?token|bearer\s+[a-z0-9._-]+)/i.test(normalized)) return null;
   return normalized;
 };
-function generationFailure(error) {
-  const status = Number(error?.status ?? error?.response?.status ?? error?.code);
-  if (error instanceof GeminiRateLimitError || error instanceof GeminiQuotaError || status === 429) return { code: 'gemini_rate_limited', retryable: true };
-  if (error instanceof GeminiTimeoutError) return { code: 'gemini_timeout', retryable: true };
-  if ([500, 502, 503, 504].includes(status)) return { code: 'gemini_unavailable', retryable: true };
-  if (error instanceof GeminiMissingKeyError || error instanceof GeminiInvalidKeyError || error instanceof GeminiModelError) return { code: 'gemini_configuration' };
-  if (error instanceof GeminiResponseError || error?.code === 'invalid_generation') return { code: 'invalid_generation' };
-  return { code: 'generation_failed' };
-}
-
 export async function processAutomaticReviewReply({ reviewId, workspaceId, userId, connectionId, mode = 'DRY_RUN', draftOnly = false, ai = createGeminiService(readAiConfig()), notify = notifySafely, enqueuePreparation = enqueueAutomaticPublishingPreparation }) {
   if (mode !== 'DRY_RUN' && mode !== 'DISABLED') return { status: 'SKIPPED_INELIGIBLE', reasonCode: 'unsupported_mode' };
   const review = await GoogleReview.findOne({ _id: reviewId, workspace: workspaceId, ...(connectionId ? { googleConnection: connectionId } : {}) }).lean();
@@ -68,10 +55,11 @@ export async function processAutomaticReviewReply({ reviewId, workspaceId, userI
     let content;
     try { content = validateReply(parseReply(await ai.generate(prompt))); if (!content) throw Object.assign(new Error('invalid_generation'), { code: 'invalid_generation' }); }
     catch (error) {
-      const { code, retryable = false } = generationFailure(error);
-      const nextRetryAt = retryable ? new Date(Date.now() + GENERATION_COOLDOWN_MS) : undefined;
+      if (error?.code === 'review_gemini_gate_unavailable') throw error;
+      const { code, retryable = false, deferred, nextRetryAt: scheduled } = geminiFailure(error);
+      const nextRetryAt = retryable ? scheduled ?? new Date(Date.now() + Math.max(GENERATION_COOLDOWN_MS, error.retryDelayMs || 0)) : undefined;
       await finishReviewProcessingClaim(claim, retryable ? 'RECOVERABLE' : 'FAILED', { lastErrorCode: code, ...(nextRetryAt ? { nextRetryAt } : {}) });
-      await AutomaticReviewReplyProcessing.create({ ...scope, mode, status: 'GENERATION_FAILED', reasonCode: code });
+      if (!deferred) await AutomaticReviewReplyProcessing.create({ ...scope, mode, status: 'GENERATION_FAILED', reasonCode: code });
       return { ...decision, status: 'GENERATION_FAILED', reasonCode: code, retryable, nextRetryAt };
     }
     if (!await renewReviewProcessingClaim(claim)) return { ...decision, status: 'SKIPPED_DUPLICATE', reasonCode: 'duplicate_processing' };
@@ -84,7 +72,7 @@ export async function processAutomaticReviewReply({ reviewId, workspaceId, userI
     }
     let created;
     try {
-      created = await ReviewReplyDraft.create({ ...scope, generationKey: claim.operationKey, googleConnection: review.googleConnection, rating: review.rating, reviewText: review.reviewText, reviewerName: review.reviewerName, generatedReply: content, status: 'GENERATED', aiModel: process.env.GEMINI_MODEL, createdBy: userId });
+      created = await ReviewReplyDraft.create({ ...scope, generationKey: claim.operationKey, googleConnection: review.googleConnection, rating: review.rating, reviewText: review.reviewText, reviewerName: review.reviewerName, generatedReply: content, status: 'GENERATED', aiModel: ai.model ?? readAiConfig().model, createdBy: userId });
     } catch (error) {
       if (error?.code !== 11000) throw error;
       await finishReviewProcessingClaim(claim, 'SKIPPED', { lastErrorCode: 'duplicate_draft' });

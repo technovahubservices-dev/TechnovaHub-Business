@@ -4,11 +4,11 @@ import mongoose from 'mongoose';
 import GoogleReview from '../models/GoogleReview.js';
 import ReviewReplyDraft from '../models/ReviewReplyDraft.js';
 import GoogleLocationLink from '../models/GoogleLocationLink.js';
-import { evaluateReviewEligibility } from '../services/reviewReplyEligibilityService.js';
-import { processAutomaticReviewReply } from '../services/automaticReviewReplyService.js';
+import { suggestionBlockReason } from '../services/reviewReplyEligibilityService.js';
+import { enqueueReviewDraftBackfill, linkedReviewLocation } from '../services/reviewReplyBackfillService.js';
 
 const safe = (doc) => ({
-  workspace: doc.workspace, reviewReplyMode: doc.reviewReplyMode, automaticRepliesEnabled: doc.automaticRepliesEnabled,
+  workspace: doc.workspace, reviewReplyMode: 'SUGGESTIONS_ONLY', automaticRepliesEnabled: false,
   syncEnabled: doc.syncEnabled, aiDraftGenerationEnabled: doc.aiDraftGenerationEnabled,
   eligibleRatings: doc.eligibleRatings, excludedReviewConditions: doc.excludedReviewConditions,
   replyTone: doc.replyTone, businessContext: doc.businessContext, consentStatus: doc.consentStatus,
@@ -45,17 +45,16 @@ export function createAISettingsController() {
       if (body.replyTone !== undefined && !['PROFESSIONAL', 'FRIENDLY', 'WARM', 'CONCISE'].includes(body.replyTone)) return res.status(400).json({ error: 'Invalid reply tone.' });
       if (body.excludedReviewConditions !== undefined && (!Array.isArray(body.excludedReviewConditions) || body.excludedReviewConditions.some((v) => typeof v !== 'string' || v.length > 80))) return res.status(400).json({ error: 'Invalid excluded review conditions.' });
       if (automatic && body.consent !== true) return res.status(400).json({ error: 'Explicit consent is required to enable automatic replies.', code: 'consent_required' });
+      if (automatic) return res.status(409).json({ error: 'Review automation operates in Suggestions only mode.', code: 'publishing_disabled' });
       const id = workspace(req); const now = new Date(); const update = { updatedBy: req.user._id };
       if (body.reviewReplyMode !== undefined) update.reviewReplyMode = body.reviewReplyMode;
       if (body.syncEnabled !== undefined) update.syncEnabled = body.syncEnabled;
       if (body.aiDraftGenerationEnabled !== undefined) update.aiDraftGenerationEnabled = body.aiDraftGenerationEnabled;
       if (ratings !== undefined) update.eligibleRatings = ratings;
       for (const key of ['excludedReviewConditions', 'replyTone', 'businessContext']) if (body[key] !== undefined) update[key] = body[key];
-      update.automaticRepliesEnabled = automatic;
-      if (automatic) Object.assign(update, { reviewReplyMode: 'AUTOMATIC', consentStatus: 'GRANTED', consentAcceptedBy: req.user._id, consentAcceptedAt: now, consentVersion: String(body.consentVersion || 'v1'), enabledAt: now });
-      else Object.assign(update, { reviewReplyMode: 'SUGGESTIONS_ONLY', consentStatus: 'REVOKED', disabledAt: now, automaticRepliesEnabled: false });
+      Object.assign(update, { reviewReplyMode: 'SUGGESTIONS_ONLY', consentStatus: 'REVOKED', disabledAt: now, automaticRepliesEnabled: false });
       const settings = await WorkspaceAISettings.findOneAndUpdate({ workspace: id }, { $set: update, $setOnInsert: { workspace: id } }, { returnDocument: 'after', upsert: true, runValidators: true }).lean();
-      void recordAudit({ workspace: id, actor: req.user._id, action: automatic ? 'ai.review_replies_enabled' : 'ai.review_replies_disabled', resourceType: 'workspace_ai_settings', resourceId: id, metadata: { consentVersion: automatic ? update.consentVersion : undefined } }).catch(() => {});
+      void recordAudit({ workspace: id, actor: req.user._id, action: 'ai.review_settings_updated', resourceType: 'workspace_ai_settings', resourceId: id }).catch(() => {});
       return res.json({ settings: safe(settings) });
     },
     evaluate: async (req, res) => {
@@ -68,15 +67,20 @@ export function createAISettingsController() {
       if (!link) return res.status(403).json({ error: 'Review location is not linked to this workspace connection.' });
       const settings = await WorkspaceAISettings.findOne({ workspace: workspaceId }).lean();
       const draft = await ReviewReplyDraft.findOne({ workspace: workspaceId, accountId: review.accountId, locationId: review.locationId, reviewId: review.reviewId }).sort('-createdAt').lean();
-      return res.json({ eligibility: evaluateReviewEligibility({ workspaceId, review, settings, existingDraft: draft }) });
+      const reasonCode = suggestionBlockReason(review, settings) || (draft ? 'already_processed' : null);
+      const reasons = { ai_generation_disabled: 'AI draft generation is disabled.', already_replied: 'A Google reply already exists.', invalid_review: 'A valid star rating is required.', already_processed: 'An existing draft is available.' };
+      return res.json({ eligibility: { eligible: !reasonCode, draftEligible: !reasonCode, automaticEligible: false, approvalRequired: true, reasonCode, reason: reasons[reasonCode] ?? 'This review can receive an AI suggestion for manual approval.' } });
     },
     process: async (req, res) => {
       if (req.workspace.role !== 'business_owner') return res.status(403).json({ error: 'Workspace owner access is required.' });
       if (!mongoose.isObjectIdOrHexString(req.body?.reviewId)) return res.status(400).json({ error: 'A valid review ID is required.' });
-      // This owner-authorized endpoint is intentionally draft-only. The client
-      // cannot opt into or override automatic publishing behavior.
-      const result = await processAutomaticReviewReply({ reviewId: req.body.reviewId, workspaceId: workspace(req), userId: req.user._id, mode: 'DRY_RUN', draftOnly: true });
-      return res.json({ processing: result });
+      const review = await GoogleReview.findOne({ _id: req.body.reviewId, workspace: workspace(req) }).lean();
+      if (!review) return res.status(404).json({ error: 'Review not found.' });
+      const scope = { workspace: String(workspace(req)), accountId: review.accountId, locationId: review.locationId, connectionId: String(review.googleConnection), reviewId: review.reviewId };
+      if (!await linkedReviewLocation(scope)) return res.status(403).json({ error: 'Review location is not linked to this workspace connection.' });
+      const job = await enqueueReviewDraftBackfill(scope).catch(() => null);
+      if (!job?.id) return res.status(503).json({ error: 'The background draft queue is unavailable.' });
+      return res.status(202).json({ processing: { status: 'QUEUED', jobId: job.id } });
     },
     searchReviews: async (req, res) => {
       if (req.workspace.role !== 'business_owner') return res.status(403).json({ error: 'Workspace owner access is required.' });

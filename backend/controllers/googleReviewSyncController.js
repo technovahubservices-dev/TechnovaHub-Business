@@ -6,6 +6,7 @@ import { ConnectionResolutionError, resolveWorkspaceConnection } from '../servic
 import { notifySafely } from '../services/notificationService.js';
 import { googleReviewsClient } from '../services/googleReviewsClient.js';
 import { normalizeGoogleRating } from '../services/googleReviewRating.js';
+import { queueSyncedReviewDrafts } from '../services/reviewReplyBackfillService.js';
 const validPart = (value) => /^[A-Za-z0-9_-]{1,128}$/.test(value ?? '');
 export { normalizeGoogleRating } from '../services/googleReviewRating.js';
 const errorCode = (error) => {
@@ -116,6 +117,7 @@ export function createGoogleReviewSyncController(connection, reviews = googleRev
     } finally {
       try { await releaseLock({ ...target, owner: syncLock.owner }); }
       catch (error) { console.error('Review sync lock release failed', { workspace: String(workspace), code: error?.code ?? 'unknown' }); }
+      if (counts.totalFetched) await queueSyncedReviewDrafts({ workspace, accountId, locationId, connectionId: selected.connectionId });
     }
   };
 }
@@ -182,6 +184,7 @@ export function createGoogleReviewSyncOneController(connection, reviews = google
       });
     }
     if (result.data?.missing) return res.status(404).json({ error: 'Google review was not found at this location.', code: 'review_not_found' });
+    await queueSyncedReviewDrafts({ workspace, accountId, locationId, connectionId: selected.connectionId });
     return res.json({ review: { _id: result.data.reviewId } });
   };
 }

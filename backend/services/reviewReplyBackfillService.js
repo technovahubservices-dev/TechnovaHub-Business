@@ -1,16 +1,29 @@
 import { setTimeout as wait } from 'node:timers/promises';
+import { createHash } from 'node:crypto';
+import { DelayedError } from 'bullmq';
+import mongoose from 'mongoose';
+import Business from '../models/Business.js';
 import GoogleLocationLink from '../models/GoogleLocationLink.js';
 import GoogleReview from '../models/GoogleReview.js';
 import ReviewProcessingClaim from '../models/ReviewProcessingClaim.js';
 import ReviewReplyDraft from '../models/ReviewReplyDraft.js';
 import WorkspaceAISettings from '../models/WorkspaceAISettings.js';
 import { processAutomaticReviewReply } from './automaticReviewReplyService.js';
+import { isGeminiConfigurationFailure } from './geminiService.js';
 import { suggestionBlockReason } from './reviewReplyEligibilityService.js';
 import { getJobQueue } from './jobQueue.js';
 
 const locationFilter = ({ workspace, accountId, locationId }) => ({ workspace, accountId, locationId });
-const backfillJobId = ({ workspace, accountId, locationId, connectionId }) => `review-draft-backfill-${workspace}-${accountId.length}-${accountId}-${locationId}-${connectionId}`;
-const retryableCodes = ['gemini_rate_limited', 'gemini_timeout', 'gemini_unavailable', 'generation_retryable'];
+export const REVIEW_DRAFT_BACKFILL = 'REVIEW_DRAFT_BACKFILL';
+const backfillJobId = ({ workspace, accountId, locationId, connectionId, automatic, reviewId }) => {
+  const base = `review-draft-backfill-${workspace}-${accountId.length}-${accountId}-${locationId}-${connectionId}`;
+  if (reviewId) return `${base}-review-${createHash('sha256').update(reviewId).digest('hex').slice(0, 32)}`;
+  return automatic ? `${base}-auto` : base;
+};
+const recoverableCodes = ['gemini_rate_limited', 'gemini_timeout', 'gemini_unavailable', 'gemini_busy', 'generation_retryable', 'processing_failed'];
+const legacyFailures = ['generation_failed', 'retry_limit_exceeded'];
+const batchSize = 5;
+const retainResults = { age: 7 * 86400, count: 1000 };
 
 export function isBackfillCandidate({ status }) {
   return ['MISSING', 'COOLDOWN', 'GENERATION_FAILED'].includes(status);
@@ -41,7 +54,7 @@ export function reviewGenerationState(review, settings, claim, now = new Date())
 export async function loadReviewDraftState(scope) {
   const filter = locationFilter(scope);
   const [reviews, drafts, claims, settings] = await Promise.all([
-    GoogleReview.find({ ...filter, googleConnection: scope.connectionId }).select('_id reviewId rating reply').sort('_id').lean(),
+    GoogleReview.find({ ...filter, googleConnection: scope.connectionId }).select('_id reviewId rating reply updateTime').sort('_id').lean(),
     ReviewReplyDraft.find(filter).sort('-createdAt').lean(),
     ReviewProcessingClaim.find({ ...filter, operationVersion: 'v1' }).select('reviewId status claimExpiresAt lastErrorCode nextRetryAt completedAt').lean(),
     WorkspaceAISettings.findOne({ workspace: scope.workspace }).lean(),
@@ -57,50 +70,143 @@ export async function loadReviewDraftState(scope) {
 export async function enqueueReviewDraftBackfill(scope, queue) {
   const q = queue ?? await getJobQueue();
   if (!q) return null;
-  return q.add('REVIEW_DRAFT_BACKFILL', scope, {
-    jobId: backfillJobId(scope),
-    attempts: 5,
-    backoff: { type: 'exponential', delay: 60_000 },
-    removeOnComplete: true,
-    removeOnFail: true,
-  });
+  const jobId = backfillJobId(scope);
+  const options = {
+    attempts: 4, backoff: { type: 'exponential', delay: 5000 },
+    removeOnComplete: retainResults, removeOnFail: retainResults,
+  };
+  if (scope.automatic) {
+    return q.add(REVIEW_DRAFT_BACKFILL, scope, {
+      ...options, deduplication: { id: jobId, keepLastIfActive: true },
+    });
+  }
+  const existing = await q.getJob(jobId);
+  if (!existing) return q.add(REVIEW_DRAFT_BACKFILL, scope, { ...options, jobId });
+  const state = await existing.getState();
+  if (['completed', 'failed'].includes(state)) {
+    try {
+      await existing.retry(state, { resetAttemptsMade: true, resetAttemptsStarted: true });
+    } catch (error) {
+      const current = await q.getJob(jobId);
+      if (!current || await current.getState() === state) throw error;
+      return current;
+    }
+  }
+  return existing;
 }
 
-export async function reviewDraftBackfillState(scope) {
-  const queue = await getJobQueue();
+export async function reviewDraftBackfillState(scope, queue) {
+  queue ??= await getJobQueue();
   if (!queue) return null;
-  const job = await queue.getJob(backfillJobId(scope));
-  return job ? job.getState() : null;
+  const scopeId = backfillJobId(scope);
+  const jobId = scope.automatic ? await queue.getDeduplicationJobId(scopeId) : scopeId;
+  const job = jobId ? await queue.getJob(jobId) : null;
+  if (!job) return null;
+  const state = await job.getState();
+  const progress = job.attemptsStarted ? job.progress : null;
+  const result = state === 'completed' ? job.returnvalue : null;
+  return {
+    jobId: job.id, state, progress, result,
+    ...(state === 'failed' ? { reasonCode: 'backfill_processing_failed' } : {}),
+  };
 }
 
-export function throwOnRetryableGeneration(result) {
-  if (result.retryable) throw new Error(result.reasonCode);
-  return result;
+function candidate(item, scope, startedAt) {
+  if (scope.reviewId && item.review.reviewId !== scope.reviewId) return false;
+  if (item.status === 'GENERATING') return true;
+  if (!isBackfillCandidate(item)) return false;
+  if (item.status !== 'GENERATION_FAILED' || recoverableCodes.includes(item.reasonCode)) return true;
+  if (scope.automatic) return legacyFailures.includes(item.reasonCode) || item.review.updateTime > item.completedAt;
+  return !item.completedAt || item.completedAt < startedAt;
 }
 
-export async function backfillReviewDrafts(scope, { processReview = processAutomaticReviewReply, pause = wait, queuedAt = new Date() } = {}) {
+export async function queueSyncedReviewDrafts(scope) {
+  if (mongoose.connection.readyState !== 1) return;
+  const { workspace, connectionId, accountId, locationId } = scope;
+  const automaticScope = { workspace: String(workspace), connectionId: String(connectionId), accountId, locationId, automatic: true };
+  try {
+    const { undrafted } = await loadReviewDraftState(automaticScope);
+    if (undrafted.some((item) => candidate(item, automaticScope))) await enqueueReviewDraftBackfill(automaticScope);
+  } catch (error) {
+    // Google data is already durable. The next sync will reconcile again.
+    console.warn('Synced review draft enqueue failed', { workspace: automaticScope.workspace, code: error?.code ?? 'queue_unavailable' });
+  }
+}
+
+export async function backfillReviewDrafts(scope, {
+  userId = scope.userId, processReview = processAutomaticReviewReply, pause = wait,
+  progress = {}, onProgress = async () => {}, ai,
+} = {}) {
   if (!await linkedReviewLocation(scope)) return { status: 'SKIPPED', reasonCode: 'location_not_linked' };
-  const { undrafted } = await loadReviewDraftState(scope);
-  const cooling = undrafted.find((item) => item.status === 'COOLDOWN');
-  if (cooling) throwOnRetryableGeneration({ retryable: true, reasonCode: cooling.reasonCode || 'generation_cooldown' });
-  let generated = 0;
-  let failed = 0;
-  // A fresh backfill can recover legacy failures with generic error codes.
-  // A queue retry skips permanent failures already attempted by this batch.
-  const candidates = undrafted.filter((item) => isBackfillCandidate(item)
-    && (!(item.completedAt >= queuedAt) || retryableCodes.includes(item.reasonCode)));
-  for (const [index, { review }] of candidates.entries()) {
+  const startedAt = progress.startedAt ? new Date(progress.startedAt) : new Date();
+  const { undrafted, enabled } = await loadReviewDraftState(scope);
+  if (!enabled) return { status: 'SKIPPED', reasonCode: 'ai_generation_disabled' };
+  const candidates = undrafted.filter((item) => candidate(item, scope, startedAt));
+  const counts = {
+    startedAt: startedAt.toISOString(),
+    generated: progress.generated ?? 0, failed: progress.failed ?? 0, skipped: progress.skipped ?? 0,
+    remaining: candidates.length,
+    ...(progress.lastFailureCode ? { lastFailureCode: progress.lastFailureCode } : {}),
+  };
+  counts.total = Math.max(progress.total ?? 0, counts.generated + counts.failed + counts.skipped + counts.remaining);
+  counts.skipped = counts.total - counts.generated - counts.failed - counts.remaining;
+  await onProgress(counts);
+  const ready = candidates.filter(({ status }) => !['COOLDOWN', 'GENERATING'].includes(status));
+  for (const [index, { review }] of ready.slice(0, batchSize).entries()) {
     if (index) await pause(1000);
-    const result = throwOnRetryableGeneration(await processReview({
+    const result = await processReview({
       reviewId: review._id,
       workspaceId: scope.workspace,
-      userId: scope.userId,
+      userId,
       connectionId: scope.connectionId,
       draftOnly: true,
-    }));
-    if (result.status === 'GENERATED') generated += 1;
-    if (result.status === 'GENERATION_FAILED') failed += 1;
-    if (result.reasonCode === 'gemini_configuration') break;
+      ai,
+    });
+    if (result.retryable) return { ...counts, status: 'WAITING', reasonCode: result.reasonCode, nextRetryAt: result.nextRetryAt };
+    if (result.status === 'SKIPPED_DUPLICATE') continue;
+    if (result.status === 'GENERATED') counts.generated += 1;
+    else if (result.status === 'GENERATION_FAILED') {
+      counts.failed += 1;
+      counts.lastFailureCode = result.reasonCode;
+    }
+    else counts.skipped += 1;
+    counts.remaining -= 1;
+    await onProgress(counts);
+    if (isGeminiConfigurationFailure(result.reasonCode)) return { ...counts, status: 'STOPPED', reasonCode: result.reasonCode };
   }
-  return { status: 'COMPLETED', generated, failed };
+  if (counts.remaining > 0) {
+    const waiting = candidates.filter(({ status }) => status === 'COOLDOWN')
+      .sort((a, b) => new Date(a.nextRetryAt) - new Date(b.nextRetryAt))[0];
+    const otherWork = ready.length > batchSize || candidates.some(({ status }) => status === 'GENERATING');
+    if (!otherWork && waiting) return { ...counts, status: 'WAITING', reasonCode: waiting.reasonCode, nextRetryAt: waiting.nextRetryAt };
+    return { ...counts, status: 'CONTINUING', nextRetryAt: new Date(Date.now() + 1000) };
+  }
+  return { ...counts, status: 'COMPLETED' };
+}
+
+export async function processReviewDraftJob(job, token, { ai, processReview, pause } = {}) {
+  job.opts.removeOnComplete = retainResults;
+  job.opts.removeOnFail = retainResults;
+  let scope = job.data;
+  if (job.name === 'REVIEW_PROCESSING') {
+    const review = await GoogleReview.findOne({
+      _id: scope.googleReviewDocumentId, workspace: scope.workspace, accountId: scope.accountId,
+      locationId: scope.locationId, reviewId: scope.googleReviewId,
+    }).select('googleConnection').lean();
+    if (!review) return { status: 'SKIPPED', reasonCode: 'review_not_found' };
+    scope = { ...scope, connectionId: String(review.googleConnection), reviewId: scope.googleReviewId };
+  }
+  const business = await Business.findById(scope.workspace).select('owner').lean();
+  if (!business) return { status: 'SKIPPED', reasonCode: 'workspace_not_found' };
+  const continuation = job.attemptsStarted > 1 ? job.progress : {};
+  const result = await backfillReviewDrafts(scope, {
+    userId: business.owner, ai, processReview, pause, progress: continuation,
+    onProgress: (progress) => job.updateProgress({ ...progress }),
+  });
+  await job.updateProgress(result);
+  if (['WAITING', 'CONTINUING'].includes(result.status)) {
+    await job.moveToDelayed(Math.max(Date.now() + 500, new Date(result.nextRetryAt).getTime()), token);
+    throw new DelayedError();
+  }
+  return result;
 }

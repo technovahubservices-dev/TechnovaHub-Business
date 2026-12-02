@@ -67,12 +67,22 @@ async function start() {
   app.set('trust proxy', 1);
   app.use('/api/google', cors({ origin: [clientOrigin], credentials: true }));
   app.use(cors({ origin: [clientOrigin] }));
+  const draftStatusRequest = (req) => req.method === 'GET' && req.path === '/review-replies/location';
   app.use('/api', rateLimit({
     windowMs: 15 * 60 * 1000,
     limit: 100,
     standardHeaders: 'draft-8',
     legacyHeaders: false,
+    skip: draftStatusRequest,
     message: { error: 'Too many requests. Try again later.' },
+  }));
+  app.use('/api', rateLimit({
+    windowMs: 15 * 60 * 1000,
+    limit: 360,
+    standardHeaders: 'draft-8',
+    legacyHeaders: false,
+    skip: (req) => !draftStatusRequest(req),
+    message: { error: 'Too many draft status requests. Try again later.' },
   }));
   app.use(express.json({ limit: '100kb' }));
   app.use('/api', healthRoutes);

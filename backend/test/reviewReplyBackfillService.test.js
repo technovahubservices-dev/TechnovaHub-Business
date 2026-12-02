@@ -76,8 +76,11 @@ test('location backfill finds older text and rating-only reviews and preserves e
     },
   };
 
-  assert.deepEqual(await backfillReviewDrafts(scope, options), { status: 'COMPLETED', generated: 2, failed: 0 });
-  assert.deepEqual(await backfillReviewDrafts(scope, options), { status: 'COMPLETED', generated: 0, failed: 0 });
+  const first = await backfillReviewDrafts(scope, options);
+  assert.equal(first.status, 'COMPLETED');
+  assert.equal(first.generated, 2);
+  assert.equal(first.failed, 0);
+  assert.equal((await backfillReviewDrafts(scope, options)).generated, 0);
   assert.deepEqual(drafts.slice(0, 3), preserved);
   assert.deepEqual(drafts.slice(3).map(({ reviewId, status }) => [reviewId, status]), [['old-text', 'GENERATED'], ['rating-only', 'GENERATED']]);
   assert.equal(prompts.length, 2);
@@ -136,7 +139,9 @@ test('Gemini SDK 429 records a retryable cooldown, stops the batch and permits r
     pause: async () => {},
   };
 
-  await assert.rejects(backfillReviewDrafts(scope, options), /gemini_rate_limited/);
+  const first = await backfillReviewDrafts(scope, options);
+  assert.equal(first.status, 'WAITING');
+  assert.equal(first.reasonCode, 'gemini_rate_limited');
   assert.equal(calls, 1);
   assert.equal(drafts.length, 0);
   assert.equal(history[0].reasonCode, 'gemini_rate_limited');
@@ -152,7 +157,7 @@ test('Gemini SDK 429 records a retryable cooldown, stops the batch and permits r
 
 test('backfill queue coalesces requests per linked location and configures capped exponential retries', async () => {
   const jobs = [];
-  const queue = { add: async (...args) => { jobs.push(args); } };
+  const queue = { getJob: async () => null, add: async (...args) => { jobs.push(args); } };
   await enqueueReviewDraftBackfill(scope, queue);
   await enqueueReviewDraftBackfill({ ...scope, userId: 'another-owner' }, queue);
   await enqueueReviewDraftBackfill({ ...scope, locationId: 'another-location' }, queue);
@@ -160,8 +165,8 @@ test('backfill queue coalesces requests per linked location and configures cappe
   assert.equal(name, 'REVIEW_DRAFT_BACKFILL');
   assert.equal(options.jobId, sameLocation.jobId);
   assert.notEqual(options.jobId, differentLocation.jobId);
-  assert.equal(options.attempts, 5);
-  assert.deepEqual(options.backoff, { type: 'exponential', delay: 60_000 });
-  assert.equal(options.removeOnComplete, true);
-  assert.equal(options.removeOnFail, true);
+  assert.equal(options.attempts, 4);
+  assert.deepEqual(options.backoff, { type: 'exponential', delay: 5000 });
+  assert.ok(options.removeOnComplete.age > 0);
+  assert.ok(options.removeOnFail.age > 0);
 });

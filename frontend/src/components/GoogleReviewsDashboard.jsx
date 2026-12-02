@@ -18,16 +18,38 @@ const generationReasons = {
   gemini_timeout: 'Gemini took too long to respond.',
   gemini_unavailable: 'Gemini is temporarily unavailable.',
   gemini_configuration: 'Check the Gemini key and model configuration.',
+  gemini_missing_key: 'The worker has no Gemini API key configured.',
+  gemini_invalid_key: 'Gemini rejected the configured API key.',
+  gemini_model_unavailable: 'Gemini could not use the configured model with this credential.',
   invalid_generation: 'Gemini returned an unusable draft.',
   generation_retryable: 'Gemini was temporarily unavailable.',
   generation_failed: 'Gemini could not generate a draft.',
+  gemini_generation_failed: 'Gemini could not generate a draft.',
   processing_failed: 'Draft generation could not finish.',
+  backfill_processing_failed: 'The background job could not finish. Retry generation.',
+  gemini_busy: 'Another review is being processed.',
 };
 const draftLabels = {
   GENERATED: 'Draft ready for approval', APPROVED: 'Approved', PUBLISHED: 'Published',
   PUBLISHING: 'Publishing', FAILED: 'Publishing failed', REJECTED: 'Draft rejected', PENDING: 'Draft pending',
 };
 const draftPriority = ['PUBLISHED', 'PUBLISHING', 'APPROVED', 'FAILED', 'GENERATED', 'PENDING', 'REJECTED'];
+const jobPending = (job) => ['waiting', 'active', 'delayed', 'prioritized', 'paused'].includes(job?.state);
+
+function DraftBatchStatus({ job, title }) {
+  if (!job) return null;
+  const progress = job.result ?? job.progress;
+  const reason = generationReasons[progress?.reasonCode ?? job.reasonCode ?? progress?.lastFailureCode];
+  const waiting = job.state === 'delayed' && progress?.status === 'WAITING' && progress.reasonCode !== 'gemini_busy';
+  const label = waiting ? 'Waiting for Gemini cooldown' : job.state === 'active' ? 'Processing'
+    : jobPending(job) ? 'Queued' : job.state === 'failed' ? 'Failed'
+      : progress?.status === 'STOPPED' ? 'Stopped' : progress?.status === 'SKIPPED' ? 'Skipped' : 'Completed';
+  return <div className="detail-text" role="status">
+    <strong>{title} · {label}</strong>
+    {progress?.total !== undefined && <p>{progress.generated} drafts ready · {progress.failed} failed · {progress.remaining} remaining{progress.skipped > 0 && ` · ${progress.skipped} skipped`}</p>}
+    {reason && <p>{reason}{waiting && progress.nextRetryAt ? ` Next attempt at ${new Date(progress.nextRetryAt).toLocaleString()}.` : ''}</p>}
+  </div>;
+}
 
 export default function GoogleReviewsDashboard({ target }) {
   const { retry: retryConnection, selectedConnectionId } = useGoogle();
@@ -56,7 +78,10 @@ export default function GoogleReviewsDashboard({ target }) {
   const locationId = googleId(target.location);
   const draftScope = JSON.stringify([accountId, locationId, selectedConnectionId]);
   const currentDraftState = draftState?.scope === draftScope ? draftState : null;
-  const backfillActive = ['waiting', 'active', 'delayed', 'prioritized'].includes(currentDraftState?.backfill);
+  const backfillActive = jobPending(currentDraftState?.backfill);
+  const automaticBackfillActive = jobPending(currentDraftState?.automaticBackfill);
+  const reviewingGeneration = Boolean(backfillActive || automaticBackfillActive || currentDraftState?.generation.some((item) => ['QUEUED', 'COOLDOWN', 'GENERATING'].includes(item.status)));
+  const visibleReviewIds = data?.reviews.map((review) => review.id).join(',');
   const draftsByReview = new Map();
   for (const draft of currentDraftState?.drafts ?? []) {
     const previous = draftsByReview.get(draft.reviewId);
@@ -80,7 +105,7 @@ export default function GoogleReviewsDashboard({ target }) {
     async function load() {
       try {
         const { data: state } = await api.get('/review-replies/location', {
-          params: { accountId, locationId, connectionId: selectedConnectionId }, signal: controller.signal,
+          params: { accountId, locationId, connectionId: selectedConnectionId, reviewIds: visibleReviewIds }, signal: controller.signal,
         });
         if (!controller.signal.aborted) {
           setDraftState({ ...state, scope: draftScope });
@@ -89,12 +114,12 @@ export default function GoogleReviewsDashboard({ target }) {
       } catch (error) {
         if (!controller.signal.aborted) setDraftStateError({ scope: draftScope, text: apiMessage(error, 'Unable to load AI draft status.') });
       } finally {
-        if (!controller.signal.aborted) timer = setTimeout(load, backfillActive ? 3000 : 10000);
+        if (!controller.signal.aborted) timer = setTimeout(load, reviewingGeneration ? 5000 : 30000);
       }
     }
     load();
     return () => { controller.abort(); clearTimeout(timer); };
-  }, [accountId, locationId, selectedConnectionId, draftScope, data, draftVersion, backfillActive]);
+  }, [accountId, locationId, selectedConnectionId, draftScope, data, draftVersion, reviewingGeneration, visibleReviewIds]);
 
   const reloadDrafts = () => setDraftVersion((value) => value + 1);
   function updateDraft(draft) {
@@ -124,8 +149,8 @@ export default function GoogleReviewsDashboard({ target }) {
     setAiBusy('backfill');
     setMessage(null);
     try {
-      await api.post('/review-replies/backfill', { accountId, locationId, connectionId: selectedConnectionId });
-      setDraftState((state) => state?.scope === draftScope ? { ...state, backfill: 'waiting' } : state);
+      const { data } = await api.post('/review-replies/backfill', { accountId, locationId, connectionId: selectedConnectionId });
+      setDraftState((state) => state?.scope === draftScope ? { ...state, backfill: { state: data.backfill, jobId: data.jobId } } : state);
       reloadDrafts();
     } catch (error) {
       setMessage({ tone: 'error', text: apiMessage(error, 'Unable to queue missing AI drafts.') });
@@ -221,12 +246,13 @@ export default function GoogleReviewsDashboard({ target }) {
     if (hasReply) return <Badge tone="success">Google reply exists</Badge>;
     if (!currentDraftState) return null;
     if (!state) return <p className="detail-text">Sync this location to make this review available for AI drafting.</p>;
-    if (aiBusy === review.id || state.status === 'GENERATING') return <Badge tone="purple">Generating AI draft…</Badge>;
+    if (state.status === 'GENERATING') return <Badge tone="purple">Processing AI draft…</Badge>;
+    if (aiBusy === review.id || state.status === 'QUEUED' || (state.status === 'COOLDOWN' && state.reasonCode === 'gemini_busy')) return <Badge tone="purple">Queued</Badge>;
     const reason = generationReasons[state.reasonCode];
     if (state.status === 'INELIGIBLE') return <p className="detail-text">{reason}</p>;
     if (state.status === 'COOLDOWN') return <div className="ai-review-draft">
-      <Badge tone="warning">Generation paused</Badge>
-      <p className="detail-text">{reason || 'Draft generation encountered a temporary error.'} Retry after {new Date(state.nextRetryAt).toLocaleTimeString()}.</p>
+      <Badge tone="warning">Waiting for Gemini cooldown</Badge>
+      <p className="detail-text">{reason || 'Draft generation encountered a temporary error.'} Next attempt after {new Date(state.nextRetryAt).toLocaleString()}.</p>
     </div>;
     const failed = state.status === 'GENERATION_FAILED';
     return <div className="ai-review-draft">
@@ -258,9 +284,8 @@ export default function GoogleReviewsDashboard({ target }) {
         </div>
       </div>
       {draftStateError?.scope === draftScope && <Notice tone="error">{draftStateError.text}</Notice>}
-      {backfillActive && <p className="detail-text" role="status">{currentDraftState.backfill === 'delayed'
-        ? 'Draft backfill is waiting to retry after a temporary Gemini error.'
-        : 'Draft backfill is running or queued. Drafts will appear here as they are ready for approval.'}</p>}
+      <DraftBatchStatus job={currentDraftState?.backfill} title="Missing AI drafts" />
+      {(automaticBackfillActive || currentDraftState?.automaticBackfill?.state === 'failed') && <DraftBatchStatus job={currentDraftState.automaticBackfill} title="Automatic suggestions" />}
       {!current && <div className="directory-state route-loading" role="status"><LoaderCircle size={17} className="spinner" /> Loading Google reviews…</div>}
       {current?.error && <div className="reviews-dashboard"><Notice tone="error">{current.error}</Notice><div className="button-row">
         {current.code === 'connection_location_mismatch' && target.business.isOwner && selectedConnectionId && <button className="button button-primary" onClick={relinkLocation} disabled={busy}>Relink location to selected connection</button>}

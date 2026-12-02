@@ -1,4 +1,5 @@
 let queue;
+let queueReady;
 const reviewSyncEnqueueLocks = new Map();
 const withEnqueueMetadata = (job, metadata) => new Proxy(job, {
   get(target, property, receiver) {
@@ -6,8 +7,44 @@ const withEnqueueMetadata = (job, metadata) => new Proxy(job, {
     return Reflect.get(target, property, target);
   },
 });
-export function redisOptions() { const value = process.env.REDIS_URL?.trim(); if (!value) return null; const url = new URL(value); return { host: url.hostname, port: Number(url.port || 6379), ...(url.username ? { username: decodeURIComponent(url.username) } : {}), ...(url.password ? { password: decodeURIComponent(url.password) } : {}), ...(url.protocol === 'rediss:' ? { tls: {} } : {}) }; }
-export async function getJobQueue(){if(queue)return queue;const connection=redisOptions();if(!connection)return null;const queueName=process.env.JOB_QUEUE_NAME??'technovahub-actions';const {Queue}=await import('bullmq');queue=new Queue(queueName,{connection,defaultJobOptions:{attempts:3,backoff:{type:'exponential',delay:5000},removeOnComplete:100,removeOnFail:100}});queue.on('error',(error)=>console.error('Redis queue error',{name:error.name,code:error.code}));try { await queue.waitUntilReady(); console.info('BullMQ queue ready', { queue: queueName }); } catch (error) { console.error('BullMQ queue unavailable', { queue: queueName, name: error.name, code: error.code ?? 'redis_unavailable' }); throw error; } return queue;}
+export const jobQueueName = () => process.env.JOB_QUEUE_NAME?.trim() || 'technovahub-actions';
+export function redisOptions(redisUrl = process.env.REDIS_URL) {
+  const value = redisUrl?.trim();
+  if (!value) return null;
+  const url = new URL(value);
+  const database = url.pathname.slice(1);
+  if (!['redis:', 'rediss:'].includes(url.protocol) || (database && !/^\d+$/.test(database))) throw new Error('Invalid REDIS_URL configuration.');
+  return {
+    host: url.hostname, port: Number(url.port || 6379), ...(database ? { db: Number(database) } : {}),
+    ...(url.username ? { username: decodeURIComponent(url.username) } : {}),
+    ...(url.password ? { password: decodeURIComponent(url.password) } : {}),
+    ...(url.protocol === 'rediss:' ? { tls: {} } : {}),
+  };
+}
+export async function getJobQueue() {
+  const connection = redisOptions();
+  if (!connection) return null;
+  queueReady ??= (async () => {
+    const { Queue } = await import('bullmq');
+    const name = jobQueueName();
+    queue = new Queue(name, {
+      connection: { ...connection, connectTimeout: 5000, commandTimeout: 5000, maxRetriesPerRequest: 1 },
+      defaultJobOptions: { attempts: 3, backoff: { type: 'exponential', delay: 5000 }, removeOnComplete: 100, removeOnFail: 100 },
+    });
+    queue.on('error', (error) => console.error('Redis queue error', { name: error.name, code: error.code }));
+    try {
+      await queue.waitUntilReady();
+      console.info('BullMQ queue ready', { queue: name });
+      return queue;
+    } catch (error) {
+      await queue.close().catch(() => {});
+      queue = null;
+      queueReady = null;
+      throw error;
+    }
+  })();
+  return queueReady;
+}
 export async function enqueueAction(action){const q=await getJobQueue();if(!q)return null;return q.add(action.actionType,{scheduledActionId:String(action._id),workspace:String(action.workspace),resourceType:action.resourceType,resourceId:action.resourceId},{jobId:String(action._id),delay:Math.max(0,new Date(action.scheduledAt)-Date.now())});}
 export async function enqueueReviewProcessing({ workspace, accountId, locationId, googleReviewId, googleReviewDocumentId, operationVersion = 'v1' }) {
   const q = await getJobQueue();
@@ -90,4 +127,7 @@ export async function getReviewPollingSchedulerMetadata(suppliedQueue) {
     iterationCount: scheduler.iterationCount,
   };
 }
-export async function closeJobQueue(){if(queue){await queue.close();queue=null;}}
+export async function closeJobQueue() {
+  try { await queue?.close(); }
+  finally { queue = null; queueReady = null; }
+}

@@ -3,7 +3,8 @@ import GoogleConnection from '../models/GoogleConnection.js';
 import Business from '../models/Business.js';
 import GoogleReview from '../models/GoogleReview.js';
 import { acquireLock, releaseLock, ReviewSyncLockError } from './reviewSyncLockService.js';
-import { enqueueReviewProcessing, enqueueReviewSync } from './jobQueue.js';
+import { enqueueReviewSync } from './jobQueue.js';
+import { queueSyncedReviewDrafts } from './reviewReplyBackfillService.js';
 import { googleReviewsClient } from './googleReviewsClient.js';
 import ReviewSyncHistory from '../models/ReviewSyncHistory.js';
 import mongoose from 'mongoose';
@@ -121,7 +122,7 @@ export async function synchronizeLinkedLocation({ target, connection, reviews = 
           counts.totalFetched += 1;
           const values = buildGoogleReviewValues({ target, connectionId: target.connectionId, item, reviewId });
           const existing = await GoogleReview.findOne({ workspace: target.workspace, accountId: target.accountId, locationId: target.locationId, reviewId }).lean();
-          if (!existing) { const created = await GoogleReview.create(values); counts.createdCount += 1; await enqueueReviewProcessing({ workspace: target.workspace, accountId: target.accountId, locationId: target.locationId, googleReviewId: reviewId, googleReviewDocumentId: created._id }); }
+          if (!existing) { await GoogleReview.create(values); counts.createdCount += 1; }
           else { const changed = existing.updateTime?.getTime?.() !== values.updateTime?.getTime?.() || existing.reviewText !== values.reviewText || existing.reply?.comment !== values.reply?.comment; await GoogleReview.updateOne({ _id: existing._id }, { $set: values }); changed ? counts.updatedCount += 1 : counts.unchangedCount += 1; }
         }
         pageToken = page.nextPageToken;
@@ -138,5 +139,6 @@ export async function synchronizeLinkedLocation({ target, connection, reviews = 
     return { status, code, ...counts };
   } finally {
     try { await releaseLock({ ...lockTarget, owner: lock.owner }); } catch (error) { console.error('Background review sync lock release failed', { code: error?.code ?? 'cleanup_failed' }); }
+    if (counts.totalFetched) await queueSyncedReviewDrafts(target);
   }
 }

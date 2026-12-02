@@ -11,6 +11,7 @@ test('AI review settings default safely and require explicit owner consent', asy
   t.mock.method(WorkspaceAISettings, 'findOneAndUpdate', () => ({ lean: async () => ({ workspace, reviewReplyMode: 'SUGGESTIONS_ONLY', automaticRepliesEnabled: false, consentStatus: 'NOT_GRANTED', eligibleRatings: [4, 5], excludedReviewConditions: ['negative'], replyTone: 'FRIENDLY', businessContext: '' }) }));
   const controller = createAISettingsController(); const output = res(); await controller.get(req(), output); assert.equal(output.value.settings.automaticRepliesEnabled, false);
   const denied = res(); await controller.update(req('business_owner', { reviewReplyMode: 'AUTOMATIC' }), denied); assert.equal(denied.statusCode, 400); assert.equal(denied.value.code, 'consent_required');
+  const blocked = res(); await controller.update(req('business_owner', { reviewReplyMode: 'AUTOMATIC', consent: true }), blocked); assert.equal(blocked.statusCode, 409); assert.equal(blocked.value.code, 'publishing_disabled');
 });
 
 test('team members cannot change AI automation settings', async () => {
