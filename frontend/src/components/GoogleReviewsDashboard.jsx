@@ -2,15 +2,32 @@ import { useEffect, useState } from 'react';
 import { ChevronLeft, ChevronRight, LoaderCircle, MessageSquare, RefreshCw, Star } from 'lucide-react';
 import { Link } from 'react-router-dom';
 import { useGoogle } from '../hooks/contexts';
-import { apiMessage } from '../services/api';
-import { api } from '../services/api';
-import { googlePosts } from '../services/googlePosts';
+import { api, apiMessage } from '../services/api';
+import { googleId, googlePosts } from '../services/googlePosts';
 import { googleReviews } from '../services/googleReviews';
 import GoogleReviewCard from './GoogleReviewCard';
 import PostConfirmation from './PostConfirmation';
 import { EmptyState, Notice, Badge } from './ui';
 
 const sorts = [['updateTime desc', 'Recently updated'], ['rating desc', 'Highest rating'], ['rating', 'Lowest rating']];
+const generationReasons = {
+  ai_generation_disabled: 'AI draft generation is disabled in workspace settings.',
+  already_replied: 'This review already has a Google reply.',
+  invalid_review: 'A valid star rating is required.',
+  gemini_rate_limited: 'Gemini’s rate limit or quota was reached.',
+  gemini_timeout: 'Gemini took too long to respond.',
+  gemini_unavailable: 'Gemini is temporarily unavailable.',
+  gemini_configuration: 'Check the Gemini key and model configuration.',
+  invalid_generation: 'Gemini returned an unusable draft.',
+  generation_retryable: 'Gemini was temporarily unavailable.',
+  generation_failed: 'Gemini could not generate a draft.',
+  processing_failed: 'Draft generation could not finish.',
+};
+const draftLabels = {
+  GENERATED: 'Draft ready for approval', APPROVED: 'Approved', PUBLISHED: 'Published',
+  PUBLISHING: 'Publishing', FAILED: 'Publishing failed', REJECTED: 'Draft rejected', PENDING: 'Draft pending',
+};
+const draftPriority = ['PUBLISHED', 'PUBLISHING', 'APPROVED', 'FAILED', 'GENERATED', 'PENDING', 'REJECTED'];
 
 export default function GoogleReviewsDashboard({ target }) {
   const { retry: retryConnection, selectedConnectionId } = useGoogle();
@@ -23,7 +40,10 @@ export default function GoogleReviewsDashboard({ target }) {
   const [busy, setBusy] = useState(false);
   const [unconfirmed, setUnconfirmed] = useState(false);
   const [message, setMessage] = useState(null);
-  const [drafts, setDrafts] = useState([]); const [aiBusy, setAiBusy] = useState(null);
+  const [draftState, setDraftState] = useState(null);
+  const [draftStateError, setDraftStateError] = useState(null);
+  const [draftVersion, setDraftVersion] = useState(0);
+  const [aiBusy, setAiBusy] = useState(null);
   const [draftEdits, setDraftEdits] = useState({}); const [draftConfirmation, setDraftConfirmation] = useState(null);
   const [syncing, setSyncing] = useState(false); const [syncInfo, setSyncInfo] = useState(null);
   const [syncHistory, setSyncHistory] = useState(null);
@@ -32,6 +52,17 @@ export default function GoogleReviewsDashboard({ target }) {
   const current = result?.requestId === requestId ? result : null;
   const data = current?.data;
   const next = data?.nextPageToken && !pages.includes(data.nextPageToken);
+  const accountId = googleId(target.account);
+  const locationId = googleId(target.location);
+  const draftScope = JSON.stringify([accountId, locationId, selectedConnectionId]);
+  const currentDraftState = draftState?.scope === draftScope ? draftState : null;
+  const backfillActive = ['waiting', 'active', 'delayed', 'prioritized'].includes(currentDraftState?.backfill);
+  const draftsByReview = new Map();
+  for (const draft of currentDraftState?.drafts ?? []) {
+    const previous = draftsByReview.get(draft.reviewId);
+    if (!previous || draftPriority.indexOf(draft.status) < draftPriority.indexOf(previous.status)) draftsByReview.set(draft.reviewId, draft);
+  }
+  const generationByReview = new Map(currentDraftState?.generation.map((item) => [item.reviewId, item]));
 
   useEffect(() => {
     const controller = new AbortController();
@@ -42,10 +73,69 @@ export default function GoogleReviewsDashboard({ target }) {
     });
     return () => controller.abort();
   }, [orderBy, pageToken, requestId, target, selectedConnectionId]);
-  useEffect(() => { let active=true; api.get('/review-replies').then(({data})=>{if(active)setDrafts(data.drafts??[]);}).catch(()=>{}); return ()=>{active=false;}; }, [target, selectedConnectionId, version]);
-  async function generateReply(review){setAiBusy(review.id);try{const {data}=await api.post('/review-replies/generate',{accountId:target.account.id,locationId:target.location.id,reviewId:review.id,rating:review.starRating,reviewText:review.comment,reviewerName:review.reviewer?.displayName,connectionId:selectedConnectionId});setDrafts((d)=>[data.draft,...d.filter((x)=>x._id!==data.draft._id)]);}catch(e){setMessage({tone:'error',text:apiMessage(e,'Unable to generate an AI reply.')});}finally{setAiBusy(null);}}
-  async function draftAction(id,action){setAiBusy(id);try{const {data}=await api.post(`/review-replies/${id}/${action}`);setDrafts((d)=>d.map((x)=>x._id===id?data.draft:x));}catch(e){setMessage({tone:'error',text:apiMessage(e,'Unable to update the AI reply draft.')});}finally{setAiBusy(null);}}
-  async function saveDraft(draft){const reply=(draftEdits[draft._id]??draft.editedReply??draft.generatedReply??'').trim();if(!reply||reply.length>4096){setMessage({tone:'error',text:'Enter a reply between 1 and 4,096 characters.'});return;}setAiBusy(draft._id);try{const {data}=await api.patch(`/review-replies/${draft._id}`,{reply});setDrafts((d)=>d.map((x)=>x._id===draft._id?data.draft:x));setMessage({tone:'success',text:'AI reply draft saved.'});}catch(e){setMessage({tone:'error',text:apiMessage(e,'Unable to save the AI reply.')});}finally{setAiBusy(null);}}
+  useEffect(() => {
+    if (!selectedConnectionId || !data) return;
+    const controller = new AbortController();
+    let timer;
+    async function load() {
+      try {
+        const { data: state } = await api.get('/review-replies/location', {
+          params: { accountId, locationId, connectionId: selectedConnectionId }, signal: controller.signal,
+        });
+        if (!controller.signal.aborted) {
+          setDraftState({ ...state, scope: draftScope });
+          setDraftStateError(null);
+        }
+      } catch (error) {
+        if (!controller.signal.aborted) setDraftStateError({ scope: draftScope, text: apiMessage(error, 'Unable to load AI draft status.') });
+      } finally {
+        if (!controller.signal.aborted) timer = setTimeout(load, backfillActive ? 3000 : 10000);
+      }
+    }
+    load();
+    return () => { controller.abort(); clearTimeout(timer); };
+  }, [accountId, locationId, selectedConnectionId, draftScope, data, draftVersion, backfillActive]);
+
+  const reloadDrafts = () => setDraftVersion((value) => value + 1);
+  function updateDraft(draft) {
+    setDraftState((state) => state?.scope === draftScope
+      ? { ...state, drafts: [draft, ...state.drafts.filter((item) => item._id !== draft._id)] }
+      : state);
+  }
+
+  async function generateReply(review) {
+    setAiBusy(review.id);
+    setMessage(null);
+    try {
+      const { data } = await api.post('/review-replies/generate', {
+        accountId, locationId, reviewId: review.id, connectionId: selectedConnectionId,
+      }, { timeout: 45000 });
+      if (data.draft) updateDraft(data.draft);
+    } catch (error) {
+      const reason = generationReasons[error.response?.data?.processing?.reasonCode];
+      setMessage({ tone: 'error', text: reason || apiMessage(error, 'Unable to generate an AI reply.') });
+    } finally {
+      reloadDrafts();
+      setAiBusy(null);
+    }
+  }
+
+  async function startBackfill() {
+    setAiBusy('backfill');
+    setMessage(null);
+    try {
+      await api.post('/review-replies/backfill', { accountId, locationId, connectionId: selectedConnectionId });
+      setDraftState((state) => state?.scope === draftScope ? { ...state, backfill: 'waiting' } : state);
+      reloadDrafts();
+    } catch (error) {
+      setMessage({ tone: 'error', text: apiMessage(error, 'Unable to queue missing AI drafts.') });
+    } finally {
+      setAiBusy(null);
+    }
+  }
+
+  async function draftAction(id,action){setAiBusy(id);try{const {data}=await api.post(`/review-replies/${id}/${action}`);updateDraft(data.draft);}catch(e){setMessage({tone:'error',text:apiMessage(e,'Unable to update the AI reply draft.')});}finally{reloadDrafts();setAiBusy(null);}}
+  async function saveDraft(draft){const reply=(draftEdits[draft._id]??draft.editedReply??draft.generatedReply??'').trim();if(!reply||reply.length>4096){setMessage({tone:'error',text:'Enter a reply between 1 and 4,096 characters.'});return;}setAiBusy(draft._id);try{const {data}=await api.patch(`/review-replies/${draft._id}`,{reply});updateDraft(data.draft);setMessage({tone:'success',text:'AI reply draft saved.'});}catch(e){setMessage({tone:'error',text:apiMessage(e,'Unable to save the AI reply.')});}finally{reloadDrafts();setAiBusy(null);}}
   async function confirmDraftAction(){if(!draftConfirmation)return;const {draft,action}=draftConfirmation;setDraftConfirmation(null);await draftAction(draft._id,action);}
   async function syncReviews(){setSyncing(true);setMessage(null);try{const {data}=await api.post('/google/reviews/sync',null,{params:{businessId:target.business.id,accountId:target.account.id,locationId:target.location.id,connectionId:selectedConnectionId}});setSyncInfo(data);refresh(true);}catch(e){setMessage({tone:'error',text:apiMessage(e,'Unable to synchronize reviews.')});}finally{setSyncing(false);}}
   useEffect(()=>{api.get('/google/reviews/sync/status',{params:{businessId:target.business.id,accountId:target.account.id,locationId:target.location.id,connectionId:selectedConnectionId}}).then(({data})=>setSyncHistory(data.history)).catch(()=>{});},[target,selectedConnectionId,syncInfo]);
@@ -106,6 +196,47 @@ export default function GoogleReviewsDashboard({ target }) {
 
   const reconnect = message?.code === 'reauthorization_required' || current?.code === 'reauthorization_required';
   const blocked = busy || unconfirmed || reconnect;
+  const canBackfill = currentDraftState?.canBackfill;
+
+  function renderDraft(review) {
+    const draft = draftsByReview.get(review.id);
+    const state = generationByReview.get(review.id);
+    const hasReply = Boolean(review.reply?.comment || review.reply?.state);
+    if (draft) return <div className="ai-review-draft">
+      <Badge tone={draft.status === 'FAILED' ? 'warning' : 'purple'}>{draftLabels[draft.status] || draft.status}</Badge>
+      {draft.status === 'GENERATED' && <textarea aria-label="AI reply draft" maxLength={4096}
+        value={draftEdits[draft._id] ?? draft.editedReply ?? draft.generatedReply ?? ''}
+        onChange={(event) => setDraftEdits((edits) => ({ ...edits, [draft._id]: event.target.value }))} />}
+      {draft.status === 'APPROVED' && <p className="review-copy">{draft.editedReply || draft.generatedReply}</p>}
+      {draft.status === 'FAILED' && <p className="detail-text">Google could not confirm publication.</p>}
+      <div className="button-row">
+        {draft.status === 'GENERATED' && <>
+          <button className="button button-small" disabled={Boolean(aiBusy)} onClick={() => saveDraft(draft)}>Save edit</button>
+          {target.business.isOwner && !hasReply && <button className="button button-small" disabled={Boolean(aiBusy)} onClick={() => draftAction(draft._id, 'approve')}>Approve</button>}
+        </>}
+        {draft.status === 'APPROVED' && target.business.isOwner && !hasReply && <button className="button button-primary button-small" disabled={Boolean(aiBusy)} onClick={() => setDraftConfirmation({ draft, action: 'publish' })}>Publish approved reply</button>}
+        {draft.status === 'FAILED' && target.business.isOwner && !hasReply && <button className="button button-small" disabled={Boolean(aiBusy)} onClick={() => setDraftConfirmation({ draft, action: 'retry' })}>Retry publishing</button>}
+      </div>
+    </div>;
+    if (hasReply) return <Badge tone="success">Google reply exists</Badge>;
+    if (!currentDraftState) return null;
+    if (!state) return <p className="detail-text">Sync this location to make this review available for AI drafting.</p>;
+    if (aiBusy === review.id || state.status === 'GENERATING') return <Badge tone="purple">Generating AI draft…</Badge>;
+    const reason = generationReasons[state.reasonCode];
+    if (state.status === 'INELIGIBLE') return <p className="detail-text">{reason}</p>;
+    if (state.status === 'COOLDOWN') return <div className="ai-review-draft">
+      <Badge tone="warning">Generation paused</Badge>
+      <p className="detail-text">{reason || 'Draft generation encountered a temporary error.'} Retry after {new Date(state.nextRetryAt).toLocaleTimeString()}.</p>
+    </div>;
+    const failed = state.status === 'GENERATION_FAILED';
+    return <div className="ai-review-draft">
+      <Badge tone={failed ? 'warning' : 'neutral'}>{failed ? 'Generation failed' : 'No AI draft'}</Badge>
+      {failed && <p className="detail-text">{reason || 'Draft generation failed.'}</p>}
+      <button className="button button-secondary button-small" disabled={Boolean(aiBusy) || backfillActive} onClick={() => generateReply(review)}>
+        {failed ? 'Retry AI generation' : 'Generate AI reply'}
+      </button>
+    </div>;
+  }
 
   return <div className="reviews-dashboard">
     {message && <Notice tone={message.tone}>{message.text}</Notice>}
@@ -120,9 +251,16 @@ export default function GoogleReviewsDashboard({ target }) {
           <select className="range-select" aria-label="Sort Google reviews" value={orderBy} disabled={busy || unconfirmed} onChange={(event) => { setOrderBy(event.target.value); navigatePage([undefined]); }}>
             {sorts.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
           </select>
+          {target.business.isOwner && (canBackfill || backfillActive) && <button className="button button-secondary button-small" onClick={startBackfill} disabled={Boolean(aiBusy) || backfillActive}>
+            {backfillActive ? 'Backfill in progress' : 'Generate missing AI drafts'}
+          </button>}
           <button className="button button-secondary button-small" onClick={syncReviews} disabled={busy || syncing}><RefreshCw size={15} /> {syncing?'Syncing…':'Sync reviews'}</button><button className="button button-secondary button-small" onClick={() => refresh()} disabled={busy || !current}><RefreshCw size={15} /> Refresh</button>
         </div>
       </div>
+      {draftStateError?.scope === draftScope && <Notice tone="error">{draftStateError.text}</Notice>}
+      {backfillActive && <p className="detail-text" role="status">{currentDraftState.backfill === 'delayed'
+        ? 'Draft backfill is waiting to retry after a temporary Gemini error.'
+        : 'Draft backfill is running or queued. Drafts will appear here as they are ready for approval.'}</p>}
       {!current && <div className="directory-state route-loading" role="status"><LoaderCircle size={17} className="spinner" /> Loading Google reviews…</div>}
       {current?.error && <div className="reviews-dashboard"><Notice tone="error">{current.error}</Notice><div className="button-row">
         {current.code === 'connection_location_mismatch' && target.business.isOwner && selectedConnectionId && <button className="button button-primary" onClick={relinkLocation} disabled={busy}>Relink location to selected connection</button>}
@@ -136,7 +274,9 @@ export default function GoogleReviewsDashboard({ target }) {
           onDelete={() => setConfirmation({ deleting: true, review })}
           onChange={(comment) => setEditing({ id: review.id, comment })}
           onCancel={() => setEditing(null)}
-          onReview={() => setConfirmation({ review, comment: editing.comment.trim() })} /><div className="button-row"><button className="button button-secondary button-small" disabled={aiBusy===review.id} onClick={()=>generateReply(review)}>{aiBusy===review.id?'Generating…':'Generate AI reply'}</button>{drafts.filter((d)=>d.reviewId===review.id).map((draft)=><span key={draft._id} className="ai-review-draft"><Badge tone="purple">{draft.status}</Badge>{['GENERATED','APPROVED'].includes(draft.status)&&<><textarea aria-label="AI reply draft" maxLength={4096} value={draftEdits[draft._id]??draft.editedReply??draft.generatedReply??''} onChange={(e)=>setDraftEdits((x)=>({...x,[draft._id]:e.target.value}))}/><button className="button button-small" disabled={aiBusy===draft._id} onClick={()=>saveDraft(draft)}>Save edit</button></>}{draft.status==='GENERATED'&&<button className="button button-small" disabled={aiBusy===draft._id} onClick={()=>draftAction(draft._id,'approve')}>Approve</button>}{draft.status==='APPROVED'&&<button className="button button-primary button-small" disabled={aiBusy===draft._id} onClick={()=>setDraftConfirmation({draft,action:'publish'})}>Publish approved reply</button>}{draft.status==='FAILED'&&<button className="button button-small" disabled={aiBusy===draft._id} onClick={()=>setDraftConfirmation({draft,action:'retry'})}>Retry</button>}</span>)}</div></div>)}</div>
+          onReview={() => setConfirmation({ review, comment: editing.comment.trim() })} />
+          {renderDraft(review)}
+        </div>)}</div>
           : <EmptyState icon={MessageSquare} title="No reviews on this page" description="Google returned no reviews for this page of the selected location." />}
         {(pages.length > 1 || next) && <nav className="directory-pagination" aria-label="Review pages">
           <button className="button button-secondary button-small" disabled={pages.length === 1 || busy || unconfirmed} onClick={() => navigatePage(pages.slice(0, -1))}><ChevronLeft size={16} /> Previous</button>

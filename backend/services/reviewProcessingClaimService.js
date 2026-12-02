@@ -15,15 +15,18 @@ export async function acquireReviewProcessingClaim(identity, { owner = randomUUI
   const token = randomUUID();
   if (mongoose.connection.readyState !== 1) {
     const existing = localClaims.get(operationKey);
-    if (existing && existing.claimExpiresAt > now && existing.status === 'PROCESSING') return null;
+    if (existing && (existing.nextRetryAt > now || (existing.claimExpiresAt > now && existing.status === 'PROCESSING'))) return null;
     const claim = { ...identity, operationKey, owner, token, status: 'PROCESSING', attemptCount: 1, claimedAt: now, claimExpiresAt };
     localClaims.set(operationKey, claim);
     return claim;
   }
   try {
     return await ReviewProcessingClaim.findOneAndUpdate(
-      { operationKey, $or: [{ claimExpiresAt: { $lte: now } }, { status: { $in: ['GENERATED', 'SKIPPED', 'FAILED', 'RECOVERABLE'] } }] },
-      { $set: { ...identity, operationKey, owner, token, status: 'PROCESSING', claimedAt: now, claimExpiresAt, completedAt: null, lastErrorCode: null }, $inc: { attemptCount: 1 } },
+      { operationKey, $and: [
+        { $or: [{ nextRetryAt: null }, { nextRetryAt: { $lte: now } }] },
+        { $or: [{ claimExpiresAt: { $lte: now } }, { status: { $in: ['GENERATED', 'SKIPPED', 'FAILED', 'RECOVERABLE'] } }] },
+      ] },
+      { $set: { ...identity, operationKey, owner, token, status: 'PROCESSING', claimedAt: now, claimExpiresAt, completedAt: null, lastErrorCode: null }, $unset: { nextRetryAt: 1 }, $inc: { attemptCount: 1 } },
       { upsert: true, returnDocument: 'after', setDefaultsOnInsert: true, runValidators: true },
     ).lean();
   } catch (error) {

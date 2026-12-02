@@ -1,5 +1,12 @@
 const sensitive = /\b(lawsuit|sue|lawyer|attorney|court|police|fraud|scam|threat|assault|injur|racist|discriminat|ssn|social security|credit card|password)\b/i;
 
+export function suggestionBlockReason(review, settings) {
+  if (settings?.aiDraftGenerationEnabled === false) return 'ai_generation_disabled';
+  if (review.reply?.comment || review.reply?.state) return 'already_replied';
+  if (!review.reviewId || !Number.isInteger(review.rating) || review.rating < 1 || review.rating > 5) return 'invalid_review';
+  return null;
+}
+
 export function evaluateReviewEligibility({ workspaceId, review, settings, existingDraft }) {
   const base = { eligible: false, draftEligible: false, automaticEligible: false, approvalRequired: false, workspaceId, reviewId: review?.reviewId ?? null };
   if (!settings) return { ...base, reasonCode: 'settings_missing', reason: 'AI review settings are not configured.' };

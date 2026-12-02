@@ -1,2 +1,88 @@
-import mongoose from 'mongoose'; import ReviewReplyDraft from '../models/ReviewReplyDraft.js'; import {createGeminiService} from '../services/geminiService.js'; import {readAiConfig} from '../config/ai.js'; import {notifySafely} from '../services/notificationService.js';
-export function createReviewReplyController(){const ai=createGeminiService(readAiConfig());const ws=(r)=>r.workspace.workspace._id;const owner=(r)=>r.workspace.role==='business_owner';return {list:async(r,s)=>s.json({drafts:await ReviewReplyDraft.find({workspace:ws(r)}).sort('-createdAt').lean()}),generate:async(r,s)=>{const {accountId,locationId,reviewId,rating,reviewText,reviewerName}=r.body;if(!accountId||!locationId||!reviewId||(!reviewText&&!rating))return s.status(400).json({error:'Review details are required.'});try{const raw=await ai.generate(`Write a concise, natural, ${r.body.tone||'friendly'} reply to a Google review. Rating: ${rating||'not provided'}. Reviewer: ${reviewerName||'customer'}. Review: ${reviewText||'(rating-only review)'}. Return only the reply text, under 4096 characters.`);const reply=raw.trim().slice(0,4096);const d=await ReviewReplyDraft.create({workspace:ws(r),googleConnection:r.body.connectionId,accountId,locationId,reviewId,rating,reviewText,reviewerName,generatedReply:reply,status:'GENERATED',aiModel:process.env.GEMINI_MODEL,createdBy:r.user._id});void notifySafely({workspace:ws(r),recipient:r.user._id,type:'DRAFT_APPROVAL',title:'AI reply draft generated',message:'An AI review reply is ready for approval.',relatedResourceType:'review_reply_draft',relatedResourceId:String(d._id)});return s.status(201).json({draft:d});}catch{return s.status(502).json({error:'Unable to generate an AI reply.'});}},update:async(r,s)=>{const d=await ReviewReplyDraft.findOneAndUpdate({_id:r.params.id,workspace:ws(r),status:{$in:['GENERATED','PENDING']}},{editedReply:r.body.reply,status:'GENERATED'},{new:true}).lean();return d?s.json({draft:d}):s.status(404).json({error:'Reply draft not found.'});},approve:async(r,s)=>{if(!owner(r))return s.status(403).json({error:'Workspace owner approval is required.'});const d=await ReviewReplyDraft.findOneAndUpdate({_id:r.params.id,workspace:ws(r),status:'GENERATED'},{status:'APPROVED',approvedBy:r.user._id,approvedAt:new Date()},{new:true}).lean();return d?s.json({draft:d}):s.status(409).json({error:'Only generated drafts can be approved.'});},reject:async(r,s)=>{const d=await ReviewReplyDraft.findOneAndUpdate({_id:r.params.id,workspace:ws(r),status:{$in:['GENERATED','PENDING']}},{status:'REJECTED'},{new:true}).lean();return d?s.json({draft:d}):s.status(404).json({error:'Reply draft not found.'});}};}
+import mongoose from 'mongoose';
+import GoogleReview from '../models/GoogleReview.js';
+import ReviewReplyDraft from '../models/ReviewReplyDraft.js';
+import { processAutomaticReviewReply } from '../services/automaticReviewReplyService.js';
+import { enqueueReviewDraftBackfill, isBackfillCandidate, linkedReviewLocation, loadReviewDraftState, reviewDraftBackfillState } from '../services/reviewReplyBackfillService.js';
+
+const workspace = (req) => req.workspace.workspace._id;
+const owner = (req) => req.workspace.role === 'business_owner';
+const validPart = (value) => typeof value === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(value);
+
+async function getLocationScope(req, res, input) {
+  const { accountId, locationId, connectionId } = input ?? {};
+  if (!validPart(accountId) || !validPart(locationId) || typeof connectionId !== 'string' || !mongoose.isObjectIdOrHexString(connectionId)) {
+    res.status(400).json({ error: 'Choose a valid Google account, location, and connection.' });
+    return null;
+  }
+  const scope = { workspace: workspace(req), accountId, locationId, connectionId };
+  if (!await linkedReviewLocation(scope)) {
+    res.status(409).json({ error: 'This location is not linked to the selected workspace connection.', code: 'location_not_linked' });
+    return null;
+  }
+  return scope;
+}
+
+export function createReviewReplyController() {
+  return {
+    list: async (req, res) => res.json({ drafts: await ReviewReplyDraft.find({ workspace: workspace(req) }).sort('-createdAt').lean() }),
+    locationState: async (req, res) => {
+      const scope = await getLocationScope(req, res, req.query);
+      if (!scope) return;
+      const { drafts, undrafted, enabled } = await loadReviewDraftState(scope);
+      const backfill = await reviewDraftBackfillState(scope).catch(() => null);
+      const generation = undrafted.map(({ review, ...state }) => ({ reviewId: review.reviewId, ...state }));
+      return res.json({ drafts, generation, canBackfill: enabled && generation.some(isBackfillCandidate), backfill });
+    },
+    backfill: async (req, res) => {
+      if (!owner(req)) return res.status(403).json({ error: 'Workspace owner access is required.' });
+      const scope = await getLocationScope(req, res, req.body);
+      if (!scope) return;
+      const job = await enqueueReviewDraftBackfill({ ...scope, workspace: String(scope.workspace), userId: String(req.user._id) }).catch((error) => {
+        console.error('Review draft backfill enqueue failed', { code: error?.code ?? 'queue_unavailable' });
+        return null;
+      });
+      if (!job) return res.status(503).json({ error: 'The background draft queue is unavailable.' });
+      return res.status(202).json({ backfill: 'waiting' });
+    },
+    generate: async (req, res) => {
+      const scope = await getLocationScope(req, res, req.body);
+      if (!scope) return;
+      const { reviewId } = req.body;
+      if (typeof reviewId !== 'string' || !reviewId.trim() || reviewId.length > 512) return res.status(400).json({ error: 'A valid review ID is required.' });
+      const { workspace: workspaceId, accountId, locationId, connectionId } = scope;
+      const review = await GoogleReview.findOne({ workspace: workspaceId, accountId, locationId, reviewId, googleConnection: connectionId }).select('_id').lean();
+      if (!review) return res.status(404).json({ error: 'Sync this location to make the review available for AI drafting.', code: 'review_not_synced' });
+      const processing = await processAutomaticReviewReply({ reviewId: review._id, workspaceId, userId: req.user._id, connectionId, draftOnly: true });
+      const draft = processing.draftId ? await ReviewReplyDraft.findOne({ workspace: workspaceId, _id: processing.draftId }).lean() : null;
+      if (draft) return res.status(processing.status === 'GENERATED' ? 201 : 200).json({ draft, processing });
+      if (processing.status === 'GENERATION_FAILED') {
+        const status = processing.reasonCode === 'gemini_rate_limited' ? 429 : 502;
+        if (processing.nextRetryAt) res.set('Retry-After', String(Math.max(1, Math.ceil((processing.nextRetryAt - Date.now()) / 1000))));
+        return res.status(status).json({ error: 'AI reply generation failed.', code: processing.reasonCode, processing });
+      }
+      return res.status(processing.status === 'SKIPPED_DUPLICATE' ? 202 : 409).json({ processing });
+    },
+    update: async (req, res) => {
+      const draft = await ReviewReplyDraft.findOneAndUpdate(
+        { _id: req.params.id, workspace: workspace(req), status: { $in: ['GENERATED', 'PENDING'] } },
+        { editedReply: req.body.reply, status: 'GENERATED' }, { returnDocument: 'after' },
+      ).lean();
+      return draft ? res.json({ draft }) : res.status(404).json({ error: 'Reply draft not found.' });
+    },
+    approve: async (req, res) => {
+      if (!owner(req)) return res.status(403).json({ error: 'Workspace owner approval is required.' });
+      const draft = await ReviewReplyDraft.findOneAndUpdate(
+        { _id: req.params.id, workspace: workspace(req), status: 'GENERATED' },
+        { status: 'APPROVED', approvedBy: req.user._id, approvedAt: new Date() }, { returnDocument: 'after' },
+      ).lean();
+      return draft ? res.json({ draft }) : res.status(409).json({ error: 'Only generated drafts can be approved.' });
+    },
+    reject: async (req, res) => {
+      const draft = await ReviewReplyDraft.findOneAndUpdate(
+        { _id: req.params.id, workspace: workspace(req), status: { $in: ['GENERATED', 'PENDING'] } },
+        { status: 'REJECTED' }, { returnDocument: 'after' },
+      ).lean();
+      return draft ? res.json({ draft }) : res.status(404).json({ error: 'Reply draft not found.' });
+    },
+  };
+}

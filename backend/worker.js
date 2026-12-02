@@ -6,6 +6,7 @@ import Business from './models/Business.js';
 import GoogleReview from './models/GoogleReview.js';
 import ScheduledAction from './models/ScheduledAction.js';
 import { processAutomaticReviewReply } from './services/automaticReviewReplyService.js';
+import { backfillReviewDrafts, throwOnRetryableGeneration } from './services/reviewReplyBackfillService.js';
 import { configureReviewPolling } from './services/reviewPollingScheduler.js';
 import { getFailedJobDiagnostics, getJobQueueCounts, getReviewPollingSchedulerMetadata, redisOptions } from './services/jobQueue.js';
 import { readGoogleConfig } from './config/google.js';
@@ -47,8 +48,9 @@ if (!redis) {
         const business = await Business.findById(job.data.workspace).select('owner').lean();
         if (!business) return { status: 'SKIPPED', reasonCode: 'workspace_not_found' };
         if (job.data.googleReviewId && review.reviewId !== job.data.googleReviewId) return { status: 'SKIPPED', reasonCode: 'review_identity_mismatch' };
-        return processAutomaticReviewReply({ reviewId: job.data.googleReviewDocumentId, workspaceId: job.data.workspace, userId: business.owner, mode: 'DRY_RUN', draftOnly: !automaticPublishingEnabled() });
+        return throwOnRetryableGeneration(await processAutomaticReviewReply({ reviewId: job.data.googleReviewDocumentId, workspaceId: job.data.workspace, userId: business.owner, mode: 'DRY_RUN', draftOnly: !automaticPublishingEnabled() }));
       }
+      if (job.name === 'REVIEW_DRAFT_BACKFILL') return backfillReviewDrafts(job.data, { queuedAt: new Date(job.timestamp) });
       if (job.name === 'REVIEW_POLLING') {
         console.info('Review polling execution started', { jobId: job.id });
         const result = await enqueueDiscoveredReviewSync();

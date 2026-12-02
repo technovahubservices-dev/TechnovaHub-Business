@@ -376,6 +376,9 @@ td:first-child a:hover { text-decoration: underline; }
 .google-review-identity p { margin-top: 3px; }
 .review-rating { flex: none; }
 .review-copy { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; color: var(--ink); font-size: 13px; line-height: 1.6; }
+.ai-review-draft { display: grid; justify-items: start; gap: 8px; padding: 10px 0; }
+.ai-review-draft textarea { width: 100%; min-height: 70px; }
+.ai-review-draft .button-row:empty { display: none; }
 .review-owner-reply { display: grid; gap: 7px; padding: 12px; color: var(--ink); background: #f8f7fe; border: 1px solid var(--line); border-radius: 9px; font-size: 12px; }
 @media (min-width: 920px) {
   .review-location .post-target-fields { grid-template-columns: repeat(3, minmax(0, 1fr)); align-items: start; }
