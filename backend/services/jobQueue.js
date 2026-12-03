@@ -108,10 +108,12 @@ export async function getFailedJobDiagnostics(limit = 10) {
   if (!q) return null;
   const jobs = await q.getFailed(0, Math.max(0, limit - 1));
   return jobs.map((job) => ({
+    source: 'stored_bullmq_failed_job',
     jobName: job.name,
     jobId: job.id,
     attemptsMade: job.attemptsMade,
     maxAttempts: job.opts?.attempts ?? 1,
+    failedAt: job.finishedOn ? new Date(job.finishedOn).toISOString() : undefined,
     errorName: job.failedReason ? (job.failedReason.name ?? 'Error') : 'Error',
     errorMessage: sanitizeJobError(job.failedReason?.message ?? job.failedReason),
   }));

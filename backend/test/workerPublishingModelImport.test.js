@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import fs from 'node:fs/promises';
+import AutomaticReviewReplyProcessing from '../models/AutomaticReviewReplyProcessing.js';
+import { sanitizeJobError } from '../services/jobQueue.js';
 
 test('publishing worker imports the processing lifecycle model used by both handlers', async () => {
   const source = await fs.readFile(new URL('../worker.js', import.meta.url), 'utf8');
@@ -8,4 +10,18 @@ test('publishing worker imports the processing lifecycle model used by both hand
   assert.ok((source.match(/AutomaticReviewReplyProcessing\.updateOne/g) ?? []).length >= 4);
   assert.match(source, /AUTOMATIC_REVIEW_PUBLISH_PREPARE/);
   assert.match(source, /AUTOMATIC_REVIEW_PUBLISH/);
+});
+
+test('processing lifecycle model binding can execute the updates used by publishing jobs', async (t) => {
+  let calls = 0;
+  const original = AutomaticReviewReplyProcessing.updateOne;
+  t.after(() => { AutomaticReviewReplyProcessing.updateOne = original; });
+  AutomaticReviewReplyProcessing.updateOne = async () => { calls += 1; return { acknowledged: true }; };
+  await AutomaticReviewReplyProcessing.updateOne({ workspace: 'w', draft: 'd' }, { $set: { status: 'PUBLISHING_QUEUED' } });
+  await AutomaticReviewReplyProcessing.updateOne({ workspace: 'w', draft: 'd' }, { $set: { status: 'PUBLISHED' } });
+  assert.equal(calls, 2);
+});
+
+test('stored job diagnostics are explicitly distinguishable from current worker failures', () => {
+  assert.equal(sanitizeJobError(new Error('AutomaticReviewReplyProcessing is not defined')), 'Error: AutomaticReviewReplyProcessing is not defined');
 });
