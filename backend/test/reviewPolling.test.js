@@ -27,7 +27,7 @@ test('scheduler registration does not provide an explicit custom job ID', async 
 test('review processing jobs use deterministic credential-free IDs', () => {
   const input = { workspace: 'w', accountId: 'a', locationId: 'l', googleReviewId: 'r', googleReviewDocumentId: 'd' };
   assert.equal(reviewProcessingJobId(input), reviewProcessingJobId({ ...input }));
-  assert.match(reviewProcessingJobId(input), /^review-processing-w-a-l-r-d-v1$/);
+  assert.match(reviewProcessingJobId(input), /^review-processing-[a-f0-9]{64}$/);
   assert.doesNotMatch(reviewProcessingJobId(input), /:/);
   assert.doesNotMatch(reviewProcessingJobId(input), /token|secret|Bearer/i);
 });
@@ -35,7 +35,7 @@ test('review processing jobs use deterministic credential-free IDs', () => {
 test('automatic publishing preparation IDs retain both review identities and the draft', () => {
   const identity = { workspace: 'w', accountId: 'a', locationId: 'l', googleReviewId: 'google-r', googleReviewDocumentId: 'mongo-r', draftId: 'draft-1' };
   assert.equal(automaticPublishingJobId(identity), automaticPublishingJobId({ ...identity }));
-  assert.match(automaticPublishingJobId(identity), /^automatic-review-publish-w-a-l-google-r-mongo-r-draft-1-v1$/);
+  assert.match(automaticPublishingJobId(identity), /^automatic-review-publish-[a-f0-9]{64}$/);
   assert.doesNotMatch(automaticPublishingJobId(identity), /:/);
   assert.doesNotMatch(automaticPublishingJobId(identity), /token|secret|Bearer/i);
 });
@@ -53,6 +53,7 @@ test('review-sync job IDs are deterministic and BullMQ-safe', () => {
   const input = { workspace: 'w', connectionId: 'c', accountId: 'a', locationId: 'l' };
   assert.equal(reviewSyncJobId(input), reviewSyncJobId({ ...input }));
   assert.doesNotMatch(reviewSyncJobId(input), /:/);
+  assert.doesNotMatch(reviewSyncJobId({ ...input, accountId: 'accounts/a:location:r' }), /:/);
 });
 
 test('review-sync jobs use the worker-compatible name and payload contract', () => {

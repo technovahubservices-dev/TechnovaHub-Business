@@ -22,7 +22,7 @@ const makeReview = (id, fields) => ({
 const query = (get) => ({ select() { return this; }, sort() { return this; }, lean: async () => get() });
 const reply = '{"content":"Thanks for sharing your rating."}';
 
-function mockStorage(t, reviews, drafts = [], claims = []) {
+function mockStorage(t, reviews, drafts = [], claims = [], settings = { reviewReplyMode: 'SUGGESTIONS_ONLY' }) {
   const history = [];
   t.mock.method(GoogleLocationLink, 'exists', async (filter) => {
     assert.equal(filter.workspace, scope.workspace);
@@ -43,7 +43,7 @@ function mockStorage(t, reviews, drafts = [], claims = []) {
     return draft;
   });
   t.mock.method(ReviewProcessingClaim, 'find', () => query(() => claims));
-  t.mock.method(WorkspaceAISettings, 'findOne', () => query(() => ({ reviewReplyMode: 'SUGGESTIONS_ONLY' })));
+  t.mock.method(WorkspaceAISettings, 'findOne', () => query(() => settings));
   t.mock.method(AutomaticReviewReplyProcessing, 'create', async (data) => { history.push(data); return data; });
   return history;
 }
@@ -106,6 +106,21 @@ test('manual generation racing a backfill shares the claim and creates one draft
   assert.equal(drafts.length, 1);
   assert.ok(drafts[0].generationKey);
   assert.ok(ReviewReplyDraft.schema.indexes().some(([fields, options]) => fields.generationKey && options.unique));
+});
+
+test('automatic backfill keeps publishing enabled and queues preparation after generating a new draft', async (t) => {
+  const review = makeReview('automatic-review');
+  const drafts = [];
+  mockStorage(t, [review], drafts, [], { reviewReplyMode: 'AUTOMATIC', automaticRepliesEnabled: true, consentStatus: 'GRANTED', consentAcceptedBy: scope.userId, consentAcceptedAt: new Date(), consentVersion: 'v1', eligibleRatings: [4, 5], excludedReviewConditions: [] });
+  let draftOnly;
+  let preparationCalls = 0;
+  const result = await backfillReviewDrafts({ ...scope, automatic: true }, {
+    processReview: (input) => { draftOnly = input.draftOnly; return processAutomaticReviewReply({ ...input, ai: { generate: async () => reply }, notify: async () => {}, enqueuePreparation: async () => { preparationCalls += 1; } }); },
+    pause: async () => {},
+  });
+  assert.equal(result.generated, 1);
+  assert.equal(draftOnly, false);
+  assert.equal(preparationCalls, 1);
 });
 
 test('backfill preserves an approved reply that appears during generation', async (t) => {

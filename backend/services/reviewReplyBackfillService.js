@@ -1,5 +1,4 @@
 import { setTimeout as wait } from 'node:timers/promises';
-import { createHash } from 'node:crypto';
 import { DelayedError } from 'bullmq';
 import mongoose from 'mongoose';
 import Business from '../models/Business.js';
@@ -11,15 +10,11 @@ import WorkspaceAISettings from '../models/WorkspaceAISettings.js';
 import { processAutomaticReviewReply } from './automaticReviewReplyService.js';
 import { isGeminiConfigurationFailure } from './geminiService.js';
 import { suggestionBlockReason } from './reviewReplyEligibilityService.js';
-import { getJobQueue } from './jobQueue.js';
+import { customJobId, getJobQueue } from './jobQueue.js';
 
 const locationFilter = ({ workspace, accountId, locationId }) => ({ workspace, accountId, locationId });
 export const REVIEW_DRAFT_BACKFILL = 'REVIEW_DRAFT_BACKFILL';
-const backfillJobId = ({ workspace, accountId, locationId, connectionId, automatic, reviewId }) => {
-  const base = `review-draft-backfill-${workspace}-${accountId.length}-${accountId}-${locationId}-${connectionId}`;
-  if (reviewId) return `${base}-review-${createHash('sha256').update(reviewId).digest('hex').slice(0, 32)}`;
-  return automatic ? `${base}-auto` : base;
-};
+const backfillJobId = ({ workspace, accountId, locationId, connectionId, automatic, reviewId }) => customJobId('review-draft-backfill', { workspace, accountId, locationId, connectionId, automatic: Boolean(automatic), reviewId: reviewId ?? null });
 const recoverableCodes = ['gemini_rate_limited', 'gemini_timeout', 'gemini_unavailable', 'gemini_busy', 'generation_retryable', 'processing_failed'];
 const legacyFailures = ['generation_failed', 'retry_limit_exceeded'];
 const batchSize = 5;
@@ -159,7 +154,7 @@ export async function backfillReviewDrafts(scope, {
       workspaceId: scope.workspace,
       userId,
       connectionId: scope.connectionId,
-      draftOnly: true,
+      draftOnly: !scope.automatic,
       ai,
     });
     if (result.retryable) return { ...counts, status: 'WAITING', reasonCode: result.reasonCode, nextRetryAt: result.nextRetryAt };
