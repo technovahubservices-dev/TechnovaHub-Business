@@ -14,6 +14,8 @@ export default function createReviewReplyRoutes(jwt, googleConfig) {
   router.get('/', controller.list);
   router.get('/location', controller.locationState);
   router.post('/backfill', controller.backfill);
+  router.get('/reset-generated/preview', controller.resetPreview);
+  router.post('/reset-generated', controller.resetGenerated);
   router.post('/generate', controller.generate);
   router.patch('/:id', controller.update);
   router.post('/:id/approve', controller.approve);

@@ -1,6 +1,7 @@
 import mongoose from 'mongoose';
 import ReviewReplyDraft from '../models/ReviewReplyDraft.js';
 import { enqueueReviewDraftBackfill, isBackfillCandidate, linkedReviewLocation, loadReviewDraftState, reviewDraftBackfillState } from '../services/reviewReplyBackfillService.js';
+import { executeGeneratedDraftReset, previewGeneratedDraftReset } from '../services/reviewDraftResetService.js';
 
 const workspace = (req) => req.workspace.workspace._id;
 const owner = (req) => req.workspace.role === 'business_owner';
@@ -102,6 +103,21 @@ export function createReviewReplyController() {
         { status: 'REJECTED' }, { returnDocument: 'after' },
       ).lean();
       return draft ? res.json({ draft }) : res.status(404).json({ error: 'Reply draft not found.' });
+    },
+    resetPreview: async (req, res) => {
+      if (!owner(req)) return res.status(403).json({ error: 'Workspace owner access is required.' });
+      const scope = await getLocationScope(req, res, req.query);
+      if (!scope) return;
+      const preview = await previewGeneratedDraftReset(scope);
+      return res.json({ confirmationRequired: true, ...preview });
+    },
+    resetGenerated: async (req, res) => {
+      if (!owner(req)) return res.status(403).json({ error: 'Workspace owner access is required.' });
+      const scope = await getLocationScope(req, res, req.body);
+      if (!scope) return;
+      const result = await executeGeneratedDraftReset(scope, req.body);
+      if (!result.executed) return res.status(result.code === 'confirmation_required' ? 400 : 409).json({ error: result.code === 'preview_changed' ? 'The eligible draft count changed. Preview again before confirming.' : 'A preview confirmation is required.', code: result.code, count: result.count });
+      return res.json(result);
     },
   };
 }

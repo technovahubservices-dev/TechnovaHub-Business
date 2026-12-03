@@ -31,6 +31,9 @@ test('review reply instructions produce natural rating-only and feedback-aware s
   const criticism = buildReviewReplyPrompt({ review: { ...review, reviewText: 'I waited longer than expected for a response.' }, settings: settings() });
   assert.match(criticism, /Acknowledge constructive criticism politely and without defensiveness/);
   assert.match(criticism, /I waited longer than expected/);
+  for (const text of ['', 'Good service.', 'The team explained everything clearly and helped us quickly.', 'The wait was longer than expected and communication could improve.']) {
+    assert.doesNotMatch(buildReviewReplyPrompt({ review: { ...review, reviewText: text }, settings: settings() }), /Thank you for the 5-star rating/i);
+  }
 });
 
 test('future rating-only suggestions use a neutral support reply without modifying existing drafts', async (t) => {

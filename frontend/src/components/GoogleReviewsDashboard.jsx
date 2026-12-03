@@ -69,6 +69,7 @@ export default function GoogleReviewsDashboard({ target }) {
   const [draftEdits, setDraftEdits] = useState({}); const [draftConfirmation, setDraftConfirmation] = useState(null);
   const [syncing, setSyncing] = useState(false); const [syncInfo, setSyncInfo] = useState(null);
   const [syncHistory, setSyncHistory] = useState(null);
+  const [resetPreview, setResetPreview] = useState(null);
   const pageToken = pages.at(-1);
   const requestId = JSON.stringify([orderBy, pageToken, version, selectedConnectionId]);
   const current = result?.requestId === requestId ? result : null;
@@ -157,6 +158,23 @@ export default function GoogleReviewsDashboard({ target }) {
     } finally {
       setAiBusy(null);
     }
+  }
+  async function previewReset() {
+    setAiBusy('reset'); setMessage(null);
+    try {
+      const { data } = await api.get('/review-replies/reset-generated/preview', { params: { accountId, locationId, connectionId: selectedConnectionId } });
+      setResetPreview(data);
+    } catch (error) { setMessage({ tone: 'error', text: apiMessage(error, 'Unable to preview eligible AI drafts.') }); }
+    finally { setAiBusy(null); }
+  }
+  async function confirmReset() {
+    if (!resetPreview) return;
+    setAiBusy('reset'); setMessage(null);
+    try {
+      const { data } = await api.post('/review-replies/reset-generated', { accountId, locationId, connectionId: selectedConnectionId, confirmed: true, expectedCount: resetPreview.count });
+      setResetPreview(null); setMessage({ tone: 'success', text: `${data.deletedCount} eligible AI draft${data.deletedCount === 1 ? '' : 's'} reset. Generate missing AI drafts to create new suggestions.` }); reloadDrafts();
+    } catch (error) { setResetPreview(null); setMessage({ tone: 'error', text: apiMessage(error, 'The draft reset could not be confirmed. Preview again.') }); }
+    finally { setAiBusy(null); }
   }
 
   async function draftAction(id,action){setAiBusy(id);try{const {data}=await api.post(`/review-replies/${id}/${action}`);updateDraft(data.draft);}catch(e){setMessage({tone:'error',text:apiMessage(e,'Unable to update the AI reply draft.')});}finally{reloadDrafts();setAiBusy(null);}}
@@ -280,6 +298,7 @@ export default function GoogleReviewsDashboard({ target }) {
           {target.business.isOwner && (canBackfill || backfillActive) && <button className="button button-secondary button-small" onClick={startBackfill} disabled={Boolean(aiBusy) || backfillActive}>
             {backfillActive ? 'Backfill in progress' : 'Generate missing AI drafts'}
           </button>}
+          {target.business.isOwner && <button className="button button-secondary button-small" onClick={previewReset} disabled={Boolean(aiBusy) || backfillActive}>Reset eligible AI drafts</button>}
           <button className="button button-secondary button-small" onClick={syncReviews} disabled={busy || syncing}><RefreshCw size={15} /> {syncing?'Syncing…':'Sync reviews'}</button><button className="button button-secondary button-small" onClick={() => refresh()} disabled={busy || !current}><RefreshCw size={15} /> Refresh</button>
         </div>
       </div>
@@ -317,5 +336,6 @@ export default function GoogleReviewsDashboard({ target }) {
       {confirmation.deleting ? <p>The customer’s review stays on Google.</p> : <p>Google may moderate the reply before displaying it.</p>}
     </PostConfirmation>}
     {draftConfirmation && <PostConfirmation title={draftConfirmation.action==='retry'?'Retry failed reply?':'Publish approved AI reply?'} action={draftConfirmation.action==='retry'?'Retry':'Publish reply'} pending={Boolean(aiBusy)} onConfirm={confirmDraftAction} onCancel={()=>setDraftConfirmation(null)}><p>This action will use the workspace-authorized Google connection.</p>{draftConfirmation.action==='publish'&&<p className="review-copy">{draftConfirmation.draft.editedReply||draftConfirmation.draft.generatedReply}</p>}<p>{draftConfirmation.action==='publish'?'The reply will be visible publicly on Google.':'Only explicitly failed replies can be retried.'}</p></PostConfirmation>}
+    {resetPreview && <PostConfirmation title="Reset eligible AI drafts?" action="Confirm reset" pending={Boolean(aiBusy)} onConfirm={confirmReset} onCancel={() => setResetPreview(null)}><p>{resetPreview.count} generated draft{resetPreview.count === 1 ? '' : 's'} are eligible for reset at this selected Google location.</p><p>Approved, published, rejected, pending, failed, active, and uncertain publishing work will remain unchanged. No Google reviews or replies will be modified.</p></PostConfirmation>}
   </div>;
 }
