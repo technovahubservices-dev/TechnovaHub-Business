@@ -29,12 +29,12 @@ const safeProviderCode = (error) => {
 const operationUpdate = async (operation, filter, update) => AutomaticReviewPublishingOperation.updateOne({ _id: operation._id, owner: operation.owner, reservationToken: operation.reservationToken, status: 'RESERVED', ...filter }, update);
 
 export async function publishAutomaticReviewReply({ operationId, workspaceId, userId, connectionService, reviews = googleReviewsClient, now = new Date() }) {
-  if (!automaticPublishingEnabled()) return { status: 'DISABLED', reasonCode: 'publishing_disabled' };
+  if (!automaticPublishingEnabled()) { console.info('Automatic review publishing disabled by server gate', { workspace: String(workspaceId), operationId: String(operationId), reasonCode: 'publishing_disabled' }); return { status: 'DISABLED', reasonCode: 'publishing_disabled' }; }
   if (!mongoose.isObjectIdOrHexString(workspaceId) || !mongoose.isObjectIdOrHexString(operationId)) throw new AutomaticReviewPublishingError('invalid_operation', 'The publishing operation is invalid.', 400);
 
   const operation = await AutomaticReviewPublishingOperation.findOne({ _id: operationId, workspace: workspaceId }).lean();
   if (!operation) throw new AutomaticReviewPublishingError('operation_not_found', 'The publishing operation was not found.', 404);
-  if (!singleReviewTestAllows(operation.reviewId, process.env, now.getTime()) || (process.env.AUTOMATIC_REVIEW_PUBLISH_SINGLE_WORKSPACE_ID && String(operation.workspace) !== String(process.env.AUTOMATIC_REVIEW_PUBLISH_SINGLE_WORKSPACE_ID))) return { status: 'BLOCKED', reasonCode: 'single_review_test_fence' };
+  if (!singleReviewTestAllows(operation.reviewId, process.env, now.getTime()) || (process.env.AUTOMATIC_REVIEW_PUBLISH_SINGLE_WORKSPACE_ID && String(operation.workspace) !== String(process.env.AUTOMATIC_REVIEW_PUBLISH_SINGLE_WORKSPACE_ID))) { console.info('Automatic review publishing blocked by test fence', { workspace: String(workspaceId), operationId: String(operationId), reviewId: String(operation.reviewId), reasonCode: 'single_review_test_fence' }); return { status: 'BLOCKED', reasonCode: 'single_review_test_fence' }; }
   if (['PUBLISHED', 'UNCERTAIN'].includes(operation.status)) return { status: operation.status, operationId: operation._id };
   if (Number(operation.attemptCount ?? 0) >= 3) return { status: 'FAILED', reasonCode: 'retry_exhausted', operationId: operation._id };
   const reviewLookup = mongoose.isObjectIdOrHexString(operation.reviewId)
@@ -55,6 +55,7 @@ export async function publishAutomaticReviewReply({ operationId, workspaceId, us
   const link = review ? await GoogleLocationLink.findOne({ workspace: workspaceId, googleConnection: operation.googleConnection, accountResource: `accounts/${review.accountId}`, locationResource: `accounts/${review.accountId}/locations/${review.locationId}`, status: 'linked' }).lean() : null;
   const decision = evaluateAutomaticPublishingEligibility({ workspaceId, workspace, connection, link, review, draft: resolvedDraft, settings, allowGenerated: true });
   if (!decision.eligible) {
+    console.info('Automatic review publishing blocked by eligibility', { workspace: String(workspaceId), operationId: String(operationId), reviewId: String(reviewId), reasonCode: decision.reasonCode });
     return { status: 'BLOCKED', reasonCode: decision.reasonCode };
   }
   const owner = `automatic-worker:${randomUUID()}`;
