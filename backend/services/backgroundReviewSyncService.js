@@ -136,6 +136,7 @@ export async function synchronizeLinkedLocation({ target, connection, reviews = 
     if (result.connectionStatus) { await finalize(counts.totalFetched ? 'PARTIAL' : 'FAILED', result.connectionStatus, false); return { status: counts.totalFetched ? 'PARTIAL' : 'FAILED', code: result.connectionStatus, ...counts }; }
     if (result.providerError) { const code = safeCode(result.providerError); await finalize(counts.totalFetched ? 'PARTIAL' : 'FAILED', code, false); return { status: counts.totalFetched ? 'PARTIAL' : 'FAILED', code, ...counts }; }
     await finalize('SUCCESS', undefined, true);
+    await queueSyncedReviewDrafts(target);
     return { status: 'SUCCESS', ...counts };
   } catch (error) {
     const code = safeCode(error); const status = counts.totalFetched ? 'PARTIAL' : 'FAILED';
@@ -144,6 +145,5 @@ export async function synchronizeLinkedLocation({ target, connection, reviews = 
   } finally {
     clearInterval(heartbeat);
     try { await releaseLock({ ...lockTarget, owner: lock.owner }); } catch (error) { console.error('Background review sync lock release failed', { code: error?.code ?? 'cleanup_failed' }); }
-    if (counts.totalFetched) await queueSyncedReviewDrafts(target);
   }
 }
