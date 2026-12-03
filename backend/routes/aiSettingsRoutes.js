@@ -7,6 +7,7 @@ export default function createAISettingsRoutes(jwtConfig) {
   const router = Router(); const auth = requireAuth(jwtConfig); const controller = createAISettingsController();
   router.use(auth, requireWorkspaceAccess({ getWorkspaceId: (req) => req.user.activeWorkspace }));
   router.get('/review-replies', controller.get);
+  router.get('/review-replies/publishing-status', controller.publishingStatus);
   router.put('/review-replies', controller.update);
   router.post('/review-replies/evaluate', controller.evaluate);
   router.post('/review-replies/process', controller.process);

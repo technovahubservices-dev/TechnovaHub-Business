@@ -64,6 +64,11 @@ REVIEW_POLLING_ENABLED=true
 REVIEW_POLLING_INTERVAL_MS=<current production value during verification>
 AUTOMATIC_REVIEW_PUBLISHING_ENABLED=false
 AUTOMATIC_REVIEW_PUBLISHING_SHADOW_MODE=false
+# Leave the single-review fence unset in normal operation. For a controlled
+# test, set all three values to one eligible review and a short UTC expiry.
+# AUTOMATIC_REVIEW_PUBLISH_SINGLE_WORKSPACE_ID=
+# AUTOMATIC_REVIEW_PUBLISH_SINGLE_REVIEW_ID=
+# AUTOMATIC_REVIEW_PUBLISH_SINGLE_REVIEW_EXPIRES_AT=
 GOOGLE_REVIEW_RETENTION_EXECUTION_ENABLED=false
 ```
 
@@ -77,7 +82,9 @@ The previous queue configuration ignored the URL's database path. If the current
 
 ## Deployment order
 
-1. On Render, set the same `MONGODB_URI`, `REDIS_URL`, `JOB_QUEUE_NAME=technovahub-actions`, `GEMINI_API_KEY`, and `GEMINI_MODEL=gemini-3.5-flash-lite` on the API and worker. Retain the existing Google OAuth variables and connections. Keep `AUTOMATIC_REVIEW_PUBLISHING_ENABLED=false` and `AUTOMATIC_REVIEW_PUBLISHING_SHADOW_MODE=false`.
+1. On Render, set the same `MONGODB_URI`, `REDIS_URL`, `JOB_QUEUE_NAME=technovahub-actions`, `GEMINI_API_KEY`, and `GEMINI_MODEL=gemini-3.5-flash-lite` on the API and worker. Retain the existing Google OAuth variables and connections. Keep `AUTOMATIC_REVIEW_PUBLISHING_ENABLED=false` and `AUTOMATIC_REVIEW_PUBLISHING_SHADOW_MODE=false` until the publishing tests pass.
+2. For a controlled production exercise, use a dedicated workspace, Google account, and location. Set all three single-review fence variables to the exact operation review ID, workspace ID, and a short future UTC timestamp before setting the global flag to `true`. The worker must be redeployed with the same queue and database settings.
+3. Verify the operation reaches `PUBLISHED`, then immediately set the global flag back to `false`. Keep the existing TechnovaHub workspace in Suggestions only unless it has separately recorded owner consent.
 2. Deploy the worker from the reviewed revision before the API and frontend, or deploy both backend processes together with `npm run start:combined`. Confirm the worker logs show `BullMQ worker ready`, queue `technovahub-actions`, the configured model, and `geminiKeyConfigured: true`. Confirm the API answers `GET /api/health`. Deploy the matching frontend build with its existing API origin.
 3. In Settings confirm **Suggestions only**, **Automatic Review Sync**, and **AI Reply Generation** for the workspace. In Reviews, select the linked location and choose **Generate missing AI drafts**. Confirm the API returns a job ID with HTTP 202 and the dashboard progresses from queued to processing to its retained result. If Gemini rate-limits a request, confirm **Waiting for Gemini cooldown** and let the worker resume at the displayed time.
 4. Confirm eligible text and rating-only reviews have one draft ready for approval per review, and previously approved, published, or independently replied reviews keep their existing replies. Run **Sync reviews** again and observe an automatic suggestion for a newly eligible or recoverable review, even if the review was already stored.

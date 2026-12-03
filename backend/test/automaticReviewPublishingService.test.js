@@ -1,0 +1,60 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import mongoose from 'mongoose';
+import Business from '../models/Business.js';
+import GoogleReview from '../models/GoogleReview.js';
+import GoogleConnection from '../models/GoogleConnection.js';
+import GoogleLocationLink from '../models/GoogleLocationLink.js';
+import ReviewReplyDraft from '../models/ReviewReplyDraft.js';
+import WorkspaceAISettings from '../models/WorkspaceAISettings.js';
+import AutomaticReviewPublishingOperation from '../models/AutomaticReviewPublishingOperation.js';
+import { publishAutomaticReviewReply } from '../services/automaticReviewPublishingService.js';
+
+const workspace = new mongoose.Types.ObjectId();
+const operationId = new mongoose.Types.ObjectId();
+const draftId = new mongoose.Types.ObjectId();
+const externalReviewId = 'google-review-42';
+const connectionId = new mongoose.Types.ObjectId();
+const chain = (value) => ({ lean: async () => value });
+
+test('publishes using the external Google review ID and complete location link', async (t) => {
+  const previousFlag = process.env.AUTOMATIC_REVIEW_PUBLISHING_ENABLED; process.env.AUTOMATIC_REVIEW_PUBLISHING_ENABLED = 'true'; t.after(() => { if (previousFlag === undefined) delete process.env.AUTOMATIC_REVIEW_PUBLISHING_ENABLED; else process.env.AUTOMATIC_REVIEW_PUBLISHING_ENABLED = previousFlag; });
+  const operation = { _id: operationId, workspace, googleConnection: connectionId, accountId: 'acct', locationId: 'loc', reviewId: externalReviewId, draft: draftId, policyVersion: 'v1', status: 'READY', attemptCount: 0 };
+  const review = { _id: new mongoose.Types.ObjectId(), workspace, googleConnection: connectionId, accountId: 'acct', locationId: 'loc', reviewId: externalReviewId, rating: 5, reviewText: 'Excellent service.' };
+  const draft = { _id: draftId, workspace, accountId: 'acct', locationId: 'loc', reviewId: externalReviewId, status: 'APPROVED', editedReply: 'Thank you.' };
+  const settings = { automaticRepliesEnabled: true, reviewReplyMode: 'AUTOMATIC', consentStatus: 'GRANTED', consentAcceptedBy: 'owner', consentAcceptedAt: new Date(), consentVersion: 'v1', eligibleRatings: [4, 5], excludedReviewConditions: [] };
+  const connection = { _id: connectionId, workspace, user: 'google-user', credentials: { encrypted: true }, reconnectRequired: false, disconnectPending: false };
+  const link = { workspace, googleConnection: connectionId, status: 'linked', accountResource: 'accounts/acct', locationResource: 'accounts/acct/locations/loc' };
+  t.mock.method(AutomaticReviewPublishingOperation, 'findOne', () => chain(operation));
+  t.mock.method(AutomaticReviewPublishingOperation, 'findOneAndUpdate', () => chain({ ...operation, owner: 'automatic-worker:test', reservationToken: 'reservation' }));
+  t.mock.method(AutomaticReviewPublishingOperation, 'updateOne', async () => ({ acknowledged: true }));
+  t.mock.method(Business, 'findById', () => ({ select: () => chain({ _id: workspace, owner: 'owner' }) }));
+  t.mock.method(GoogleReview, 'findOne', (filter) => { assert.equal(filter.reviewId, externalReviewId); assert.equal(filter._id, undefined); return chain(review); });
+  t.mock.method(ReviewReplyDraft, 'findOne', (filter) => { assert.equal(filter.reviewId, externalReviewId); return chain(draft); });
+  t.mock.method(ReviewReplyDraft, 'updateOne', async () => ({ acknowledged: true }));
+  t.mock.method(WorkspaceAISettings, 'findOne', () => chain(settings));
+  t.mock.method(GoogleConnection, 'findOne', () => ({ select: () => chain(connection) }));
+  t.mock.method(GoogleLocationLink, 'findOne', () => chain(link));
+  const calls = [];
+  const result = await publishAutomaticReviewReply({ operationId, workspaceId: workspace, connectionService: { withAccessToken: async (_user, fn) => fn('token', {}), }, reviews: { get: async (_token, parent, id) => { calls.push(['get', parent, id]); return { name: `accounts/acct/locations/loc/reviews/${externalReviewId}` }; }, updateReply: async (_token, parent, id, text) => { calls.push(['update', parent, id, text]); return { ok: true }; } } });
+  assert.equal(result.status, 'PUBLISHED');
+  assert.deepEqual(calls, [['get', 'accounts/acct/locations/loc', externalReviewId], ['update', 'accounts/acct/locations/loc', externalReviewId, 'Thank you.']]);
+});
+
+test('does not write when the live Google review already has a reply', async (t) => {
+  const previousFlag = process.env.AUTOMATIC_REVIEW_PUBLISHING_ENABLED; process.env.AUTOMATIC_REVIEW_PUBLISHING_ENABLED = 'true'; t.after(() => { if (previousFlag === undefined) delete process.env.AUTOMATIC_REVIEW_PUBLISHING_ENABLED; else process.env.AUTOMATIC_REVIEW_PUBLISHING_ENABLED = previousFlag; });
+  const operation = { _id: operationId, workspace, googleConnection: connectionId, accountId: 'acct', locationId: 'loc', reviewId: externalReviewId, draft: draftId, policyVersion: 'v1', status: 'READY', attemptCount: 0 };
+  t.mock.method(AutomaticReviewPublishingOperation, 'findOne', () => chain(operation));
+  t.mock.method(AutomaticReviewPublishingOperation, 'findOneAndUpdate', () => chain({ ...operation, owner: 'automatic-worker:test', reservationToken: 'reservation' }));
+  t.mock.method(AutomaticReviewPublishingOperation, 'updateOne', async () => ({ acknowledged: true }));
+  t.mock.method(Business, 'findById', () => ({ select: () => chain({ _id: workspace }) }));
+  t.mock.method(GoogleReview, 'findOne', () => chain({ workspace, googleConnection: connectionId, accountId: 'acct', locationId: 'loc', reviewId: externalReviewId, rating: 5, reviewText: 'Excellent.' }));
+  t.mock.method(ReviewReplyDraft, 'findOne', () => chain({ _id: draftId, workspace, accountId: 'acct', locationId: 'loc', reviewId: externalReviewId, status: 'APPROVED', generatedReply: 'Thanks.' }));
+  t.mock.method(ReviewReplyDraft, 'updateOne', async () => ({ acknowledged: true }));
+  t.mock.method(WorkspaceAISettings, 'findOne', () => chain({ automaticRepliesEnabled: true, reviewReplyMode: 'AUTOMATIC', consentStatus: 'GRANTED', consentAcceptedBy: 'owner', consentAcceptedAt: new Date(), consentVersion: 'v1', eligibleRatings: [4, 5], excludedReviewConditions: [] }));
+  t.mock.method(GoogleConnection, 'findOne', () => ({ select: () => chain({ _id: connectionId, workspace, user: 'google-user', credentials: {}, reconnectRequired: false, disconnectPending: false }) }));
+  t.mock.method(GoogleLocationLink, 'findOne', () => chain({ workspace, googleConnection: connectionId, status: 'linked', accountResource: 'accounts/acct', locationResource: 'accounts/acct/locations/loc' }));
+  let writes = 0;
+  await assert.rejects(() => publishAutomaticReviewReply({ operationId, workspaceId: workspace, connectionService: { withAccessToken: async (_user, fn) => fn('token', {}) }, reviews: { get: async () => ({ name: `accounts/acct/locations/loc/reviews/${externalReviewId}`, reviewReply: { comment: 'Existing reply' } }), updateReply: async () => { writes += 1; } } }), { code: 'review_already_replied' });
+  assert.equal(writes, 0);
+});

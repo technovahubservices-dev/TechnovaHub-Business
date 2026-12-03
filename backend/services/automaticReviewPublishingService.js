@@ -8,7 +8,7 @@ import ReviewReplyDraft from '../models/ReviewReplyDraft.js';
 import WorkspaceAISettings from '../models/WorkspaceAISettings.js';
 import AutomaticReviewPublishingOperation from '../models/AutomaticReviewPublishingOperation.js';
 import { googleReviewsClient } from './googleReviewsClient.js';
-import { evaluateAutomaticPublishingEligibility, reserveAutomaticPublishingOperation } from './automaticReviewReplyEligibilityService.js';
+import { evaluateAutomaticPublishingEligibility, reserveAutomaticPublishingOperation, operationKey } from './automaticReviewReplyEligibilityService.js';
 import { automaticPublishingEnabled, singleReviewTestAllows } from './automaticPublishingConfig.js';
 import { notifySafely } from './notificationService.js';
 import { recordAudit } from './auditService.js';
@@ -37,46 +37,77 @@ export async function publishAutomaticReviewReply({ operationId, workspaceId, us
   if (!singleReviewTestAllows(operation.reviewId, process.env, now.getTime()) || (process.env.AUTOMATIC_REVIEW_PUBLISH_SINGLE_WORKSPACE_ID && String(operation.workspace) !== String(process.env.AUTOMATIC_REVIEW_PUBLISH_SINGLE_WORKSPACE_ID))) return { status: 'BLOCKED', reasonCode: 'single_review_test_fence' };
   if (['PUBLISHED', 'UNCERTAIN'].includes(operation.status)) return { status: operation.status, operationId: operation._id };
   if (Number(operation.attemptCount ?? 0) >= 3) return { status: 'FAILED', reasonCode: 'retry_exhausted', operationId: operation._id };
-  const owner = `automatic-worker:${randomUUID()}`;
-  const reserved = await reserveAutomaticPublishingOperation({ workspace: workspaceId, googleConnection: operation.googleConnection, accountId: operation.accountId, locationId: operation.locationId, reviewId: operation.reviewId, draft: operation.draft, policyVersion: operation.policyVersion ?? 'v1' }, { owner });
-  if (!reserved) return { status: 'DUPLICATE', reasonCode: 'operation_reserved' };
-
+  const reviewLookup = mongoose.isObjectIdOrHexString(operation.reviewId)
+    ? { workspace: workspaceId, accountId: operation.accountId, locationId: operation.locationId, $or: [{ reviewId: operation.reviewId }, { _id: operation.reviewId }] }
+    : { reviewId: operation.reviewId, workspace: workspaceId, accountId: operation.accountId, locationId: operation.locationId };
   const [workspace, review, draft, settings, connection] = await Promise.all([
     Business.findById(workspaceId).select('_id owner').lean(),
-    GoogleReview.findOne({ _id: operation.reviewId, workspace: workspaceId }).lean(),
-    ReviewReplyDraft.findOne({ _id: operation.draft, workspace: workspaceId }).lean(),
+    GoogleReview.findOne(reviewLookup).lean(),
+    ReviewReplyDraft.findOne({ _id: operation.draft, workspace: workspaceId, reviewId: operation.reviewId, accountId: operation.accountId, locationId: operation.locationId }).lean(),
     WorkspaceAISettings.findOne({ workspace: workspaceId }).lean(),
     GoogleConnection.findOne({ _id: operation.googleConnection, workspace: workspaceId }).select('_id workspace credentials reconnectRequired disconnectPending user').lean(),
   ]);
-  const link = review ? await GoogleLocationLink.findOne({ workspace: workspaceId, googleConnection: operation.googleConnection, accountResource: `accounts/${review.accountId}`, locationResource: `accounts/${review.accountId}/locations/${review.locationId}`, status: 'linked' }).select('_id').lean() : null;
-  const decision = evaluateAutomaticPublishingEligibility({ workspaceId, workspace, connection, link, review, draft, settings, allowGenerated: true });
+  const reviewId = review?.reviewId ?? operation.reviewId;
+  let resolvedDraft = draft;
+  if (review && String(review.reviewId) !== String(operation.reviewId)) {
+    resolvedDraft = await ReviewReplyDraft.findOne({ _id: operation.draft, workspace: workspaceId, reviewId, accountId: operation.accountId, locationId: operation.locationId }).lean();
+  }
+  const link = review ? await GoogleLocationLink.findOne({ workspace: workspaceId, googleConnection: operation.googleConnection, accountResource: `accounts/${review.accountId}`, locationResource: `accounts/${review.accountId}/locations/${review.locationId}`, status: 'linked' }).lean() : null;
+  const decision = evaluateAutomaticPublishingEligibility({ workspaceId, workspace, connection, link, review, draft: resolvedDraft, settings, allowGenerated: true });
   if (!decision.eligible) {
-    await operationUpdate(reserved, {}, { $set: { status: 'BLOCKED', errorCode: decision.reasonCode }, $unset: { reservationToken: 1, reservationExpiresAt: 1 } });
     return { status: 'BLOCKED', reasonCode: decision.reasonCode };
   }
+  const owner = `automatic-worker:${randomUUID()}`;
+  if (String(operation.reviewId) !== String(reviewId)) {
+    try {
+      await AutomaticReviewPublishingOperation.updateOne({ _id: operation._id, workspace: workspaceId }, { $set: { reviewId, operationKey: operationKey({ workspace: workspaceId, accountId: operation.accountId, locationId: operation.locationId, reviewId, draft: operation.draft, policyVersion: operation.policyVersion ?? 'v1' }) } });
+      operation.reviewId = reviewId;
+    } catch (error) {
+      if (error?.code !== 11000) throw error;
+    }
+  }
+  const reserved = await reserveAutomaticPublishingOperation({ workspace: workspaceId, googleConnection: operation.googleConnection, accountId: operation.accountId, locationId: operation.locationId, reviewId, draft: operation.draft, policyVersion: operation.policyVersion ?? 'v1', consentVersion: settings.consentVersion, initiatedBy: userId ?? 'automatic-worker', lastAttemptAt: now }, { owner });
+  if (!reserved) return { status: 'DUPLICATE', reasonCode: 'operation_reserved' };
   if (!connectionService?.withAccessToken) throw new AutomaticReviewPublishingError('connection_unavailable', 'The Google connection is unavailable.', 409);
   const parent = `accounts/${review.accountId}/locations/${review.locationId}`;
-  const replyText = draft.editedReply || draft.generatedReply;
+  const replyText = resolvedDraft.editedReply || resolvedDraft.generatedReply;
   try {
     const result = await connectionService.withAccessToken(connection.user, async (token) => {
-      const current = await reviews.get(token, parent, review.reviewId);
-      if (current?.name !== `${parent}/reviews/${review.reviewId}`) throw new AutomaticReviewPublishingError('review_mismatch', 'The review does not belong to the linked location.', 409);
+      const current = await reviews.get(token, parent, reviewId);
+      if (current?.name !== `${parent}/reviews/${reviewId}`) throw new AutomaticReviewPublishingError('review_mismatch', 'The review does not belong to the linked location.', 409);
       if (current.reviewReply?.comment) throw new AutomaticReviewPublishingError('review_already_replied', 'The review already has a reply.', 409);
-      return reviews.updateReply(token, parent, review.reviewId, replyText);
+      return reviews.updateReply(token, parent, reviewId, replyText);
     }, { workspace: workspaceId, connectionId: String(connection._id) });
     if (result?.connectionStatus) throw new AutomaticReviewPublishingError(result.connectionStatus, 'The Google connection requires attention.', 409);
     if (result?.providerError) throw result.providerError;
-    await ReviewReplyDraft.updateOne({ _id: draft._id, workspace: workspaceId, status: { $in: ['GENERATED', 'APPROVED'] } }, { $set: { status: 'PUBLISHED', publishedAt: now, providerResult: 'confirmed' }, $unset: { failureCode: 1 } });
-    await operationUpdate(reserved, {}, { $set: { status: 'PUBLISHED', completedAt: now, errorCode: null }, $unset: { reservationToken: 1, reservationExpiresAt: 1 } });
-    void recordAudit({ workspace: workspaceId, actor: userId ?? workspace.owner, action: 'review.automatic_reply_published', resourceType: 'review_reply_draft', resourceId: String(draft._id), metadata: { operationId: String(operation._id) } }).catch(() => {});
-    void notifySafely({ workspace: workspaceId, recipient: userId ?? workspace.owner, type: 'REVIEW', title: 'AI review reply published', message: 'An eligible review reply was published automatically.', relatedResourceType: 'review_reply_draft', relatedResourceId: String(draft._id) }).catch(() => {});
-    return { status: 'PUBLISHED', operationId: operation._id, draftId: draft._id };
+    await ReviewReplyDraft.updateOne({ _id: resolvedDraft._id, workspace: workspaceId, status: { $in: ['GENERATED', 'APPROVED'] } }, { $set: { status: 'PUBLISHED', publishedAt: now, providerResult: 'confirmed' }, $unset: { failureCode: 1 } });
+    await operationUpdate(reserved, {}, { $set: { status: 'PUBLISHED', completedAt: now, errorCode: null, providerStatus: 200 }, $unset: { reservationToken: 1, reservationExpiresAt: 1 } });
+    void recordAudit({ workspace: workspaceId, actor: userId ?? workspace.owner, action: 'review.automatic_reply_published', resourceType: 'review_reply_draft', resourceId: String(resolvedDraft._id), metadata: { operationId: String(operation._id) } }).catch(() => {});
+    void notifySafely({ workspace: workspaceId, recipient: userId ?? workspace.owner, type: 'REVIEW', title: 'AI review reply published', message: 'An eligible review reply was published automatically.', relatedResourceType: 'review_reply_draft', relatedResourceId: String(resolvedDraft._id) }).catch(() => {});
+    return { status: 'PUBLISHED', operationId: operation._id, draftId: resolvedDraft._id };
   } catch (error) {
     const code = error instanceof AutomaticReviewPublishingError ? error.code : safeProviderCode(error);
     const uncertain = code === 'provider_timeout' || code === 'provider_unavailable';
-    await operationUpdate(reserved, {}, { $set: { status: uncertain ? 'UNCERTAIN' : 'FAILED', errorCode: code, completedAt: now }, $unset: { reservationToken: 1, reservationExpiresAt: 1 } });
-    await ReviewReplyDraft.updateOne({ _id: draft._id, workspace: workspaceId, status: { $in: ['GENERATED', 'APPROVED'] } }, { $set: { status: 'FAILED', failureCode: code } });
+    await operationUpdate(reserved, {}, { $set: { status: uncertain ? 'UNCERTAIN' : 'FAILED', errorCode: code, completedAt: now, providerStatus: Number(error?.response?.status ?? error?.status) || undefined, providerCode: error?.code }, $unset: { reservationToken: 1, reservationExpiresAt: 1 } });
+    await ReviewReplyDraft.updateOne({ _id: resolvedDraft._id, workspace: workspaceId, status: { $in: ['GENERATED', 'APPROVED'] } }, { $set: { status: 'FAILED', failureCode: code } });
     if (error instanceof AutomaticReviewPublishingError) throw error;
     throw new AutomaticReviewPublishingError(code, 'Google did not confirm the automatic reply.', 502);
   }
+}
+
+// Reconciliation never retries a Google write. It only records a confirmed
+// existing reply, or leaves the operation for an explicit operator decision.
+export async function reconcileUncertainAutomaticReviewReply({ operationId, workspaceId, connectionService, reviews = googleReviewsClient, now = new Date() }) {
+  const operation = await AutomaticReviewPublishingOperation.findOne({ _id: operationId, workspace: workspaceId }).lean();
+  if (!operation || operation.status !== 'UNCERTAIN') return { status: operation?.status ?? 'NOT_FOUND' };
+  const reviewFilter = mongoose.isObjectIdOrHexString(operation.reviewId) ? { workspace: workspaceId, $or: [{ reviewId: operation.reviewId }, { _id: operation.reviewId }] } : { workspace: workspaceId, reviewId: operation.reviewId };
+  const review = await GoogleReview.findOne(reviewFilter).lean();
+  const connection = review ? await GoogleConnection.findOne({ _id: operation.googleConnection, workspace: workspaceId }).select('_id workspace credentials reconnectRequired disconnectPending user').lean() : null;
+  if (!review || !connection || connection.reconnectRequired || connection.disconnectPending || !connection.credentials || !connectionService?.withAccessToken) return { status: 'UNCERTAIN', reasonCode: 'reconciliation_unavailable' };
+  const parent = `accounts/${review.accountId}/locations/${review.locationId}`;
+  const current = await connectionService.withAccessToken(connection.user, (token) => reviews.get(token, parent, review.reviewId), { workspace: workspaceId, connectionId: String(connection._id) });
+  if (!current?.reviewReply?.comment) return { status: 'UNCERTAIN', reasonCode: 'reply_not_confirmed' };
+  await ReviewReplyDraft.updateOne({ _id: operation.draft, workspace: workspaceId, status: { $in: ['GENERATED', 'APPROVED', 'FAILED'] } }, { $set: { status: 'PUBLISHED', publishedAt: now, providerResult: 'reconciled' } });
+  await AutomaticReviewPublishingOperation.updateOne({ _id: operation._id, workspace: workspaceId, status: 'UNCERTAIN' }, { $set: { status: 'PUBLISHED', completedAt: now, errorCode: null, providerStatus: 200 } });
+  return { status: 'PUBLISHED', reconciled: true, operationId: operation._id };
 }

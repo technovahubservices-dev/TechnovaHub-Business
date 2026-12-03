@@ -10,6 +10,7 @@ const schema = new mongoose.Schema({
   status: { type: String, enum: ['ELIGIBILITY_CHECK', 'BLOCKED', 'READY', 'RESERVED', 'PUBLISHED', 'UNCERTAIN', 'DISABLED', 'FAILED'], required: true },
   owner: String, reservationToken: String, reservationExpiresAt: Date, attemptCount: { type: Number, default: 0 },
   errorCode: String, auditEvent: { type: mongoose.Schema.Types.ObjectId, ref: 'AuditEvent' },
+  consentVersion: String, initiatedBy: String, providerStatus: Number, providerCode: String, lastAttemptAt: Date,
   completedAt: Date,
   shadowOutcome: { type: String, enum: ['SHADOW_WOULD_PUBLISH', 'SHADOW_BLOCKED', 'SHADOW_DISABLED', 'SHADOW_DUPLICATE', 'SHADOW_FAILED'] },
   shadowMode: { type: Boolean, default: false },

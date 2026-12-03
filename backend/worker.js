@@ -14,6 +14,12 @@ import { synchronizeLinkedLocation, enqueueDiscoveredReviewSync } from './servic
 import GoogleConnection from './models/GoogleConnection.js';
 import ReviewProcessingClaim from './models/ReviewProcessingClaim.js';
 import ReviewReplyDraft from './models/ReviewReplyDraft.js';
+import GoogleReview from './models/GoogleReview.js';
+import WorkspaceAISettings from './models/WorkspaceAISettings.js';
+import AutomaticReviewPublishingOperation from './models/AutomaticReviewPublishingOperation.js';
+import { publishAutomaticReviewReply, reconcileUncertainAutomaticReviewReply } from './services/automaticReviewPublishingService.js';
+import { reserveAutomaticPublishingOperation } from './services/automaticReviewReplyEligibilityService.js';
+import { enqueueAutomaticPublishingExecution } from './services/jobQueue.js';
 
 dotenv.config({ path: fileURLToPath(new URL('./.env', import.meta.url)), quiet: true });
 const redis = redisOptions();
@@ -90,7 +96,27 @@ if (!redis) {
           throw error;
         }
       }
-      if (job.name.startsWith('AUTOMATIC_REVIEW_PUBLISH')) return { status: 'DISABLED', reasonCode: 'publishing_disabled' };
+      if (job.name === 'AUTOMATIC_REVIEW_PUBLISH_PREPARE') {
+        const d = job.data;
+        const review = await GoogleReview.findOne({ _id: d.googleReviewDocumentId, reviewId: d.googleReviewId, workspace: d.workspace, accountId: d.accountId, locationId: d.locationId }).lean();
+        const draft = await ReviewReplyDraft.findOne({ _id: d.draftId, workspace: d.workspace, reviewId: d.googleReviewId, accountId: d.accountId, locationId: d.locationId }).lean();
+        const settings = await WorkspaceAISettings.findOne({ workspace: d.workspace }).lean();
+        if (!review || !draft || !settings?.automaticRepliesEnabled || settings.reviewReplyMode !== 'AUTOMATIC' || settings.consentStatus !== 'GRANTED' || settings.consentVersion !== 'v1') return { status: 'BLOCKED', reasonCode: 'workspace_not_opted_in' };
+        const operation = await reserveAutomaticPublishingOperation({ workspace: d.workspace, googleConnection: review.googleConnection, accountId: review.accountId, locationId: review.locationId, reviewId: review.reviewId, draft: draft._id, policyVersion: d.policyVersion ?? 'v1' }, { owner: 'automatic-preparation' });
+        if (!operation) return { status: 'DUPLICATE' };
+        await AutomaticReviewPublishingOperation.updateOne({ _id: operation._id }, { $set: { status: 'READY' }, $unset: { reservationToken: 1, reservationExpiresAt: 1 } });
+        await enqueueAutomaticPublishingExecution({ operationId: operation._id, workspace: d.workspace });
+        return { status: 'READY', operationId: operation._id };
+      }
+      if (job.name === 'AUTOMATIC_REVIEW_PUBLISH') {
+        if (!googleConnection) return { status: 'DISABLED', reasonCode: 'google_not_configured' };
+        return publishAutomaticReviewReply({ operationId: job.data.operationId, workspaceId: job.data.workspace, connectionService: googleConnection });
+      }
+      if (job.name === 'AUTOMATIC_REVIEW_PUBLISH_RECONCILE') {
+        if (!googleConnection) return { status: 'UNCERTAIN', reasonCode: 'google_not_configured' };
+        return reconcileUncertainAutomaticReviewReply({ operationId: job.data.operationId, workspaceId: job.data.workspace, connectionService: googleConnection });
+      }
+      if (job.name === 'AUTOMATIC_REVIEW_PUBLISH_SHADOW') return { status: 'DISABLED', reasonCode: 'shadow_not_implemented' };
       if (!job.data?.scheduledActionId) throw new Error('unsupported_job_type');
       const action = await ScheduledAction.findById(job.data.scheduledActionId);
       if (!action || action.status === 'CANCELLED') return { status: 'SKIPPED' };

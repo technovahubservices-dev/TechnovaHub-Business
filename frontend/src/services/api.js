@@ -87,6 +87,7 @@ export const workspaceApi = {
 
 export const aiSettingsApi = {
   getReviewReplies: async (signal) => (await api.get('/ai-settings/review-replies', { signal })).data,
+  getPublishingStatus: async (signal) => (await api.get('/ai-settings/review-replies/publishing-status', { signal })).data,
   updateReviewReplies: async (input) => (await api.put('/ai-settings/review-replies', input)).data,
   evaluateReview: async (reviewId, connectionId) => (await api.post('/ai-settings/review-replies/evaluate', { reviewId, connectionId })).data,
   processReview: async (reviewId) => (await api.post('/ai-settings/review-replies/process', { reviewId })).data,

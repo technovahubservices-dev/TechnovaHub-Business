@@ -6,12 +6,14 @@ import ReviewReplyDraft from '../models/ReviewReplyDraft.js';
 import GoogleLocationLink from '../models/GoogleLocationLink.js';
 import { suggestionBlockReason } from '../services/reviewReplyEligibilityService.js';
 import { enqueueReviewDraftBackfill, linkedReviewLocation } from '../services/reviewReplyBackfillService.js';
+import AutomaticReviewPublishingOperation from '../models/AutomaticReviewPublishingOperation.js';
 
 const safe = (doc) => ({
-  workspace: doc.workspace, reviewReplyMode: 'SUGGESTIONS_ONLY', automaticRepliesEnabled: false,
+  workspace: doc.workspace, reviewReplyMode: doc.reviewReplyMode, automaticRepliesEnabled: doc.automaticRepliesEnabled,
   syncEnabled: doc.syncEnabled, aiDraftGenerationEnabled: doc.aiDraftGenerationEnabled,
   eligibleRatings: doc.eligibleRatings, excludedReviewConditions: doc.excludedReviewConditions,
   replyTone: doc.replyTone, businessContext: doc.businessContext, consentStatus: doc.consentStatus,
+  consentAcceptedBy: doc.consentAcceptedBy, consentAcceptedAt: doc.consentAcceptedAt, consentVersion: doc.consentVersion,
   enabledAt: doc.enabledAt, disabledAt: doc.disabledAt, updatedAt: doc.updatedAt,
 });
 
@@ -33,6 +35,12 @@ export function createAISettingsController() {
         return res.status(500).json({ error: 'Unable to load AI review settings.', code: 'ai_settings_load_failed' });
       }
     },
+    publishingStatus: async (req, res) => {
+      const id = workspace(req);
+      if (!id || !mongoose.isObjectIdOrHexString(id)) return res.status(404).json({ error: 'Active workspace is required.', code: 'workspace_required' });
+      const operations = await AutomaticReviewPublishingOperation.find({ workspace: id, status: { $in: ['FAILED', 'UNCERTAIN', 'PUBLISHED'] } }).select('status errorCode updatedAt completedAt').sort('-updatedAt').limit(25).lean();
+      return res.json({ status: operations[0]?.status ?? 'IDLE', failures: operations.filter((item) => item.status === 'FAILED').length, uncertain: operations.filter((item) => item.status === 'UNCERTAIN').length, recent: operations });
+    },
     update: async (req, res) => {
       if (req.workspace.role !== 'business_owner') return res.status(403).json({ error: 'Workspace owner access is required.' });
       const body = req.body ?? {}; const automatic = body.reviewReplyMode === 'AUTOMATIC' || body.automaticRepliesEnabled === true;
@@ -45,14 +53,15 @@ export function createAISettingsController() {
       if (body.replyTone !== undefined && !['PROFESSIONAL', 'FRIENDLY', 'WARM', 'CONCISE'].includes(body.replyTone)) return res.status(400).json({ error: 'Invalid reply tone.' });
       if (body.excludedReviewConditions !== undefined && (!Array.isArray(body.excludedReviewConditions) || body.excludedReviewConditions.some((v) => typeof v !== 'string' || v.length > 80))) return res.status(400).json({ error: 'Invalid excluded review conditions.' });
       if (automatic && body.consent !== true) return res.status(400).json({ error: 'Explicit consent is required to enable automatic replies.', code: 'consent_required' });
-      if (automatic) return res.status(409).json({ error: 'Review automation operates in Suggestions only mode.', code: 'publishing_disabled' });
+      if (automatic && process.env.AUTOMATIC_REVIEW_PUBLISHING_ENABLED !== 'true') return res.status(409).json({ error: 'Automatic publishing is disabled by the server.', code: 'publishing_disabled' });
       const id = workspace(req); const now = new Date(); const update = { updatedBy: req.user._id };
       if (body.reviewReplyMode !== undefined) update.reviewReplyMode = body.reviewReplyMode;
+      if (automatic) Object.assign(update, { automaticRepliesEnabled: true, consentStatus: 'GRANTED', consentAcceptedBy: req.user._id, consentAcceptedAt: now, consentVersion: 'v1', enabledAt: now, disabledAt: null });
       if (body.syncEnabled !== undefined) update.syncEnabled = body.syncEnabled;
       if (body.aiDraftGenerationEnabled !== undefined) update.aiDraftGenerationEnabled = body.aiDraftGenerationEnabled;
       if (ratings !== undefined) update.eligibleRatings = ratings;
       for (const key of ['excludedReviewConditions', 'replyTone', 'businessContext']) if (body[key] !== undefined) update[key] = body[key];
-      Object.assign(update, { reviewReplyMode: 'SUGGESTIONS_ONLY', consentStatus: 'REVOKED', disabledAt: now, automaticRepliesEnabled: false });
+      if (!automatic) Object.assign(update, { reviewReplyMode: 'SUGGESTIONS_ONLY', consentStatus: 'REVOKED', disabledAt: now, automaticRepliesEnabled: false });
       const settings = await WorkspaceAISettings.findOneAndUpdate({ workspace: id }, { $set: update, $setOnInsert: { workspace: id } }, { returnDocument: 'after', upsert: true, runValidators: true }).lean();
       void recordAudit({ workspace: id, actor: req.user._id, action: 'ai.review_settings_updated', resourceType: 'workspace_ai_settings', resourceId: id }).catch(() => {});
       return res.json({ settings: safe(settings) });
