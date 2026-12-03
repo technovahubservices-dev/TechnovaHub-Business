@@ -16,6 +16,7 @@ import ReviewProcessingClaim from './models/ReviewProcessingClaim.js';
 import ReviewReplyDraft from './models/ReviewReplyDraft.js';
 import GoogleReview from './models/GoogleReview.js';
 import WorkspaceAISettings from './models/WorkspaceAISettings.js';
+import AutomaticReviewReplyProcessing from './models/AutomaticReviewReplyProcessing.js';
 import AutomaticReviewPublishingOperation from './models/AutomaticReviewPublishingOperation.js';
 import { publishAutomaticReviewReply, reconcileUncertainAutomaticReviewReply } from './services/automaticReviewPublishingService.js';
 import { reserveAutomaticPublishingOperation } from './services/automaticReviewReplyEligibilityService.js';
