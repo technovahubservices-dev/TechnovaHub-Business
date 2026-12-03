@@ -33,6 +33,10 @@ const draftLabels = {
   GENERATED: 'Draft ready for approval', APPROVED: 'Approved', PUBLISHED: 'Published',
   PUBLISHING: 'Publishing', FAILED: 'Publishing failed', REJECTED: 'Draft rejected', PENDING: 'Draft pending',
 };
+const publishingLabels = {
+  PREPARATION_QUEUED: 'Publishing preparation queued', PREPARATION_BLOCKED: 'Publishing blocked', PREPARATION_FAILED: 'Publishing preparation failed',
+  PUBLISHING_QUEUED: 'Publishing queued', PUBLISHING: 'Publishing', PUBLISHING_BLOCKED: 'Publishing blocked', PUBLISHING_FAILED: 'Publishing failed', PUBLISHED: 'Published',
+};
 const draftPriority = ['PUBLISHED', 'PUBLISHING', 'APPROVED', 'FAILED', 'GENERATED', 'PENDING', 'REJECTED'];
 const jobPending = (job) => ['waiting', 'active', 'delayed', 'prioritized', 'paused'].includes(job?.state);
 
@@ -246,8 +250,9 @@ export default function GoogleReviewsDashboard({ target }) {
     const state = generationByReview.get(review.id);
     const hasReply = Boolean(review.reply?.comment || review.reply?.state);
     if (draft) return <div className="ai-review-draft">
-      <Badge tone={draft.status === 'FAILED' ? 'warning' : 'purple'}>{draftLabels[draft.status] || draft.status}</Badge>
-      {draft.status === 'GENERATED' && <textarea aria-label="AI reply draft" maxLength={4096}
+      <Badge tone={draft.status === 'FAILED' ? 'warning' : draft.publishingStatus === 'PUBLISHED' ? 'success' : 'purple'}>{draftLabels[draft.status] || draft.status}</Badge>
+      {draft.publishingStatus && draft.publishingStatus !== 'GENERATED' && <p className="detail-text">Publishing: {publishingLabels[draft.publishingStatus] || draft.publishingStatus}{draft.publishingReasonCode ? ` (${draft.publishingReasonCode})` : ''}</p>}
+      {draft.status === 'GENERATED' && <textarea aria-label="AI reply draft" maxLength={4096} disabled={Boolean(draft.publishingStatus)}
         value={draftEdits[draft._id] ?? draft.editedReply ?? draft.generatedReply ?? ''}
         onChange={(event) => setDraftEdits((edits) => ({ ...edits, [draft._id]: event.target.value }))} />}
       {draft.status === 'APPROVED' && <p className="review-copy">{draft.editedReply || draft.generatedReply}</p>}
@@ -255,7 +260,7 @@ export default function GoogleReviewsDashboard({ target }) {
       <div className="button-row">
         {draft.status === 'GENERATED' && <>
           <button className="button button-small" disabled={Boolean(aiBusy)} onClick={() => saveDraft(draft)}>Save edit</button>
-          {target.business.isOwner && !hasReply && <button className="button button-small" disabled={Boolean(aiBusy)} onClick={() => draftAction(draft._id, 'approve')}>Approve</button>}
+          {target.business.isOwner && !hasReply && !draft.publishingStatus && <button className="button button-small" disabled={Boolean(aiBusy)} onClick={() => draftAction(draft._id, 'approve')}>Approve</button>}
         </>}
         {draft.status === 'APPROVED' && target.business.isOwner && !hasReply && <button className="button button-primary button-small" disabled={Boolean(aiBusy)} onClick={() => setDraftConfirmation({ draft, action: 'publish' })}>Publish approved reply</button>}
         {draft.status === 'FAILED' && target.business.isOwner && !hasReply && <button className="button button-small" disabled={Boolean(aiBusy)} onClick={() => setDraftConfirmation({ draft, action: 'retry' })}>Retry publishing</button>}

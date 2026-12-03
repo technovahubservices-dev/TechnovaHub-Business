@@ -10,6 +10,10 @@ import { acquireReviewProcessingClaim, finishReviewProcessingClaim, releaseRevie
 import { enqueueAutomaticPublishingPreparation } from './jobQueue.js';
 
 export const GENERATION_COOLDOWN_MS = 30_000;
+const persistProcessing = async (processing, status, reasonCode) => {
+  if (!processing?._id) return;
+  await AutomaticReviewReplyProcessing.updateOne({ _id: processing._id }, { $set: { status, reasonCode, updatedAt: new Date() } }).catch(() => {});
+};
 export function buildReviewReplyPrompt({ review, settings }) {
   const reviewText = review.reviewText?.trim() || '';
   const feedback = reviewText
@@ -84,13 +88,22 @@ export async function processAutomaticReviewReply({ reviewId, workspaceId, userI
       await finishReviewProcessingClaim(claim, 'SKIPPED', { lastErrorCode: 'duplicate_draft' });
       return { ...decision, status: 'SKIPPED_DUPLICATE', reasonCode: 'duplicate_processing' };
     }
-    await AutomaticReviewReplyProcessing.create({ workspace: workspaceId, accountId: review.accountId, locationId: review.locationId, reviewId: review.reviewId, mode, status: 'GENERATED', reasonCode: 'generated', draft: created._id });
+    const processing = await AutomaticReviewReplyProcessing.create({ workspace: workspaceId, accountId: review.accountId, locationId: review.locationId, reviewId: review.reviewId, mode, status: 'GENERATED', reasonCode: 'generated', draft: created._id });
     await finishReviewProcessingClaim(claim, 'GENERATED', { draft: created._id });
     console.info('AI review draft generated', { workspace: String(workspaceId), reviewId: String(review.reviewId), draftId: String(created._id), draftOnly, automaticEligible: decision.automaticEligible, mode });
     if (decision.automaticEligible && !draftOnly) {
-      void enqueuePreparation({ workspace: workspaceId, accountId: review.accountId, locationId: review.locationId, googleReviewId: review.reviewId, googleReviewDocumentId: review._id, draftId: created._id, policyVersion: 'v1' })
-        .then((job) => console.info('Automatic review publishing preparation enqueue completed', { workspace: String(workspaceId), reviewId: String(review.reviewId), draftId: String(created._id), queued: Boolean(job), jobId: job?.id }))
-        .catch((error) => console.error('Automatic review publishing preparation enqueue failed', { workspace: String(workspaceId), reviewId: String(review.reviewId), draftId: String(created._id), errorName: error?.name, code: error?.code ?? 'publishing_prepare_enqueue_failed' }));
+      try {
+        const job = await enqueuePreparation({ workspace: workspaceId, accountId: review.accountId, locationId: review.locationId, googleReviewId: review.reviewId, googleReviewDocumentId: review._id, draftId: created._id, policyVersion: 'v1' });
+        if (!job) {
+          await persistProcessing(processing, 'PREPARATION_FAILED', 'publishing_prepare_queue_unavailable');
+        } else {
+          await persistProcessing(processing, 'PREPARATION_QUEUED', 'preparation_queued');
+        }
+        console.info('Automatic review publishing preparation enqueue completed', { workspace: String(workspaceId), reviewId: String(review.reviewId), draftId: String(created._id), queued: Boolean(job), jobId: job?.id });
+      } catch (error) {
+        await persistProcessing(processing, 'PREPARATION_FAILED', 'publishing_prepare_enqueue_failed');
+        console.error('Automatic review publishing preparation enqueue failed', { workspace: String(workspaceId), reviewId: String(review.reviewId), draftId: String(created._id), errorName: error?.name, code: error?.code ?? 'publishing_prepare_enqueue_failed' });
+      }
     }
     void Promise.resolve(notify({ workspace: workspaceId, recipient: userId, type: 'DRAFT_APPROVAL', title: 'AI review draft generated', message: 'An AI review reply draft is ready for approval.', relatedResourceType: 'review_reply_draft', relatedResourceId: String(created._id) })).catch(() => {});
     return { ...decision, status: 'GENERATED', draftId: created._id };

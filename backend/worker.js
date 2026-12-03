@@ -104,13 +104,16 @@ if (!redis) {
         const settings = await WorkspaceAISettings.findOne({ workspace: d.workspace }).lean();
         if (!review || !draft || !settings?.automaticRepliesEnabled || settings.reviewReplyMode !== 'AUTOMATIC' || settings.consentStatus !== 'GRANTED' || settings.consentVersion !== 'v1') {
           const result = { status: 'BLOCKED', reasonCode: 'workspace_not_opted_in' };
+          await AutomaticReviewReplyProcessing.updateOne({ workspace: d.workspace, accountId: d.accountId, locationId: d.locationId, reviewId: d.googleReviewId, draft: d.draftId }, { $set: { status: 'PREPARATION_BLOCKED', reasonCode: result.reasonCode, updatedAt: new Date() } }).catch(() => {});
           console.info('Automatic review publishing preparation blocked', { jobId: job.id, workspace: String(d.workspace), reviewId: String(d.googleReviewId), draftId: String(d.draftId), reasonCode: result.reasonCode, reviewFound: Boolean(review), draftFound: Boolean(draft) });
           return result;
         }
         const operation = await reserveAutomaticPublishingOperation({ workspace: d.workspace, googleConnection: review.googleConnection, accountId: review.accountId, locationId: review.locationId, reviewId: review.reviewId, draft: draft._id, policyVersion: d.policyVersion ?? 'v1' }, { owner: 'automatic-preparation' });
-        if (!operation) { console.info('Automatic review publishing preparation deduplicated', { jobId: job.id, workspace: String(d.workspace), reviewId: String(d.googleReviewId), draftId: String(d.draftId) }); return { status: 'DUPLICATE' }; }
+        if (!operation) { await AutomaticReviewReplyProcessing.updateOne({ workspace: d.workspace, accountId: d.accountId, locationId: d.locationId, reviewId: d.googleReviewId, draft: d.draftId }, { $set: { status: 'PUBLISHING_QUEUED', reasonCode: 'operation_duplicate', updatedAt: new Date() } }).catch(() => {}); console.info('Automatic review publishing preparation deduplicated', { jobId: job.id, workspace: String(d.workspace), reviewId: String(d.googleReviewId), draftId: String(d.draftId) }); return { status: 'DUPLICATE' }; }
         await AutomaticReviewPublishingOperation.updateOne({ _id: operation._id }, { $set: { status: 'READY' }, $unset: { reservationToken: 1, reservationExpiresAt: 1 } });
-        await enqueueAutomaticPublishingExecution({ operationId: operation._id, workspace: d.workspace });
+        const executionJob = await enqueueAutomaticPublishingExecution({ operationId: operation._id, workspace: d.workspace });
+        if (!executionJob) { await AutomaticReviewReplyProcessing.updateOne({ workspace: d.workspace, accountId: d.accountId, locationId: d.locationId, reviewId: d.googleReviewId, draft: d.draftId }, { $set: { status: 'PUBLISHING_BLOCKED', reasonCode: 'publishing_queue_unavailable', updatedAt: new Date() } }).catch(() => {}); return { status: 'BLOCKED', reasonCode: 'publishing_queue_unavailable' }; }
+        await AutomaticReviewReplyProcessing.updateOne({ workspace: d.workspace, accountId: d.accountId, locationId: d.locationId, reviewId: d.googleReviewId, draft: d.draftId }, { $set: { status: 'PUBLISHING_QUEUED', reasonCode: 'publishing_queued', updatedAt: new Date() } }).catch(() => {});
         console.info('Automatic review publishing operation ready', { jobId: job.id, operationId: String(operation._id), workspace: String(d.workspace), reviewId: String(d.googleReviewId), draftId: String(d.draftId) });
         return { status: 'READY', operationId: operation._id };
       }
@@ -118,6 +121,8 @@ if (!redis) {
         if (!googleConnection) return { status: 'DISABLED', reasonCode: 'google_not_configured' };
         console.info('Automatic review publishing execution received', { jobId: job.id, operationId: String(job.data.operationId), workspace: String(job.data.workspace) });
         const result = await publishAutomaticReviewReply({ operationId: job.data.operationId, workspaceId: job.data.workspace, connectionService: googleConnection });
+        const operation = await AutomaticReviewPublishingOperation.findOne({ _id: job.data.operationId, workspace: job.data.workspace }).select('accountId locationId reviewId draft').lean().catch(() => null);
+        if (operation) await AutomaticReviewReplyProcessing.updateOne({ workspace: job.data.workspace, accountId: operation.accountId, locationId: operation.locationId, reviewId: operation.reviewId, draft: operation.draft }, { $set: { status: result?.status === 'PUBLISHED' ? 'PUBLISHED' : result?.status === 'BLOCKED' ? 'PUBLISHING_BLOCKED' : result?.status === 'FAILED' ? 'PUBLISHING_FAILED' : 'PUBLISHING', reasonCode: result?.reasonCode ?? result?.status?.toLowerCase(), updatedAt: new Date() } }).catch(() => {});
         console.info('Automatic review publishing execution completed', { jobId: job.id, operationId: String(job.data.operationId), workspace: String(job.data.workspace), status: result?.status, reasonCode: result?.reasonCode });
         return result;
       }

@@ -1,5 +1,6 @@
 import mongoose from 'mongoose';
 import ReviewReplyDraft from '../models/ReviewReplyDraft.js';
+import AutomaticReviewReplyProcessing from '../models/AutomaticReviewReplyProcessing.js';
 import { enqueueReviewDraftBackfill, isBackfillCandidate, linkedReviewLocation, loadReviewDraftState, reviewDraftBackfillState } from '../services/reviewReplyBackfillService.js';
 import { executeGeneratedDraftReset, previewGeneratedDraftReset } from '../services/reviewDraftResetService.js';
 
@@ -37,7 +38,12 @@ async function getLocationScope(req, res, input) {
 
 export function createReviewReplyController() {
   return {
-    list: async (req, res) => res.json({ drafts: await ReviewReplyDraft.find({ workspace: workspace(req) }).sort('-createdAt').lean() }),
+    list: async (req, res) => {
+      const drafts = await ReviewReplyDraft.find({ workspace: workspace(req) }).sort('-createdAt').lean();
+      const processing = await AutomaticReviewReplyProcessing.find({ workspace: workspace(req), draft: { $in: drafts.map((draft) => draft._id) } }).sort('-updatedAt').lean();
+      const latest = new Map(processing.map((item) => [String(item.draft), item]));
+      return res.json({ drafts: drafts.map((draft) => ({ ...draft, publishingStatus: latest.get(String(draft._id))?.status, publishingReasonCode: latest.get(String(draft._id))?.reasonCode })) });
+    },
     locationState: async (req, res) => {
       const scope = await getLocationScope(req, res, req.query);
       if (!scope) return;
