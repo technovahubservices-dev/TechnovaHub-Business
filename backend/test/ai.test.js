@@ -30,3 +30,13 @@ test('Gemini client is pinned to v1beta for JSON mode', () => {
   assert.equal(GEMINI_API_VERSION, 'v1beta');
   assert.deepEqual(geminiClientOptions('test-key'), { apiKey: 'test-key', httpOptions: { apiVersion: 'v1beta' } });
 });
+test('Gemini 404 preserves safe structured diagnostics and maps to model failure', async (t) => {
+  const logs = []; t.mock.method(console, 'error', (...args) => logs.push(args));
+  const error = Object.assign(new Error(JSON.stringify({ error: { code: 404, message: 'Model is not available for this API project.', status: 'NOT_FOUND' } })), { status: 404 });
+  await assert.rejects(() => createGeminiService({ apiKey: 'test-key', model: 'gemini-3.5-flash-lite' }, { models: { generateContent: async () => { throw error; } } }).generate('prompt'), GeminiModelError);
+  assert.deepEqual(logs[0][1], { operation: 'models.generateContent', model: 'gemini-3.5-flash-lite', httpStatus: 404, providerCode: 'NOT_FOUND', providerMessage: 'Model is not available for this API project.' });
+});
+test('Gemini successful generation returns the SDK text response', async () => {
+  const service = createGeminiService({ apiKey: 'test-key', model: 'gemini-3.5-flash-lite' }, { models: { generateContent: async () => ({ text: '{"content":"A helpful reply."}' }) } });
+  assert.equal(await service.generate('prompt'), '{"content":"A helpful reply."}');
+});

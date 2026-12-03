@@ -21,6 +21,20 @@ export const geminiClientOptions = (apiKey) => ({ apiKey, httpOptions: { apiVers
 export const isGeminiConfigurationFailure = (code) => ['gemini_configuration', 'gemini_missing_key', 'gemini_invalid_key', 'gemini_model_unavailable'].includes(code);
 
 function statusOf(error) { return Number(error?.status ?? error?.statusCode ?? error?.code ?? error?.response?.status ?? error?.response?.statusCode ?? error?.error?.status); }
+function structuredProviderError(error) {
+  let body = error?.response?.data ?? error?.response?.body ?? error?.error;
+  if (!body && typeof error?.message === 'string') {
+    try { body = JSON.parse(error.message); } catch { body = null; }
+  }
+  const details = body?.error ?? body;
+  const code = details?.status ?? details?.code ?? error?.response?.statusText;
+  const message = typeof details?.message === 'string' ? details.message : undefined;
+  return { code: typeof code === 'string' || Number.isInteger(code) ? code : undefined, message: message?.replace(/(api[_ -]?key|access[_ -]?token|bearer)\s*[:=]?\s*[^\s,;]+/gi, '$1=[redacted]').replace(/https?:\/\/[^\s]+/gi, '[endpoint]').slice(0, 240) };
+}
+export function geminiDiagnostics(error, { model, operation = 'models.generateContent' } = {}) {
+  const provider = structuredProviderError(error);
+  return { operation, model, httpStatus: statusOf(error) || undefined, providerCode: provider.code, providerMessage: provider.message };
+}
 function retryAfterMs(value) {
   if (!value) return 0;
   const seconds = Number(value);
@@ -80,7 +94,7 @@ export function createGeminiService(config, client = config.apiKey ? new GoogleG
     } catch (error) {
       if (error instanceof GeminiTimeoutError) throw error;
       const status = statusOf(error);
-      console.error('Gemini provider request failed', { status: status || undefined });
+      console.error('Gemini provider request failed', geminiDiagnostics(error, { model: config.model }));
       const retryDelayMs = Math.max(retryAfter, retryDelayFromError(error));
       if (status === 401 || status === 403) throw new GeminiInvalidKeyError('Gemini rejected the API key.');
       if (status === 429) {
