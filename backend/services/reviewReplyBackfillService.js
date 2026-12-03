@@ -120,20 +120,32 @@ export async function queueSyncedReviewDrafts(scope) {
   if (mongoose.connection.readyState !== 1) return;
   const { workspace, connectionId, accountId, locationId } = scope;
   const automaticScope = { workspace: String(workspace), connectionId: String(connectionId), accountId, locationId, automatic: true };
+  const context = { workspace: automaticScope.workspace, connectionId: String(connectionId), accountId, locationId, totalFetched: scope.totalFetched ?? null };
+  console.info('Review draft recovery started', context);
   try {
     const { undrafted, drafts } = await loadReviewDraftState(automaticScope);
-    if (undrafted.some((item) => candidate(item, automaticScope))) await enqueueReviewDraftBackfill(automaticScope);
+    const candidates = undrafted.filter((item) => candidate(item, automaticScope));
+    console.info('Review draft recovery unanswered reviews discovered', { ...context, withoutDraft: candidates.length });
+    if (candidates.length) {
+      try { const job = await enqueueReviewDraftBackfill(automaticScope); console.info('Review draft recovery backfill enqueue result', { ...context, queued: Boolean(job), jobId: job?.id ?? null }); }
+      catch (error) { console.warn('Review draft recovery backfill enqueue failed', { ...context, code: error?.code ?? 'backfill_enqueue_failed' }); }
+    }
     const settings = await WorkspaceAISettings.findOne({ workspace }).lean();
     if (settings?.automaticRepliesEnabled === true && settings.reviewReplyMode === 'AUTOMATIC' && settings.consentStatus === 'GRANTED' && settings.consentVersion === 'v1') {
       const reviews = await GoogleReview.find({ ...locationFilter(automaticScope), googleConnection: connectionId, reply: null }).select('_id reviewId').lean();
       const reviewIds = new Set(reviews.map((review) => review.reviewId));
-      for (const draft of drafts.filter((item) => item.status === 'GENERATED' && reviewIds.has(item.reviewId))) {
-        await enqueueAutomaticPublishingPreparation({ workspace, accountId, locationId, googleReviewId: draft.reviewId, googleReviewDocumentId: reviews.find((review) => review.reviewId === draft.reviewId)._id, draftId: draft._id, policyVersion: 'v1' });
+      const generated = drafts.filter((item) => item.status === 'GENERATED' && reviewIds.has(item.reviewId));
+      console.info('Review draft recovery generated drafts discovered', { ...context, generated: generated.length });
+      let enqueued = 0;
+      for (const draft of generated) {
+        try { const job = await enqueueAutomaticPublishingPreparation({ workspace, accountId, locationId, googleReviewId: draft.reviewId, googleReviewDocumentId: reviews.find((review) => review.reviewId === draft.reviewId)._id, draftId: draft._id, policyVersion: 'v1' }); if (job) enqueued += 1; console.info('Review draft recovery preparation enqueue result', { ...context, reviewId: String(draft.reviewId), draftId: String(draft._id), queued: Boolean(job), jobId: job?.id ?? null }); }
+        catch (error) { console.warn('Review draft recovery preparation enqueue failed', { ...context, reviewId: String(draft.reviewId), draftId: String(draft._id), code: error?.code ?? 'preparation_enqueue_failed' }); }
       }
-    }
+      console.info('Review draft recovery preparation jobs enqueued', { ...context, generated: generated.length, enqueued });
+    } else console.info('Review draft recovery generated drafts skipped', { ...context, reasonCode: 'automatic_mode_or_consent_not_ready' });
+    console.info('Review draft recovery completed', context);
   } catch (error) {
-    // Google data is already durable. The next sync will reconcile again.
-    console.warn('Synced review draft enqueue failed', { workspace: automaticScope.workspace, code: error?.code ?? 'queue_unavailable' });
+    console.warn('Review draft recovery failed', { ...context, stage: 'recovery_lookup_or_persistence', code: error?.code ?? 'recovery_failed' });
   }
 }
 

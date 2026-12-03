@@ -136,7 +136,7 @@ export async function synchronizeLinkedLocation({ target, connection, reviews = 
     if (result.connectionStatus) { await finalize(counts.totalFetched ? 'PARTIAL' : 'FAILED', result.connectionStatus, false); return { status: counts.totalFetched ? 'PARTIAL' : 'FAILED', code: result.connectionStatus, ...counts }; }
     if (result.providerError) { const code = safeCode(result.providerError); await finalize(counts.totalFetched ? 'PARTIAL' : 'FAILED', code, false); return { status: counts.totalFetched ? 'PARTIAL' : 'FAILED', code, ...counts }; }
     await finalize('SUCCESS', undefined, true);
-    await queueSyncedReviewDrafts(target);
+    await queueSyncedReviewDrafts({ ...target, totalFetched: counts.totalFetched });
     return { status: 'SUCCESS', ...counts };
   } catch (error) {
     const code = safeCode(error); const status = counts.totalFetched ? 'PARTIAL' : 'FAILED';

@@ -107,6 +107,7 @@ export function createGoogleReviewSyncController(connection, reviews = googleRev
       if (result?.providerError) { failure = result.providerError; incomplete = pages > 0; failureStage = 'google_reviews_list'; failurePage = pages + 1; }
       const status = incomplete ? 'PARTIAL' : 'SUCCESS';
       await finalize(status, incomplete ? errorCode(failure) : null, !incomplete);
+      if (!incomplete) await queueSyncedReviewDrafts({ workspace, accountId, locationId, connectionId: selected.connectionId, totalFetched: counts.totalFetched });
       const diagnosticCode = incomplete ? errorCode(failure) : providerReviewCount === 0 ? 'google_zero_reviews' : invalidReviewCount === providerReviewCount ? 'review_ids_unparseable' : null;
       const failureDetails = incomplete ? { failureStage, failurePage, ...safeProviderDiagnostics(failure) } : {};
       return res.status(incomplete ? 502 : 200).json({ synchronized: !incomplete, status, ...counts, ...(diagnosticCode ? { diagnosticCode } : {}), ...failureDetails, ...(incomplete ? { error: 'Some review pages could not be synchronized.', code: diagnosticCode } : {}) });
@@ -117,7 +118,6 @@ export function createGoogleReviewSyncController(connection, reviews = googleRev
     } finally {
       try { await releaseLock({ ...target, owner: syncLock.owner }); }
       catch (error) { console.error('Review sync lock release failed', { workspace: String(workspace), code: error?.code ?? 'unknown' }); }
-      if (counts.totalFetched) await queueSyncedReviewDrafts({ workspace, accountId, locationId, connectionId: selected.connectionId });
     }
   };
 }
@@ -184,7 +184,7 @@ export function createGoogleReviewSyncOneController(connection, reviews = google
       });
     }
     if (result.data?.missing) return res.status(404).json({ error: 'Google review was not found at this location.', code: 'review_not_found' });
-    await queueSyncedReviewDrafts({ workspace, accountId, locationId, connectionId: selected.connectionId });
+    await queueSyncedReviewDrafts({ workspace, accountId, locationId, connectionId: selected.connectionId, totalFetched: 1 });
     return res.json({ review: { _id: result.data.reviewId } });
   };
 }
