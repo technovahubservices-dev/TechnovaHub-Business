@@ -18,6 +18,7 @@ const safeCode = (error) => {
   if (status >= 500) return 'provider_unavailable';
   return 'sync_failed';
 };
+export const reviewSyncSkipReason = (error) => error instanceof ReviewSyncLockError ? 'sync_already_running' : undefined;
 
 export async function discoverPollableLocations() {
   const links = await GoogleLocationLink.find({ status: 'linked' }).select('workspace googleConnection accountResource locationResource').lean();
@@ -86,7 +87,7 @@ export function buildGoogleReviewValues({ target, connectionId, item, reviewId }
 export async function synchronizeLinkedLocation({ target, connection, reviews = googleReviewsClient }) {
   const lockTarget = { workspace: target.workspace, googleConnection: target.connectionId, accountId: target.accountId, locationId: target.locationId };
   let lock;
-  try { lock = await acquireLock(lockTarget); } catch (error) { if (error instanceof ReviewSyncLockError) return { status: 'SKIPPED', code: 'sync_already_running' }; throw error; }
+  try { lock = await acquireLock(lockTarget); } catch (error) { const reasonCode = reviewSyncSkipReason(error); if (reasonCode) return { status: 'SKIPPED', code: reasonCode, reasonCode }; throw error; }
   const counts = { totalFetched: 0, createdCount: 0, updatedCount: 0, unchangedCount: 0 };
   let history;
   try {

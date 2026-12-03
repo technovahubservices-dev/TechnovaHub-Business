@@ -88,7 +88,7 @@ if (!redis) {
             return result;
           }
           const result = await synchronizeLinkedLocation({ target: { ...job.data, userId: record.user }, connection: googleConnection });
-          console.info('Review-sync job processing completed', { jobId: job.id, jobName: job.name, status: result?.status, totalFetched: result?.totalFetched ?? 0, createdCount: result?.createdCount ?? 0, updatedCount: result?.updatedCount ?? 0, unchangedCount: result?.unchangedCount ?? 0 });
+          console.info('Review-sync job processing completed', { jobId: job.id, jobName: job.name, status: result?.status, reasonCode: result?.reasonCode ?? result?.code, totalFetched: result?.totalFetched ?? 0, createdCount: result?.createdCount ?? 0, updatedCount: result?.updatedCount ?? 0, unchangedCount: result?.unchangedCount ?? 0 });
           return result;
         } catch (error) {
           const safeMessage = String(error?.message ?? 'review sync job failed').replace(/https?:\/\/[^\s]+/gi, '[endpoint]').replace(/bearer\s+[^\s]+/gi, 'Bearer [redacted]').slice(0, 240);
@@ -98,19 +98,28 @@ if (!redis) {
       }
       if (job.name === 'AUTOMATIC_REVIEW_PUBLISH_PREPARE') {
         const d = job.data;
+        console.info('Automatic review publishing preparation received', { jobId: job.id, workspace: String(d.workspace), reviewId: String(d.googleReviewId), draftId: String(d.draftId) });
         const review = await GoogleReview.findOne({ _id: d.googleReviewDocumentId, reviewId: d.googleReviewId, workspace: d.workspace, accountId: d.accountId, locationId: d.locationId }).lean();
         const draft = await ReviewReplyDraft.findOne({ _id: d.draftId, workspace: d.workspace, reviewId: d.googleReviewId, accountId: d.accountId, locationId: d.locationId }).lean();
         const settings = await WorkspaceAISettings.findOne({ workspace: d.workspace }).lean();
-        if (!review || !draft || !settings?.automaticRepliesEnabled || settings.reviewReplyMode !== 'AUTOMATIC' || settings.consentStatus !== 'GRANTED' || settings.consentVersion !== 'v1') return { status: 'BLOCKED', reasonCode: 'workspace_not_opted_in' };
+        if (!review || !draft || !settings?.automaticRepliesEnabled || settings.reviewReplyMode !== 'AUTOMATIC' || settings.consentStatus !== 'GRANTED' || settings.consentVersion !== 'v1') {
+          const result = { status: 'BLOCKED', reasonCode: 'workspace_not_opted_in' };
+          console.info('Automatic review publishing preparation blocked', { jobId: job.id, workspace: String(d.workspace), reviewId: String(d.googleReviewId), draftId: String(d.draftId), reasonCode: result.reasonCode, reviewFound: Boolean(review), draftFound: Boolean(draft) });
+          return result;
+        }
         const operation = await reserveAutomaticPublishingOperation({ workspace: d.workspace, googleConnection: review.googleConnection, accountId: review.accountId, locationId: review.locationId, reviewId: review.reviewId, draft: draft._id, policyVersion: d.policyVersion ?? 'v1' }, { owner: 'automatic-preparation' });
-        if (!operation) return { status: 'DUPLICATE' };
+        if (!operation) { console.info('Automatic review publishing preparation deduplicated', { jobId: job.id, workspace: String(d.workspace), reviewId: String(d.googleReviewId), draftId: String(d.draftId) }); return { status: 'DUPLICATE' }; }
         await AutomaticReviewPublishingOperation.updateOne({ _id: operation._id }, { $set: { status: 'READY' }, $unset: { reservationToken: 1, reservationExpiresAt: 1 } });
         await enqueueAutomaticPublishingExecution({ operationId: operation._id, workspace: d.workspace });
+        console.info('Automatic review publishing operation ready', { jobId: job.id, operationId: String(operation._id), workspace: String(d.workspace), reviewId: String(d.googleReviewId), draftId: String(d.draftId) });
         return { status: 'READY', operationId: operation._id };
       }
       if (job.name === 'AUTOMATIC_REVIEW_PUBLISH') {
         if (!googleConnection) return { status: 'DISABLED', reasonCode: 'google_not_configured' };
-        return publishAutomaticReviewReply({ operationId: job.data.operationId, workspaceId: job.data.workspace, connectionService: googleConnection });
+        console.info('Automatic review publishing execution received', { jobId: job.id, operationId: String(job.data.operationId), workspace: String(job.data.workspace) });
+        const result = await publishAutomaticReviewReply({ operationId: job.data.operationId, workspaceId: job.data.workspace, connectionService: googleConnection });
+        console.info('Automatic review publishing execution completed', { jobId: job.id, operationId: String(job.data.operationId), workspace: String(job.data.workspace), status: result?.status, reasonCode: result?.reasonCode });
+        return result;
       }
       if (job.name === 'AUTOMATIC_REVIEW_PUBLISH_RECONCILE') {
         if (!googleConnection) return { status: 'UNCERTAIN', reasonCode: 'google_not_configured' };

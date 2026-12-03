@@ -3,7 +3,8 @@ import test from 'node:test';
 import { configureReviewPolling, pollingEnabled, pollingIntervalMs } from '../services/reviewPollingScheduler.js';
 import { reviewProcessingJobId, automaticPublishingJobId, reviewSyncJobId } from '../services/jobQueue.js';
 import GoogleLocationLink from '../models/GoogleLocationLink.js';
-import { buildGoogleReviewValues, discoverPollableLocations } from '../services/backgroundReviewSyncService.js';
+import { buildGoogleReviewValues, discoverPollableLocations, reviewSyncSkipReason } from '../services/backgroundReviewSyncService.js';
+import { ReviewSyncLockError } from '../services/reviewSyncLockService.js';
 import { enqueueReviewSync, getJobQueueCounts, getReviewPollingSchedulerMetadata, reviewSyncJobPayload, sanitizeJobError } from '../services/jobQueue.js';
 
 test('review polling is disabled unless explicitly enabled and validates interval', () => {
@@ -47,6 +48,11 @@ test('polling skips malformed linked-location identifiers safely', async (t) => 
 
 test('review sync enqueue rejects incomplete identities before Redis access', async () => {
   await assert.rejects(() => enqueueReviewSync({ workspace: 'w', connectionId: 'c', accountId: '', locationId: 'l' }), (error) => error.code === 'invalid_review_sync_identity');
+});
+
+test('review-sync lock contention returns an explicit skip reason', () => {
+  assert.equal(reviewSyncSkipReason(new ReviewSyncLockError('sync_in_progress', 'busy')), 'sync_already_running');
+  assert.equal(reviewSyncSkipReason(new Error('other failure')), undefined);
 });
 
 test('review-sync job IDs are deterministic and BullMQ-safe', () => {
