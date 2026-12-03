@@ -25,6 +25,7 @@ const safeProviderCode = (error) => {
   if (error?.code === 'ECONNABORTED' || error?.code === 'ETIMEDOUT') return 'provider_timeout';
   return 'provider_failed';
 };
+export const confirmedSafeToRetry = (code, status) => Number(status) >= 400 && Number(status) < 500 && ['rate_limited', 'reauthorization_required', 'provider_failed'].includes(code);
 
 const operationUpdate = async (operation, filter, update) => AutomaticReviewPublishingOperation.updateOne({ _id: operation._id, owner: operation.owner, reservationToken: operation.reservationToken, status: 'RESERVED', ...filter }, update);
 
@@ -88,11 +89,12 @@ export async function publishAutomaticReviewReply({ operationId, workspaceId, us
     return { status: 'PUBLISHED', operationId: operation._id, draftId: resolvedDraft._id };
   } catch (error) {
     const code = error instanceof AutomaticReviewPublishingError ? error.code : safeProviderCode(error);
-    const uncertain = code === 'provider_timeout' || code === 'provider_unavailable';
+    const uncertain = code === 'provider_timeout' || code === 'provider_unavailable' || error?.code === 'ECONNRESET' || error?.code === 'EPIPE';
+    const safeRetry = !uncertain && confirmedSafeToRetry(code, error?.response?.status ?? error?.status);
     await operationUpdate(reserved, {}, { $set: { status: uncertain ? 'UNCERTAIN' : 'FAILED', errorCode: code, completedAt: now, providerStatus: Number(error?.response?.status ?? error?.status) || undefined, providerCode: error?.code }, $unset: { reservationToken: 1, reservationExpiresAt: 1 } });
-    await ReviewReplyDraft.updateOne({ _id: resolvedDraft._id, workspace: workspaceId, status: { $in: ['GENERATED', 'APPROVED'] } }, { $set: { status: 'FAILED', failureCode: code } });
+    if (!safeRetry) await ReviewReplyDraft.updateOne({ _id: resolvedDraft._id, workspace: workspaceId, status: { $in: ['GENERATED', 'APPROVED'] } }, { $set: { status: 'FAILED', failureCode: code } });
     if (error instanceof AutomaticReviewPublishingError) throw error;
-    throw new AutomaticReviewPublishingError(code, 'Google did not confirm the automatic reply.', 502);
+    throw Object.assign(new AutomaticReviewPublishingError(code, 'Google did not confirm the automatic reply.', 502), { safeRetry });
   }
 }
 
@@ -108,6 +110,12 @@ export async function reconcileUncertainAutomaticReviewReply({ operationId, work
   const parent = `accounts/${review.accountId}/locations/${review.locationId}`;
   const current = await connectionService.withAccessToken(connection.user, (token) => reviews.get(token, parent, review.reviewId), { workspace: workspaceId, connectionId: String(connection._id) });
   if (!current?.reviewReply?.comment) return { status: 'UNCERTAIN', reasonCode: 'reply_not_confirmed' };
+  const draft = await ReviewReplyDraft.findOne({ _id: operation.draft, workspace: workspaceId }).select('editedReply generatedReply').lean();
+  const intended = draft?.editedReply || draft?.generatedReply;
+  if (!intended || current.reviewReply.comment !== intended) {
+    await AutomaticReviewPublishingOperation.updateOne({ _id: operation._id, workspace: workspaceId, status: 'UNCERTAIN' }, { $set: { status: 'BLOCKED', errorCode: 'conflicting_existing_reply', completedAt: now } });
+    return { status: 'BLOCKED', reasonCode: 'conflicting_existing_reply' };
+  }
   await ReviewReplyDraft.updateOne({ _id: operation.draft, workspace: workspaceId, status: { $in: ['GENERATED', 'APPROVED', 'FAILED'] } }, { $set: { status: 'PUBLISHED', publishedAt: now, providerResult: 'reconciled' } });
   await AutomaticReviewPublishingOperation.updateOne({ _id: operation._id, workspace: workspaceId, status: 'UNCERTAIN' }, { $set: { status: 'PUBLISHED', completedAt: now, errorCode: null, providerStatus: 200 } });
   return { status: 'PUBLISHED', reconciled: true, operationId: operation._id };

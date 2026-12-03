@@ -18,6 +18,11 @@ export async function releaseLock({ workspace, googleConnection, accountId, loca
   const result = await ReviewSyncLock.deleteOne({ workspace, googleConnection, accountId, locationId, owner });
   return result.deletedCount === 1;
 }
+export async function renewLock({ workspace, googleConnection, accountId, locationId, owner, ttlMs = 10 * 60 * 1000 }) {
+  if (!owner) throw new ReviewSyncLockError('lock_owner_required', 'A lock owner token is required.', 400);
+  const result = await ReviewSyncLock.findOneAndUpdate({ workspace, googleConnection, accountId, locationId, owner, expiresAt: { $gt: new Date() } }, { $set: { expiresAt: new Date(Date.now() + ttlMs) } }, { returnDocument: 'after' }).lean();
+  return Boolean(result);
+}
 export async function recoverExpiredLock(target) {
   const result = await ReviewSyncLock.deleteOne({ ...target, expiresAt: { $lte: new Date() } });
   return result.deletedCount === 1;

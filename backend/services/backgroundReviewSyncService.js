@@ -2,7 +2,7 @@ import GoogleLocationLink from '../models/GoogleLocationLink.js';
 import GoogleConnection from '../models/GoogleConnection.js';
 import Business from '../models/Business.js';
 import GoogleReview from '../models/GoogleReview.js';
-import { acquireLock, releaseLock, ReviewSyncLockError } from './reviewSyncLockService.js';
+import { acquireLock, releaseLock, renewLock, ReviewSyncLockError } from './reviewSyncLockService.js';
 import { enqueueReviewSync } from './jobQueue.js';
 import { queueSyncedReviewDrafts } from './reviewReplyBackfillService.js';
 import { googleReviewsClient } from './googleReviewsClient.js';
@@ -89,6 +89,8 @@ export async function synchronizeLinkedLocation({ target, connection, reviews = 
   let lock;
   try { lock = await acquireLock(lockTarget); } catch (error) { const reasonCode = reviewSyncSkipReason(error); if (reasonCode) return { status: 'SKIPPED', code: reasonCode, reasonCode }; throw error; }
   const counts = { totalFetched: 0, createdCount: 0, updatedCount: 0, unchangedCount: 0 };
+  let leaseLost = false;
+  const heartbeat = setInterval(() => { renewLock({ ...lockTarget, owner: lock.owner }).then((renewed) => { if (!renewed) leaseLost = true; }).catch(() => { leaseLost = true; }); }, 60_000);
   let history;
   try {
     history = await ReviewSyncHistory.create({
@@ -116,6 +118,7 @@ export async function synchronizeLinkedLocation({ target, connection, reviews = 
     const result = await connection.withAccessToken(target.userId, async (token) => {
       let pageToken;
       do {
+        if (leaseLost || !await renewLock({ ...lockTarget, owner: lock.owner })) throw Object.assign(new Error('Review synchronization lock lease was lost.'), { code: 'sync_lock_lease_lost' });
         const page = await reviews.list(token, `accounts/${target.accountId}/locations/${target.locationId}`, { pageSize: 50, pageToken, orderBy: 'updateTime desc' });
         for (const item of page.reviews ?? []) {
           const reviewId = item.name?.split('/').at(-1);
@@ -139,6 +142,7 @@ export async function synchronizeLinkedLocation({ target, connection, reviews = 
     await finalize(status, code, false);
     return { status, code, ...counts };
   } finally {
+    clearInterval(heartbeat);
     try { await releaseLock({ ...lockTarget, owner: lock.owner }); } catch (error) { console.error('Background review sync lock release failed', { code: error?.code ?? 'cleanup_failed' }); }
     if (counts.totalFetched) await queueSyncedReviewDrafts(target);
   }

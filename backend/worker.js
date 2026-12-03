@@ -120,7 +120,14 @@ if (!redis) {
       if (job.name === 'AUTOMATIC_REVIEW_PUBLISH') {
         if (!googleConnection) return { status: 'DISABLED', reasonCode: 'google_not_configured' };
         console.info('Automatic review publishing execution received', { jobId: job.id, operationId: String(job.data.operationId), workspace: String(job.data.workspace) });
-        const result = await publishAutomaticReviewReply({ operationId: job.data.operationId, workspaceId: job.data.workspace, connectionService: googleConnection });
+        let result;
+        try { result = await publishAutomaticReviewReply({ operationId: job.data.operationId, workspaceId: job.data.workspace, connectionService: googleConnection }); }
+        catch (error) {
+          if (error?.safeRetry && Number(job.data.attempt ?? 0) < 2) {
+            const retry = await enqueueAutomaticPublishingExecution({ operationId: job.data.operationId, workspace: job.data.workspace, attempt: Number(job.data.attempt ?? 0) + 1, delay: 30_000 });
+            result = { status: 'FAILED', reasonCode: 'confirmed_safe_retry_queued', retryJobId: retry?.id };
+          } else throw error;
+        }
         const operation = await AutomaticReviewPublishingOperation.findOne({ _id: job.data.operationId, workspace: job.data.workspace }).select('accountId locationId reviewId draft').lean().catch(() => null);
         if (operation) await AutomaticReviewReplyProcessing.updateOne({ workspace: job.data.workspace, accountId: operation.accountId, locationId: operation.locationId, reviewId: operation.reviewId, draft: operation.draft }, { $set: { status: result?.status === 'PUBLISHED' ? 'PUBLISHED' : result?.status === 'BLOCKED' ? 'PUBLISHING_BLOCKED' : result?.status === 'FAILED' ? 'PUBLISHING_FAILED' : 'PUBLISHING', reasonCode: result?.reasonCode ?? result?.status?.toLowerCase(), updatedAt: new Date() } }).catch(() => {});
         console.info('Automatic review publishing execution completed', { jobId: job.id, operationId: String(job.data.operationId), workspace: String(job.data.workspace), status: result?.status, reasonCode: result?.reasonCode });
