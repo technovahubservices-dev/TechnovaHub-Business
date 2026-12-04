@@ -55,6 +55,19 @@ test('settings update validates and persists calendar fields', async (t) => {
   assert.deepEqual(saved.update.$set.preferredPostingTimes, ['09:30', '18:00']);
 });
 
+test('first-time settings save creates the workspace record safely', async (t) => {
+  t.mock.method(GoogleConnection, 'findOne', () => ({ select: () => ({ lean: async () => ({ _id: connection }) }) }));
+  t.mock.method(GoogleLocationLink, 'findOne', () => ({ lean: async () => ({ _id: 'link' }) }));
+  t.mock.method(GooglePostAutomationSettings, 'findOne', () => ({ lean: async () => null }));
+  let saved;
+  t.mock.method(GooglePostAutomationSettings, 'findOneAndUpdate', (filter, update) => { saved = { filter, update }; return { lean: async () => ({ ...filter, ...update.$set, postingFrequency: 'WEEKLY', timezone: 'Asia/Kolkata' }) }; });
+  const out = res();
+  await createGooglePostAutomationController().update(req({ postingFrequency: 'WEEKLY', timezone: 'Asia/Kolkata', preferredPostingTimes: ['15:12'], connectionId: connection, accountId: 'a', locationId: 'l' }), out);
+  assert.equal(out.statusCode, 200);
+  assert.deepEqual(saved.filter, { workspace });
+  assert.equal(saved.update.$set.timezone, 'Asia/Kolkata');
+});
+
 test('settings persistence accepts Asia/Kolkata and UTC timezones', async (t) => {
   t.mock.method(GoogleConnection, 'findOne', () => ({ select: () => ({ lean: async () => ({ _id: connection }) }) }));
   t.mock.method(GoogleLocationLink, 'findOne', () => ({ lean: async () => ({ _id: 'link' }) }));

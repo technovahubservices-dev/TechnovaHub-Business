@@ -43,13 +43,14 @@ async function findAutomationSettings(values) {
 }
 async function upsertAutomationSettings(values, update) {
   const exact = completeTarget(values);
-  const filter = exact ? targetFilter(values) : { workspace: values.workspace };
-  const insert = { workspace: values.workspace, ...(exact ? { googleConnection: values.googleConnection, accountId: values.accountId, locationId: values.locationId } : {}) };
+  const filter = { workspace: values.workspace };
+  const target = exact ? { googleConnection: values.googleConnection, accountId: values.accountId, locationId: values.locationId } : {};
+  const insert = { workspace: values.workspace, ...target };
   try {
-    return await GooglePostAutomationSettings.findOneAndUpdate(filter, { $set: update, $setOnInsert: insert }, { upsert: true, new: true, runValidators: true, setDefaultsOnInsert: true }).lean();
+    return await GooglePostAutomationSettings.findOneAndUpdate(filter, { $set: { ...target, ...update }, $setOnInsert: insert }, { upsert: true, new: true, runValidators: true, setDefaultsOnInsert: true }).lean();
   } catch (error) {
     if (error?.code !== 11000 || !exact) throw error;
-    return GooglePostAutomationSettings.findOneAndUpdate({ workspace: values.workspace }, { $set: { ...update, googleConnection: values.googleConnection, accountId: values.accountId, locationId: values.locationId } }, { new: true, runValidators: true }).lean();
+    return GooglePostAutomationSettings.findOneAndUpdate(filter, { $set: { ...target, ...update } }, { new: true, runValidators: true }).lean();
   }
 }
 function automationError(res, error, fallback) {
