@@ -20,13 +20,13 @@ function scopeFor({ workspaceId, target, connection }) {
   };
 }
 
-export default function GooglePostAutomationPanel({ workspaceId, target, setTarget, connection, onChanged }) {
-  const complete = Boolean(workspaceId && connection?.connected === true && target?.account?.id && target?.location?.id && connection?.connectionId);
+export default function GooglePostAutomationPanel({ workspaceId, target, setTarget, connection, selectedConnectionId, onChanged }) {
+  const complete = Boolean(workspaceId && connection?.connected === true && selectedConnectionId && target?.account?.id && target?.location?.id);
   const [settings, setSettings] = useState(null);
   const [form, setForm] = useState({ automaticPostsEnabled: false, postMode: 'SUGGESTIONS_ONLY', postingFrequency: 'WEEKLY', preferredPostingDays: [], preferredPostingTimes: ['10:00'], timezone: 'UTC', enabledContentCategories: [] });
   const [state, setState] = useState({ loading: false, saving: false, generating: false, error: '', message: '' });
   const [consent, setConsent] = useState(false);
-  const scope = useMemo(() => scopeFor({ workspaceId, target, connection }), [workspaceId, target?.account?.id, target?.location?.id, connection?.connectionId]);
+  const scope = useMemo(() => scopeFor({ workspaceId, target, connection: { ...connection, connectionId: selectedConnectionId } }), [workspaceId, target?.account?.id, target?.location?.id, selectedConnectionId]);
 
   async function load() {
     if (!complete) { setSettings(null); return; }

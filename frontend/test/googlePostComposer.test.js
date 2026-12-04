@@ -44,3 +44,23 @@ test('Google Post automation normalizes resource names and persists target scope
   assert.match(page, /readGooglePostTarget/);
   assert.match(page, /apiMessage\(error, 'Unable to load publishing history\.'/);
 });
+
+test('Posts automation uses the authoritative selected connection ID', async () => {
+  const page = await readFile(new URL('../src/pages/PostsPage.jsx', import.meta.url), 'utf8');
+  const panel = await readFile(new URL('../src/components/GooglePostAutomationPanel.jsx', import.meta.url), 'utf8');
+  assert.match(page, /connection, selectedConnectionId/);
+  assert.match(page, /const connectionId = selectedConnectionId/);
+  assert.match(page, /selectedConnectionId=\{selectedConnectionId\}/);
+  assert.match(panel, /selectedConnectionId/);
+  assert.match(panel, /Boolean\(workspaceId && connection\?\.connected === true && selectedConnectionId/);
+});
+
+test('Google status requests are scoped to the selected connection and preserve it on late responses', async () => {
+  const api = await readFile(new URL('../src/services/api.js', import.meta.url), 'utf8');
+  const provider = await readFile(new URL('../src/hooks/GoogleProvider.jsx', import.meta.url), 'utf8');
+  assert.match(api, /status: async \(signal, connectionId\)/);
+  assert.match(api, /params: \{ connectionId \}/);
+  assert.match(provider, /\}, \[selectedConnectionId\]\)/);
+  assert.match(provider, /connectionId \? \{ connectionId \} : \{\}/);
+  assert.match(provider, /connection: \{\s*\.\.\.currentStatus\.connection, connectionId: next \}/);
+});

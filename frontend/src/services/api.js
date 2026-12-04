@@ -95,7 +95,7 @@ export const aiSettingsApi = {
 };
 
 export const googleApi = {
-  status: async (signal) => (await api.get('/google/status', { signal })).data,
+  status: async (signal, connectionId) => (await api.get('/google/status', { signal, ...(connectionId ? { params: { connectionId } } : {}) })).data,
   connect: async () => (await api.get('/google/connect', { withCredentials: true })).data.authorizationUrl,
   disconnect: async () => api.delete('/google/disconnect', { withCredentials: true }),
   connections: async (signal) => (await api.get('/google/connections', { signal })).data,

@@ -2,9 +2,10 @@ import { useEffect, useState } from 'react';
 import { apiMessage, googleApi } from '../services/api';
 import { GoogleContext } from './contexts';
 
-async function readStatus(signal) {
+async function readStatus(signal, connectionId) {
   try {
-    return { connection: await googleApi.status(signal), error: '', loading: false };
+    const connection = await googleApi.status(signal, connectionId);
+    return { connection: connection ? { ...connection, ...(connectionId ? { connectionId } : {}) } : connection, error: '', loading: false };
   } catch (failure) {
     const status = failure.response?.status;
     if (status === 503 || status === 404) {
@@ -26,11 +27,12 @@ export default function GoogleProvider({ children }) {
 
   useEffect(() => {
     const controller = new AbortController();
-    readStatus(controller.signal).then((result) => {
+    const requestedConnectionId = selectedConnectionId;
+    readStatus(controller.signal, requestedConnectionId).then((result) => {
       if (!controller.signal.aborted) setStatus(result);
     });
     return () => controller.abort();
-  }, []);
+  }, [selectedConnectionId]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -80,7 +82,7 @@ export default function GoogleProvider({ children }) {
     } catch (failure) {
       setActionError(apiMessage(failure, 'Unable to disconnect Google.'));
     } finally {
-      setStatus(await readStatus());
+      setStatus(await readStatus(undefined, selectedConnectionId));
       setBusy('');
     }
   }
@@ -88,7 +90,7 @@ export default function GoogleProvider({ children }) {
   async function retry() {
     setStatus((current) => ({ ...current, loading: true }));
     setActionError('');
-    setStatus(await readStatus());
+    setStatus(await readStatus(undefined, selectedConnectionId));
   }
 
   return <GoogleContext.Provider value={{ ...status, connections: connections.items, connectionsLoading: connections.loading, connectionsError: connections.error, selectedConnectionId, selectConnection, actionError, busy, connect, disconnect, retry }}>{children}</GoogleContext.Provider>;
