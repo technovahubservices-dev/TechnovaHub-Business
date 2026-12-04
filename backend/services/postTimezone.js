@@ -1,4 +1,14 @@
-export function assertTimezone(timezone) { if (typeof timezone !== 'string' || !(timezone === 'UTC' || Intl.supportedValuesOf('timeZone').includes(timezone))) throw Object.assign(new Error('Invalid IANA timezone.'), { code: 'invalid_timezone', status: 400 }); return timezone; }
+export function assertTimezone(timezone) {
+  if (typeof timezone !== 'string' || !timezone.trim()) throw Object.assign(new Error('Invalid IANA timezone.'), { code: 'invalid_timezone', status: 400 });
+  try {
+    // Intl accepts IANA link names such as Asia/Kolkata even when ICU's
+    // supportedValuesOf list exposes only the canonical Asia/Calcutta name.
+    new Intl.DateTimeFormat('en-US', { timeZone: timezone }).format();
+  } catch {
+    throw Object.assign(new Error('Invalid IANA timezone.'), { code: 'invalid_timezone', status: 400 });
+  }
+  return timezone;
+}
 export function localDateToUtc(date, timezone) {
   assertTimezone(timezone);
   if (typeof date === 'string' && !/(?:Z|[+-]\d{2}:?\d{2})$/i.test(date)) return localWallTimeToUtc(date, timezone);

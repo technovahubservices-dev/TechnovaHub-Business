@@ -55,6 +55,21 @@ test('settings update validates and persists calendar fields', async (t) => {
   assert.deepEqual(saved.update.$set.preferredPostingTimes, ['09:30', '18:00']);
 });
 
+test('settings persistence accepts Asia/Kolkata and UTC timezones', async (t) => {
+  t.mock.method(GoogleConnection, 'findOne', () => ({ select: () => ({ lean: async () => ({ _id: connection }) }) }));
+  t.mock.method(GoogleLocationLink, 'findOne', () => ({ lean: async () => ({ _id: 'link' }) }));
+  t.mock.method(GooglePostAutomationSettings, 'findOne', () => ({ lean: async () => ({ consentStatus: 'NOT_GRANTED' }) }));
+  let saved;
+  t.mock.method(GooglePostAutomationSettings, 'findOneAndUpdate', (_filter, update) => { saved = update.$set; return { lean: async () => ({ timezone: saved.timezone }) }; });
+  const controller = createGooglePostAutomationController();
+  for (const timezone of ['Asia/Kolkata', 'UTC']) {
+    const out = res();
+    await controller.update(req({ timezone, connectionId: connection, accountId: 'a', locationId: 'l' }), out);
+    assert.equal(out.statusCode, 200);
+    assert.equal(saved.timezone, timezone);
+  }
+});
+
 test('invalid calendar values return actionable safe validation codes', async (t) => {
   t.mock.method(GoogleConnection, 'findOne', () => ({ select: () => ({ lean: async () => ({ _id: connection }) }) }));
   t.mock.method(GoogleLocationLink, 'findOne', () => ({ lean: async () => ({ _id: 'link' }) }));

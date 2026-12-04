@@ -20,6 +20,16 @@ function scopeFor({ workspaceId, target, connection }) {
   };
 }
 
+function validTimezone(value) {
+  if (typeof value !== 'string' || !value.trim()) return false;
+  try {
+    new Intl.DateTimeFormat('en-US', { timeZone: value }).format();
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export default function GooglePostAutomationPanel({ workspaceId, target, setTarget, connection, selectedConnectionId, onChanged }) {
   const complete = Boolean(workspaceId && connection?.connected === true && selectedConnectionId && target?.account?.id && target?.location?.id);
   const [settings, setSettings] = useState(null);
@@ -57,6 +67,10 @@ export default function GooglePostAutomationPanel({ workspaceId, target, setTarg
 
   async function save(event) {
     event.preventDefault();
+    if (!validTimezone(form.timezone)) {
+      setState((current) => ({ ...current, error: 'Enter a valid IANA timezone, such as Asia/Kolkata.', message: '' }));
+      return;
+    }
     if (form.automaticPostsEnabled && !consent) {
       setState((current) => ({ ...current, error: 'Explicit consent is required before enabling Automatic publishing.', message: '' }));
       return;
