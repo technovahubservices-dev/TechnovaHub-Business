@@ -63,6 +63,15 @@ test('Posts page refreshes scoped server drafts periodically and cleans up the t
   assert.match(page, /if \(inFlight\) return/);
 });
 
+test('weekly calendar loads saved timezone before querying and groups generated drafts by business-local date', async () => {
+  const calendar = await readFile(new URL('../src/components/GooglePostWeeklyCalendarActions.jsx', import.meta.url), 'utf8');
+  assert.ok(calendar.indexOf('await googlePostAutomationApi.settings(scope)') < calendar.indexOf('await googlePostAutomationApi.drafts('));
+  assert.match(calendar, /localMidnightUtc\(visibleWeekStart, businessTimezone\)/);
+  assert.match(calendar, /localMidnightUtc\(addDateDays\(visibleWeekStart, 7\), businessTimezone\)/);
+  assert.match(calendar, /dateKeyInZone\(new Date\(draft\.scheduledAt\), timezone\)/);
+  assert.match(calendar, /businessId: workspaceId, connectionId, accountId, locationId/);
+});
+
 test('Google status requests are scoped to the selected connection and preserve it on late responses', async () => {
   const api = await readFile(new URL('../src/services/api.js', import.meta.url), 'utf8');
   const provider = await readFile(new URL('../src/hooks/GoogleProvider.jsx', import.meta.url), 'utf8');
