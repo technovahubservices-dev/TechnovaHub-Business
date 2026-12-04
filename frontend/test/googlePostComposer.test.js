@@ -30,6 +30,20 @@ test('Google Posts automation panel exposes persisted settings, consent and week
   assert.match(panel, /Generate weekly drafts/);
 });
 
+test('Google Posts automation controls use aligned compact responsive layout classes', async () => {
+  const panel = await readFile(new URL('../src/components/GooglePostAutomationPanel.jsx', import.meta.url), 'utf8');
+  const styles = await readFile(new URL('../src/App.css', import.meta.url), 'utf8');
+  assert.match(panel, /className="post-automation-fields"/);
+  assert.match(panel, /className="post-weekday-grid"/);
+  assert.match(panel, /className="post-checkbox-row"/);
+  assert.match(panel, /className="post-scheduler-grid"/);
+  assert.match(panel, /className="post-automation-actions"/);
+  assert.match(styles, /\.post-weekday-option \{ display: flex; align-items: center/);
+  assert.match(styles, /\.post-checkbox-row \{ display: flex; align-items: flex-start/);
+  assert.match(styles, /@media \(max-width: 520px\)/);
+  assert.match(styles, /\.post-operations \.table-scroll table \{ min-width: 650px; \}/);
+});
+
 test('Google Post automation normalizes resource names and persists target scope', async () => {
   const posts = await readFile(new URL('../src/services/googlePosts.js', import.meta.url), 'utf8');
   const panel = await readFile(new URL('../src/components/GooglePostAutomationPanel.jsx', import.meta.url), 'utf8');

@@ -406,3 +406,60 @@ td:first-child a:hover { text-decoration: underline; }
 .analytics-table th, .analytics-table td { padding: 11px 12px; border-bottom: 1px solid var(--line); text-align: left; }
 .analytics-table th { color: var(--muted); font-size: 11px; text-transform: uppercase; letter-spacing: .04em; }
 @media (max-width: 700px) { .analytics-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); } .analytics-table { display: block; overflow-x: auto; white-space: nowrap; } }
+
+/* Google Posts automation panel: compact desktop grid with touch-friendly mobile controls. */
+.post-automation-panel { display: grid; gap: 18px; min-width: 0; padding: 20px; overflow: hidden; }
+.post-automation-heading { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; padding-bottom: 14px; border-bottom: 1px solid var(--line); }
+.post-automation-heading .section-intro { min-width: 0; }
+.post-automation-heading .section-intro p { max-width: 720px; margin-top: 5px; line-height: 1.5; }
+.post-scheduler-card { display: grid; gap: 12px; min-width: 0; padding: 14px 16px; background: #f8f9fc; border: 1px solid #e7eaf1; border-radius: 11px; }
+.post-scheduler-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.post-scheduler-heading > div { display: grid; gap: 3px; }
+.post-scheduler-heading strong { color: var(--ink); font-size: 13px; }
+.post-scheduler-heading span { color: var(--muted); font-size: 11px; }
+.post-scheduler-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px 16px; margin: 0; }
+.post-scheduler-grid > div { min-width: 0; padding-top: 9px; border-top: 1px solid #e8eaf0; }
+.post-scheduler-grid dt { color: var(--muted); font-size: 10px; font-weight: 700; text-transform: uppercase; letter-spacing: .035em; }
+.post-scheduler-grid dd { margin: 4px 0 0; color: var(--ink); font-size: 12px; font-weight: 650; line-height: 1.4; overflow-wrap: anywhere; }
+.post-automation-form { display: grid; gap: 17px; min-width: 0; }
+.post-automation-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px 16px; }
+.post-automation-fields .field { align-content: start; }
+.post-automation-fields .field > span, .post-categories-field > span { color: var(--ink); font-size: 12px; font-weight: 700; }
+.post-automation-fields input, .post-automation-fields select, .post-categories-field input { width: 100%; min-width: 0; min-height: 40px; padding: 9px 11px; color: var(--ink); background: #fff; border: 1px solid #dfe3ef; border-radius: 8px; font: inherit; font-size: 13px; }
+.post-weekday-field { min-width: 0; margin: 0; padding: 0; border: 0; }
+.post-weekday-field legend { margin-bottom: 8px; color: var(--ink); font-size: 12px; font-weight: 700; }
+.post-weekday-grid { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 7px; }
+.post-weekday-option { display: flex; align-items: center; justify-content: center; gap: 7px; min-width: 0; min-height: 38px; padding: 6px 8px; color: var(--muted-dark); background: #fbfcfe; border: 1px solid #e2e6ef; border-radius: 8px; font-size: 11px; font-weight: 650; cursor: pointer; }
+.post-weekday-option:has(input:checked) { color: var(--purple-dark); background: #f5f1ff; border-color: #cfc3f4; }
+.post-weekday-option input, .post-checkbox-row > input { flex: 0 0 16px; width: 16px; height: 16px; margin: 0; accent-color: var(--purple); }
+.post-weekday-option span { min-width: 0; overflow-wrap: anywhere; }
+.post-categories-field { display: grid; gap: 6px; }
+.post-automation-options { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+.post-checkbox-row { display: flex; align-items: flex-start; gap: 10px; min-width: 0; padding: 12px 13px; background: #fafafd; border: 1px solid #e7e8f0; border-radius: 9px; cursor: pointer; }
+.post-checkbox-row > input { margin-top: 2px; }
+.post-checkbox-row > span { display: grid; gap: 4px; min-width: 0; }
+.post-checkbox-row strong { color: var(--ink); font-size: 12px; line-height: 1.35; }
+.post-checkbox-row small { color: var(--muted); font-size: 11px; line-height: 1.4; }
+.post-automation-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 9px; padding-top: 2px; }
+.post-automation-actions .button { min-height: 39px; }
+.post-operations .table-scroll { max-width: 100%; }
+.post-operations .table-scroll table { min-width: 650px; }
+.post-operations td { vertical-align: middle; }
+.post-operations td .table-tools { flex-wrap: wrap; gap: 6px; }
+@media (max-width: 760px) {
+  .post-automation-panel { gap: 15px; padding: 16px; }
+  .post-scheduler-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .post-weekday-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  .post-automation-options { grid-template-columns: 1fr; }
+}
+@media (max-width: 520px) {
+  .post-automation-heading { align-items: flex-start; flex-direction: column; gap: 9px; }
+  .post-automation-fields { grid-template-columns: 1fr; gap: 12px; }
+  .post-weekday-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .post-weekday-option { justify-content: flex-start; min-height: 40px; }
+  .post-automation-actions { display: grid; grid-template-columns: 1fr; }
+  .post-automation-actions .button { justify-content: center; width: 100%; }
+  .post-scheduler-card { padding: 12px; }
+  .post-scheduler-grid { gap: 8px 10px; }
+  .post-scheduler-grid dd { font-size: 11px; }
+}
