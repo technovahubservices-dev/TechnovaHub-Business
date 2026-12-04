@@ -45,7 +45,9 @@ async function upsertAutomationSettings(values, update) {
   const exact = completeTarget(values);
   const filter = { workspace: values.workspace };
   const target = exact ? { googleConnection: values.googleConnection, accountId: values.accountId, locationId: values.locationId } : {};
-  const insert = { workspace: values.workspace, ...target };
+  // Target fields are part of $set; repeating them in $setOnInsert causes
+  // MongoDB error 40 (ConflictingUpdateOperators) during an upsert.
+  const insert = { workspace: values.workspace };
   try {
     return await GooglePostAutomationSettings.findOneAndUpdate(filter, { $set: { ...target, ...update }, $setOnInsert: insert }, { upsert: true, new: true, runValidators: true, setDefaultsOnInsert: true }).lean();
   } catch (error) {
@@ -56,8 +58,17 @@ async function upsertAutomationSettings(values, update) {
 function automationError(res, error, fallback) {
   const validation = error instanceof mongoose.Error.ValidationError || error instanceof mongoose.Error.CastError;
   const status = error?.status ?? (validation ? 400 : error?.code === 11000 ? 409 : 503);
-  const code = error?.code ?? (validation ? 'settings_invalid' : 'settings_unavailable');
-  console.error('Google Post automation request failed', { stage: 'settings', status, code, errorName: error?.name });
+  const code = validation ? 'settings_invalid' : error?.code === 11000 ? 'settings_conflict' : 'settings_unavailable';
+  const stackLocation = typeof error?.stack === 'string' ? error.stack.split('\n')[1]?.trim() : undefined;
+  console.error('Google Post automation request failed', {
+    operation: 'google_post_automation_settings',
+    stage: 'settings',
+    status,
+    code,
+    mongoCode: typeof error?.code === 'number' ? error.code : undefined,
+    errorName: error?.name,
+    stackLocation,
+  });
   return res.status(status).json({ error: status >= 500 ? fallback : error?.message ?? fallback, code });
 }
 export function createGooglePostAutomationController() {

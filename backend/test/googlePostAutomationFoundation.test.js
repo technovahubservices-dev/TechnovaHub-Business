@@ -41,6 +41,30 @@ test('first target-scoped GET creates defaults and recovers a workspace duplicat
   assert.equal(attempts, 2);
 });
 
+test('exact production-shaped GET does not use conflicting upsert operators', async (t) => {
+  t.mock.method(GoogleConnection, 'findOne', () => ({ select: () => ({ lean: async () => ({ _id: connection }) }) }));
+  t.mock.method(GoogleLocationLink, 'findOne', () => ({ lean: async () => ({ _id: 'link' }) }));
+  let update;
+  t.mock.method(GooglePostAutomationSettings, 'findOneAndUpdate', (filter, value) => { update = { filter, value }; return { lean: async () => ({ ...filter, ...value.$set, timezone: 'UTC' }) }; });
+  const out = res();
+  await createGooglePostAutomationController().get(req({}, { businessId: String(workspace), connectionId: String(connection), accountId: '110438283449114146023', locationId: '931040112113679955' }), out);
+  assert.equal(out.statusCode, 200);
+  assert.deepEqual(update.filter, { workspace });
+  assert.deepEqual(update.value.$setOnInsert, { workspace });
+  assert.equal(update.value.$set.googleConnection, String(connection));
+  assert.equal(update.value.$set.accountId, '110438283449114146023');
+  assert.equal(update.value.$set.locationId, '931040112113679955');
+});
+
+test('MongoDB conflict errors are sanitized instead of exposing numeric provider codes', async (t) => {
+  t.mock.method(GooglePostAutomationSettings, 'findOneAndUpdate', () => ({ lean: async () => { throw Object.assign(new Error('conflicting update operators'), { code: 40, name: 'MongoServerError' }); } }));
+  const out = res();
+  await createGooglePostAutomationController().get(req(), out);
+  assert.equal(out.statusCode, 503);
+  assert.equal(out.value.code, 'settings_unavailable');
+  assert.equal(out.value.error, 'Google Post automation settings are temporarily unavailable.');
+});
+
 test('workspace-only GET recovers a concurrent initialization duplicate-key race', async (t) => {
   let attempts = 0;
   t.mock.method(GooglePostAutomationSettings, 'findOneAndUpdate', (filter, update) => ({
