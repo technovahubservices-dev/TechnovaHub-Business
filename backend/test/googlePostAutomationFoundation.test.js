@@ -41,6 +41,22 @@ test('first target-scoped GET creates defaults and recovers a workspace duplicat
   assert.equal(attempts, 2);
 });
 
+test('workspace-only GET recovers a concurrent initialization duplicate-key race', async (t) => {
+  let attempts = 0;
+  t.mock.method(GooglePostAutomationSettings, 'findOneAndUpdate', (filter, update) => ({
+    lean: async () => {
+      attempts += 1;
+      if (attempts === 1) throw Object.assign(new Error('duplicate key'), { code: 11000 });
+      return { ...filter, ...update.$set, automaticPostsEnabled: false, postMode: 'SUGGESTIONS_ONLY' };
+    },
+  }));
+  const out = res();
+  await createGooglePostAutomationController().get(req(), out);
+  assert.equal(out.statusCode, 200);
+  assert.equal(out.value.settings.postMode, 'SUGGESTIONS_ONLY');
+  assert.equal(attempts, 2);
+});
+
 test('settings update validates and persists calendar fields', async (t) => {
   t.mock.method(GoogleConnection, 'findOne', () => ({ select: () => ({ lean: async () => ({ _id: connection }) }) }));
   t.mock.method(GoogleLocationLink, 'findOne', () => ({ lean: async () => ({ _id: 'link' }) }));

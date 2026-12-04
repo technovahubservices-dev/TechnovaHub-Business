@@ -49,7 +49,7 @@ async function upsertAutomationSettings(values, update) {
   try {
     return await GooglePostAutomationSettings.findOneAndUpdate(filter, { $set: { ...target, ...update }, $setOnInsert: insert }, { upsert: true, new: true, runValidators: true, setDefaultsOnInsert: true }).lean();
   } catch (error) {
-    if (error?.code !== 11000 || !exact) throw error;
+    if (error?.code !== 11000) throw error;
     return GooglePostAutomationSettings.findOneAndUpdate(filter, { $set: { ...target, ...update } }, { new: true, runValidators: true }).lean();
   }
 }
