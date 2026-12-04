@@ -36,6 +36,13 @@ function DraftList({ drafts, planned }) {
   </>;
 }
 
+function ServerDraftList({ drafts }) {
+  if (!drafts.length) return null;
+  return <div className="table-scroll"><table aria-label="Generated Google Post drafts"><thead><tr><th scope="col">Title</th><th scope="col">Scheduled</th><th scope="col">Status</th><th scope="col">Mode</th></tr></thead><tbody>
+    {drafts.map((draft) => <tr key={draft._id}><td><Link to={`/posts?post=${draft._id}`}>{draft.title || 'Untitled Google Post'}</Link></td><td>{draft.scheduledAt ? new Date(draft.scheduledAt).toLocaleString() : 'Not scheduled'}</td><td><Badge tone={draft.approvalStatus === 'REJECTED' || draft.status === 'REJECTED' ? 'warning' : draft.approvalStatus === 'APPROVED' ? 'success' : 'neutral'}>{draft.approvalStatus === 'APPROVED' ? 'Approved' : draft.approvalStatus === 'REJECTED' || draft.status === 'REJECTED' ? 'Rejected' : draft.status || 'DRAFT'}</Badge></td><td><Badge tone="purple">AI generated</Badge></td></tr>)}
+  </tbody></table></div>;
+}
+
 function OperationHistory({ target, workspaceId, connectionId }) {
   const [operations, setOperations] = useState([]);
   const [settings, setSettings] = useState(null);
@@ -85,6 +92,7 @@ export default function PostsPage() {
   const [editing, setEditing] = useState(null);
   const [feedback, setFeedback] = useState('');
   const [serverDraft, setServerDraft] = useState(null);
+  const [serverDrafts, setServerDrafts] = useState([]);
   const postId = params.get('post');
   const draft = postId && drafts.find(({ id }) => id === postId);
   const day = params.get('day');
@@ -98,6 +106,14 @@ export default function PostsPage() {
     setTarget(restored || { business: null, account: null, location: null });
   }, [activeWorkspace?.id, connectionId]);
   useEffect(() => { if (!postId || draft) { setServerDraft(null); return undefined; } let active = true; googlePostAutomationApi.getDraft(postId, { businessId: activeWorkspace?.id }).then(({ draft: value }) => { if (active) setServerDraft(value); }).catch(() => { if (active) setServerDraft(null); }); return () => { active = false; }; }, [postId, draft, activeWorkspace?.id]);
+  useEffect(() => {
+    if (!activeWorkspace?.id || !connectionId || !targetComplete(target)) { setServerDrafts([]); return undefined; }
+    let active = true;
+    googlePostAutomationApi.drafts({ businessId: activeWorkspace.id, connectionId, accountId: googleId(target.account), locationId: googleId(target.location) })
+      .then(({ drafts: values }) => { if (active) setServerDrafts(Array.isArray(values) ? values : []); })
+      .catch(() => { if (active) setServerDrafts([]); });
+    return () => { active = false; };
+  }, [activeWorkspace?.id, connectionId, target?.account?.id, target?.location?.id]);
 
   function updateTarget(next) {
     setTarget(next);
@@ -135,7 +151,7 @@ export default function PostsPage() {
         <div className="directory-state"><PostTargetFields target={target} onChange={(selected) => { updateTarget(selected); setFeedback(''); }} /></div>
         {targetComplete(target) && connection?.connected && <PublishedGooglePosts key={[target.business.id, target.account.id, target.location.id].join('/')} target={target}
           onEdit={(post) => { setEditing(post); setFeedback(''); navigate('/posts?view=google&edit=google'); }} />}
-      </> : <DraftList key={String(planned)} drafts={visible} planned={planned} />}
+      </> : <>{!planned && <ServerDraftList drafts={serverDrafts} />}<DraftList key={String(planned)} drafts={visible} planned={planned} /></>}
     </section>
     {connection?.connected && <GooglePostWeeklyCalendar target={target} connectionId={connectionId} workspaceId={activeWorkspace?.id} onEdit={(draft) => navigate(`/posts?post=${draft._id}`)} />}
     <OperationHistory target={target} workspaceId={activeWorkspace?.id} connectionId={connectionId} />

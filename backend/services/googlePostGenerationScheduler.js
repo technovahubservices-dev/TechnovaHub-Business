@@ -79,7 +79,16 @@ export async function runWeeklyGooglePostGeneration({ gemini, redis, logger = co
     const lockKey = `technovahub:google-post-generation:${workspace}`;
     if (!await acquireRecoveryLock(redis, lockKey, token, 10 * 60 * 1000)) continue;
     try {
-      const drafts = await service.weekly({ workspace: settings.workspace, googleConnection: settings.googleConnection, accountId: settings.accountId, locationId: settings.locationId, settings, userId: connection.user });
+      const generatedDrafts = await service.weekly({ workspace: settings.workspace, googleConnection: settings.googleConnection, accountId: settings.accountId, locationId: settings.locationId, settings, userId: connection.user });
+      // Keep one draft per persisted slot even if a provider or recovered run
+      // returns the same slot more than once in a single batch.
+      const seenSlots = new Set();
+      const drafts = generatedDrafts.filter((draft) => {
+        const slot = draft.scheduledAt ? `${new Date(draft.scheduledAt).toISOString()}:${draft.topicType || 'STANDARD'}` : String(draft._id);
+        if (seenSlots.has(slot)) return false;
+        seenSlots.add(slot);
+        return true;
+      });
       const scheduled = [];
       if (settings.postMode === 'AUTOMATIC') {
         const existingDrafts = await draftModel.find({
@@ -107,5 +116,10 @@ export async function runWeeklyGooglePostGeneration({ gemini, redis, logger = co
 export function startGooglePostGenerationScheduler({ intervalMs = 60 * 60 * 1000, run = async () => {}, logger = console } = {}) {
   let running = false;
   const tick = async () => { if (running) return; running = true; try { await run(); } catch (error) { logger.warn?.('Google Post generation scheduler failed', { code: error?.code ?? 'generation_scheduler_failed' }); } finally { running = false; } };
-  const timer = setInterval(tick, intervalMs); timer.unref?.(); return { runNow: tick, stop: () => clearInterval(timer) };
+  const timer = setInterval(tick, intervalMs); timer.unref?.();
+  // Run once at startup so a worker restart recovers missed weekly generation
+  // without waiting for the next interval. Draft/slot checks remain the
+  // idempotency boundary for repeated or concurrent runs.
+  void tick();
+  return { runNow: tick, stop: () => clearInterval(timer) };
 }

@@ -16,6 +16,14 @@ test('weekly generation scheduler prevents overlapping runs and can be stopped',
   scheduler.stop();
 });
 
+test('weekly generation scheduler runs immediately after worker startup for missed-run recovery', async () => {
+  let calls = 0;
+  const scheduler = startGooglePostGenerationScheduler({ intervalMs: 60_000, run: async () => { calls += 1; } });
+  await new Promise((resolve) => setImmediate(resolve));
+  scheduler.stop();
+  assert.equal(calls, 1);
+});
+
 test('automatic weekly generation creates one durable operation and scheduled action', async () => {
   const settings = { workspace: 'workspace-1', googleConnection: 'connection-1', accountId: 'account-1', locationId: 'location-1', postMode: 'AUTOMATIC', automaticPostsEnabled: true, consentStatus: 'GRANTED', consentVersion: 'v1', timezone: 'UTC' };
   const draft = { _id: 'draft-1', scheduledAt: new Date(Date.now() + 3600000), topicType: 'STANDARD' };
@@ -53,4 +61,18 @@ test('suggestions-only weekly generation remains draft-only', async () => {
   const result = await runWeeklyGooglePostGeneration({ ...models });
   assert.equal(result[0].mode, 'SUGGESTIONS_ONLY');
   assert.equal(scheduled, 0);
+});
+
+test('disabled automatic settings are skipped without invoking generation', async () => {
+  let generated = 0;
+  const settings = { workspace: 'workspace-disabled', googleConnection: 'connection-disabled', accountId: 'account-disabled', locationId: 'location-disabled', postMode: 'AUTOMATIC', automaticPostsEnabled: false, consentStatus: 'NOT_GRANTED', timezone: 'UTC' };
+  const result = await runWeeklyGooglePostGeneration({
+    settingsModel: { find: () => ({ sort: () => ({ limit: () => ({ lean: async () => [settings] }) }) }) },
+    generationService: { weekly: async () => { generated += 1; return []; } },
+    connectionModel: { findOne: () => ({ select: () => ({ lean: async () => ({ _id: 'connection-disabled', user: 'user-disabled' }) }) }) },
+    linkModel: { findOne: () => ({ select: () => ({ lean: async () => ({ _id: 'link-disabled' }) }) }) },
+    redis: { set: async () => 'OK', eval: async () => 1 },
+  });
+  assert.deepEqual(result, []);
+  assert.equal(generated, 0);
 });
