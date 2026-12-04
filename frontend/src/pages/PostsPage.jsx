@@ -10,8 +10,8 @@ import { useDrafts, useGoogle } from '../hooks/contexts';
 import { useAuth } from '../hooks/contexts';
 import GooglePostWeeklyCalendar from '../components/GooglePostWeeklyCalendarActions';
 import GooglePostAutomationPanel from '../components/GooglePostAutomationPanel';
-import { postState, targetComplete } from '../services/googlePosts';
-import { googlePostAutomationApi } from '../services/api';
+import { googleId, persistGooglePostTarget, postState, readGooglePostTarget, targetComplete } from '../services/googlePosts';
+import { apiMessage, googlePostAutomationApi } from '../services/api';
 
 function DraftList({ drafts, planned }) {
   const { remove } = useDrafts();
@@ -42,28 +42,30 @@ function OperationHistory({ target, workspaceId, connectionId }) {
   const [state, setState] = useState({ loading: false, error: '' });
   const [busy, setBusy] = useState('');
   const [refresh, setRefresh] = useState(0);
+  const accountId = googleId(target?.account);
+  const locationId = googleId(target?.location);
   useEffect(() => {
-    if (!target?.account?.id || !target?.location?.id || !workspaceId || !connectionId) { setOperations([]); return undefined; }
+    if (!accountId || !locationId || !workspaceId || !connectionId) { setOperations([]); return undefined; }
     let active = true;
     setState({ loading: true, error: '' });
     Promise.all([
-      googlePostAutomationApi.operations({ businessId: workspaceId, connectionId, accountId: target.account.id, locationId: target.location.id }),
-      googlePostAutomationApi.settings({ businessId: workspaceId, connectionId, accountId: target.account.id, locationId: target.location.id }),
-    ]).then(([history, config]) => { if (active) { setOperations(history.operations ?? []); setSettings(config.settings ?? null); setState({ loading: false, error: '' }); } }).catch(() => { if (active) setState({ loading: false, error: 'Unable to load publishing history.' }); });
+      googlePostAutomationApi.operations({ businessId: workspaceId, connectionId, accountId, locationId }),
+      googlePostAutomationApi.settings({ businessId: workspaceId, connectionId, accountId, locationId }),
+    ]).then(([history, config]) => { if (active) { setOperations(history.operations ?? []); setSettings(config.settings ?? null); setState({ loading: false, error: '' }); } }).catch((error) => { if (active) setState({ loading: false, error: apiMessage(error, 'Unable to load publishing history.') }); });
     return () => { active = false; };
-  }, [target?.account?.id, target?.location?.id, workspaceId, connectionId, refresh]);
-  if (!target?.account?.id || !target?.location?.id || !workspaceId || !connectionId) return null;
+  }, [accountId, locationId, workspaceId, connectionId, refresh]);
+  if (!accountId || !locationId || !workspaceId || !connectionId) return null;
   const automatic = settings?.automaticPostsEnabled === true && settings?.postMode === 'AUTOMATIC';
   async function cancel(operation) {
     if (!window.confirm('Cancel this scheduled Google Post?')) return;
     setBusy(operation._id); setState((current) => ({ ...current, error: '' }));
-    try { await googlePostAutomationApi.cancel(operation._id, { businessId: workspaceId, connectionId, accountId: target.account.id, locationId: target.location.id }); setRefresh((value) => value + 1); } catch { setState((current) => ({ ...current, error: 'Unable to cancel this scheduled post.' })); } finally { setBusy(''); }
+    try { await googlePostAutomationApi.cancel(operation._id, { businessId: workspaceId, connectionId, accountId, locationId }); setRefresh((value) => value + 1); } catch (error) { setState((current) => ({ ...current, error: apiMessage(error, 'Unable to cancel this scheduled post.') })); } finally { setBusy(''); }
   }
   async function reschedule(operation) {
     const value = window.prompt('Enter a future local date/time (YYYY-MM-DDTHH:mm):', operation.scheduledAt ? new Date(operation.scheduledAt).toISOString().slice(0, 16) : '');
     if (!value) return;
     setBusy(operation._id); setState((current) => ({ ...current, error: '' }));
-    try { await googlePostAutomationApi.reschedule(operation._id, { businessId: workspaceId, connectionId, accountId: target.account.id, locationId: target.location.id, scheduledAt: new Date(value).toISOString(), timezone: settings?.timezone || 'UTC' }); setRefresh((current) => current + 1); } catch { setState((current) => ({ ...current, error: 'Unable to reschedule this post.' })); } finally { setBusy(''); }
+    try { await googlePostAutomationApi.reschedule(operation._id, { businessId: workspaceId, connectionId, accountId, locationId, scheduledAt: new Date(value).toISOString(), timezone: settings?.timezone || 'UTC' }); setRefresh((current) => current + 1); } catch (error) { setState((current) => ({ ...current, error: apiMessage(error, 'Unable to reschedule this post.') })); } finally { setBusy(''); }
   }
   return <section className="card table-card post-operations" aria-label="Google post automation status">
     <div className="table-top"><div className="section-intro"><h2>Automation status</h2><p>{automatic ? 'Eligible scheduled posts publish in the background after consent and validation.' : 'Suggestions only: drafts require your review and are not published automatically.'}</p></div><Badge tone={automatic ? 'success' : 'neutral'}>{automatic ? 'Automatic publishing' : 'Suggestions only'}</Badge></div>
@@ -76,6 +78,7 @@ export default function PostsPage() {
   const { drafts } = useDrafts();
   const { connection } = useGoogle();
   const { activeWorkspace } = useAuth();
+  const connectionId = connection?.connectionId;
   const navigate = useNavigate();
   const [params] = useSearchParams();
   const [target, setTarget] = useState({ business: null, account: null, location: null });
@@ -90,7 +93,16 @@ export default function PostsPage() {
   const published = view === 'google';
   const googleEdit = params.get('edit') === 'google' && editing;
   const visible = drafts.filter((post) => Boolean(post.scheduledAt) === planned);
+  useEffect(() => {
+    const restored = readGooglePostTarget(activeWorkspace?.id, connectionId);
+    setTarget(restored || { business: null, account: null, location: null });
+  }, [activeWorkspace?.id, connectionId]);
   useEffect(() => { if (!postId || draft) { setServerDraft(null); return undefined; } let active = true; googlePostAutomationApi.getDraft(postId, { businessId: activeWorkspace?.id }).then(({ draft: value }) => { if (active) setServerDraft(value); }).catch(() => { if (active) setServerDraft(null); }); return () => { active = false; }; }, [postId, draft, activeWorkspace?.id]);
+
+  function updateTarget(next) {
+    setTarget(next);
+    persistGooglePostTarget(activeWorkspace?.id, connectionId, next);
+  }
 
   function showGooglePosts() {
     setEditing(null);
@@ -105,11 +117,11 @@ export default function PostsPage() {
   }
 
   if (params.get('compose') === '1' || draft || serverDraft || googleEdit) return <GooglePostComposer key={googleEdit?._id ?? googleEdit?.id ?? draft?._id ?? draft?.id ?? serverDraft?._id ?? day ?? 'new'}
-    draft={draft || serverDraft} post={googleEdit || null} day={/^\d{4}-\d{2}-\d{2}$/.test(day ?? '') ? day : null} target={target} setTarget={setTarget} onSaved={saved} onClose={showGooglePosts} />;
+    draft={draft || serverDraft} post={googleEdit || null} day={/^\d{4}-\d{2}-\d{2}$/.test(day ?? '') ? day : null} target={target} setTarget={updateTarget} onSaved={saved} onClose={showGooglePosts} />;
 
   return <>
     <PageHeading title="Posts" description="Draft updates and manage Google Business Profile posts by location."><Link className="button button-primary" to="/posts?compose=1"><Plus size={18} /> Create post</Link></PageHeading>
-    <GooglePostAutomationPanel workspaceId={activeWorkspace?.id} target={target} setTarget={setTarget} connection={connection} />
+    <GooglePostAutomationPanel workspaceId={activeWorkspace?.id} target={target} setTarget={updateTarget} connection={connection} />
     {postId && !draft && <Notice tone="warning">This draft is unavailable in this browser.</Notice>}
     {published && feedback && <Notice tone={feedback.startsWith('Google rejected') ? 'warning' : 'success'} action={<button className="button button-quiet button-small" onClick={() => setFeedback('')}>Dismiss</button>}>{feedback}</Notice>}
     <section className="card table-card">
@@ -120,12 +132,12 @@ export default function PostsPage() {
         <Link aria-current={planned ? 'page' : undefined} to="/posts?view=planned">Local plans</Link>
       </nav>
       {published ? <>
-        <div className="directory-state"><PostTargetFields target={target} onChange={(selected) => { setTarget(selected); setFeedback(''); }} /></div>
+        <div className="directory-state"><PostTargetFields target={target} onChange={(selected) => { updateTarget(selected); setFeedback(''); }} /></div>
         {targetComplete(target) && connection?.connected && <PublishedGooglePosts key={[target.business.id, target.account.id, target.location.id].join('/')} target={target}
           onEdit={(post) => { setEditing(post); setFeedback(''); navigate('/posts?view=google&edit=google'); }} />}
       </> : <DraftList key={String(planned)} drafts={visible} planned={planned} />}
     </section>
-    {connection?.connected && <GooglePostWeeklyCalendar target={target} connectionId={connection.connectionId} workspaceId={activeWorkspace?.id} onEdit={(draft) => navigate(`/posts?post=${draft._id}`)} />}
-    <OperationHistory target={target} workspaceId={activeWorkspace?.id} connectionId={connection?.connectionId} />
+    {connection?.connected && <GooglePostWeeklyCalendar target={target} connectionId={connectionId} workspaceId={activeWorkspace?.id} onEdit={(draft) => navigate(`/posts?post=${draft._id}`)} />}
+    <OperationHistory target={target} workspaceId={activeWorkspace?.id} connectionId={connectionId} />
   </>;
 }

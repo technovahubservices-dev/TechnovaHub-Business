@@ -1,6 +1,27 @@
 import { api } from './api';
 
-export const googleId = (resource) => resource?.id.split('/').at(-1);
+export const googleId = (resource) => {
+  const value = typeof resource === 'string' ? resource : resource?.id;
+  return typeof value === 'string' ? value.split('/').at(-1) : undefined;
+};
+
+const targetStorageKey = (workspaceId, connectionId) => `technovahub.googlePostTarget:${workspaceId}:${connectionId}`;
+
+export function readGooglePostTarget(workspaceId, connectionId) {
+  if (!workspaceId || !connectionId) return null;
+  try {
+    const value = JSON.parse(window.sessionStorage.getItem(targetStorageKey(workspaceId, connectionId)) || 'null');
+    return value?.business?.id && value?.account?.id && value?.location?.id ? value : null;
+  } catch { return null; }
+}
+
+export function persistGooglePostTarget(workspaceId, connectionId, target) {
+  if (!workspaceId || !connectionId) return;
+  try {
+    if (target?.business?.id && target?.account?.id && target?.location?.id) window.sessionStorage.setItem(targetStorageKey(workspaceId, connectionId), JSON.stringify(target));
+    else window.sessionStorage.removeItem(targetStorageKey(workspaceId, connectionId));
+  } catch { /* in-memory selection remains usable */ }
+}
 
 function locationRoute({ business, account, location }) {
   const [businessId, accountId, locationId] = [business.id, googleId(account), googleId(location)].map(encodeURIComponent);

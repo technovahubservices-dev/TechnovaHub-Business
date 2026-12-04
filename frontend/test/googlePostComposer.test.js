@@ -29,3 +29,18 @@ test('Google Posts automation panel exposes persisted settings, consent and week
   assert.match(panel, /timezone/);
   assert.match(panel, /Generate weekly drafts/);
 });
+
+test('Google Post automation normalizes resource names and persists target scope', async () => {
+  const posts = await readFile(new URL('../src/services/googlePosts.js', import.meta.url), 'utf8');
+  const panel = await readFile(new URL('../src/components/GooglePostAutomationPanel.jsx', import.meta.url), 'utf8');
+  const calendar = await readFile(new URL('../src/components/GooglePostWeeklyCalendarActions.jsx', import.meta.url), 'utf8');
+  const page = await readFile(new URL('../src/pages/PostsPage.jsx', import.meta.url), 'utf8');
+  assert.match(posts, /value\.split\('\/'\)\.at\(-1\)/);
+  assert.match(posts, /persistGooglePostTarget/);
+  assert.match(panel, /googleId\(target\?\.account\)/);
+  assert.match(panel, /googleId\(target\?\.location\)/);
+  assert.match(calendar, /googleId\(target\?\.account\)/);
+  assert.doesNotMatch(calendar, /Publishing is reserved for Phase 3/);
+  assert.match(page, /readGooglePostTarget/);
+  assert.match(page, /apiMessage\(error, 'Unable to load publishing history\.'/);
+});

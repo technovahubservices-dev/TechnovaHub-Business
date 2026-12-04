@@ -4,6 +4,7 @@ import { CalendarClock, RefreshCw, Save } from 'lucide-react';
 import { Badge, Notice } from './ui';
 import PostTargetFields from './PostTargetFields';
 import { apiMessage, googlePostAutomationApi } from '../services/api';
+import { googleId } from '../services/googlePosts';
 
 const weekdays = [
   ['0', 'Sunday'], ['1', 'Monday'], ['2', 'Tuesday'], ['3', 'Wednesday'],
@@ -14,13 +15,13 @@ function scopeFor({ workspaceId, target, connection }) {
   return {
     businessId: workspaceId,
     connectionId: connection?.connectionId,
-    accountId: target?.account?.id,
-    locationId: target?.location?.id,
+    accountId: googleId(target?.account),
+    locationId: googleId(target?.location),
   };
 }
 
 export default function GooglePostAutomationPanel({ workspaceId, target, setTarget, connection, onChanged }) {
-  const complete = Boolean(workspaceId && target?.account?.id && target?.location?.id && connection?.connectionId);
+  const complete = Boolean(workspaceId && connection?.connected === true && target?.account?.id && target?.location?.id && connection?.connectionId);
   const [settings, setSettings] = useState(null);
   const [form, setForm] = useState({ automaticPostsEnabled: false, postMode: 'SUGGESTIONS_ONLY', postingFrequency: 'WEEKLY', preferredPostingDays: [], preferredPostingTimes: ['10:00'], timezone: 'UTC', enabledContentCategories: [] });
   const [state, setState] = useState({ loading: false, saving: false, generating: false, error: '', message: '' });
