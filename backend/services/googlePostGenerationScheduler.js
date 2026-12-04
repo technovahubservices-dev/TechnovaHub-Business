@@ -1,0 +1,111 @@
+import GooglePostAutomationSettings from '../models/GooglePostAutomationSettings.js';
+import GoogleConnection from '../models/GoogleConnection.js';
+import GoogleLocationLink from '../models/GoogleLocationLink.js';
+import { createGooglePostGenerationService } from './googlePostGenerationService.js';
+import { acquireRecoveryLock, releaseRecoveryLock } from './googlePostRecoveryService.js';
+import GooglePostPublicationOperation from '../models/GooglePostPublicationOperation.js';
+import { createHash } from 'node:crypto';
+import { createScheduledAction } from './scheduledActionService.js';
+import ContentDraft from '../models/ContentDraft.js';
+
+const operationKey = ({ workspace, googleConnection, accountId, locationId, scheduledAt, topicType }) => createHash('sha256')
+  .update(`${workspace}:${googleConnection}:${accountId}:${locationId}:${new Date(scheduledAt).toISOString()}:${topicType}`)
+  .digest('hex');
+
+export async function scheduleGeneratedDraft({ draft, settings, workspace, userId, operationModel = GooglePostPublicationOperation, scheduleAction = createScheduledAction, draftModel = ContentDraft }) {
+  const scope = { workspace, googleConnection: settings.googleConnection, accountId: settings.accountId, locationId: settings.locationId };
+  const existing = await operationModel.findOne({ workspace, draft: draft._id }).lean();
+  if (existing) return { operation: existing, created: false, deduplicated: true };
+  let operation;
+  try {
+    operation = await operationModel.create({
+      ...scope,
+      draft: draft._id,
+      idempotencyKey: operationKey({ ...scope, scheduledAt: draft.scheduledAt, topicType: draft.topicType }),
+      scheduledAt: draft.scheduledAt,
+      status: 'SCHEDULED',
+      version: 1,
+    });
+  } catch (error) {
+    if (error?.code !== 11000) throw error;
+    const duplicate = await operationModel.findOne({ workspace, draft: draft._id }).lean();
+    if (duplicate) return { operation: duplicate, created: false, deduplicated: true };
+    throw error;
+  }
+  try {
+    const action = await scheduleAction({
+      workspace,
+      createdBy: userId,
+      actionType: 'GOOGLE_POST_PUBLICATION',
+      resourceType: 'GooglePostPublicationOperation',
+      resourceId: String(operation._id),
+      operationVersion: operation.version,
+      scheduledAt: operation.scheduledAt,
+      timezone: settings.timezone,
+    });
+    const queued = await operationModel.findOneAndUpdate(
+      { _id: operation._id, version: operation.version, status: 'SCHEDULED' },
+      { $set: { status: 'QUEUED', queueJobId: action.queueJobId, errorReason: null } },
+      { new: true },
+    ).lean();
+    await draftModel.updateOne(
+      { _id: draft._id, workspace, status: 'DRAFT' },
+      { $set: { status: 'SCHEDULED' } },
+    );
+    return { operation: queued ?? operation, created: true, queued: true };
+  } catch (error) {
+    // MongoDB and BullMQ are not transactional. Keep the operation recoverable;
+    // the recovery scheduler can reconstruct the current-version job later.
+    await operationModel.updateOne(
+      { _id: operation._id, version: operation.version, status: 'SCHEDULED' },
+      { $set: { queueJobId: null, errorReason: 'queue_enqueue_failed' } },
+    ).catch(() => {});
+    return { operation: { ...operation.toObject(), errorReason: 'queue_enqueue_failed' }, created: true, queued: false, reasonCode: error?.code ?? 'queue_enqueue_failed' };
+  }
+}
+
+export async function runWeeklyGooglePostGeneration({ gemini, redis, logger = console, limit = 50, settingsModel = GooglePostAutomationSettings, connectionModel = GoogleConnection, linkModel = GoogleLocationLink, operationModel = GooglePostPublicationOperation, draftModel = ContentDraft, generationService, scheduleAction = createScheduledAction }) {
+  const settingsRows = await settingsModel.find({ postMode: { $in: ['AUTOMATIC', 'SUGGESTIONS_ONLY'] } }).sort({ _id: 1 }).limit(Math.min(100, Math.max(1, Number(limit) || 50))).lean();
+  const service = generationService ?? createGooglePostGenerationService({ gemini });
+  const results = [];
+  for (const settings of settingsRows) {
+    const workspace = String(settings.workspace || '');
+    if (!workspace || !settings.googleConnection || !settings.accountId || !settings.locationId) continue;
+    if (settings.postMode === 'AUTOMATIC' && !(settings.automaticPostsEnabled && settings.consentStatus === 'GRANTED' && settings.consentVersion === 'v1')) continue;
+    const connection = await connectionModel.findOne({ _id: settings.googleConnection, workspace: settings.workspace, credentials: { $exists: true }, reconnectRequired: { $ne: true }, disconnectPending: { $ne: true } }).select('_id user').lean();
+    const link = await linkModel.findOne({ workspace: settings.workspace, googleConnection: settings.googleConnection, accountResource: `accounts/${settings.accountId}`, locationResource: `accounts/${settings.accountId}/locations/${settings.locationId}`, status: 'linked' }).select('_id').lean();
+    if (!connection || !link) continue;
+    const token = `${process.pid}:${workspace}:generation`;
+    const lockKey = `technovahub:google-post-generation:${workspace}`;
+    if (!await acquireRecoveryLock(redis, lockKey, token, 10 * 60 * 1000)) continue;
+    try {
+      const drafts = await service.weekly({ workspace: settings.workspace, googleConnection: settings.googleConnection, accountId: settings.accountId, locationId: settings.locationId, settings, userId: connection.user });
+      const scheduled = [];
+      if (settings.postMode === 'AUTOMATIC') {
+        const existingDrafts = await draftModel.find({
+          workspace: settings.workspace,
+          googleConnection: settings.googleConnection,
+          accountId: settings.accountId,
+          locationId: settings.locationId,
+          aiGenerated: true,
+          status: { $in: ['DRAFT', 'SCHEDULED'] },
+          approvalStatus: { $ne: 'REJECTED' },
+          scheduledAt: { $gt: new Date() },
+        }).lean();
+        const candidates = new Map([...existingDrafts, ...drafts].map((draft) => [String(draft._id), draft]));
+        for (const draft of candidates.values()) scheduled.push(await scheduleGeneratedDraft({ draft, settings, workspace: settings.workspace, userId: connection.user, operationModel, scheduleAction, draftModel }));
+      }
+      results.push({ workspace, generated: drafts.length, scheduled: scheduled.filter((item) => item.queued).length, deduplicated: scheduled.filter((item) => item.deduplicated).length, mode: settings.postMode });
+    } catch (error) {
+      logger.warn?.('Google Post weekly generation failed', { workspace, code: error?.code ?? 'weekly_generation_failed' });
+      results.push({ workspace, generated: 0, status: 'FAILED', reasonCode: error?.code ?? 'weekly_generation_failed' });
+    } finally { await releaseRecoveryLock(redis, lockKey, token).catch(() => {}); }
+  }
+  return results;
+}
+
+export function startGooglePostGenerationScheduler({ intervalMs = 60 * 60 * 1000, run = async () => {}, logger = console } = {}) {
+  let running = false;
+  const tick = async () => { if (running) return; running = true; try { await run(); } catch (error) { logger.warn?.('Google Post generation scheduler failed', { code: error?.code ?? 'generation_scheduler_failed' }); } finally { running = false; } };
+  const timer = setInterval(tick, intervalMs); timer.unref?.(); return { runNow: tick, stop: () => clearInterval(timer) };
+}

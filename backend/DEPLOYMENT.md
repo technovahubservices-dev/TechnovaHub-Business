@@ -2,6 +2,12 @@
 
 The existing application requires one web service, one background worker service, MongoDB, and Redis. The scheduler is registered by the worker through BullMQ; it is not a separate process.
 
+## Google Posts staging limitations
+
+Google Post automation settings currently store one selected Google connection/account/location per workspace. Do not assume that enabling a workspace enables every linked location; multi-location support requires a backward-compatible settings collection keyed by workspace, connection, account and location plus per-location UI and migration review.
+
+Post media currently uses validated public HTTPS URLs. The existing Google Photos upload client is not a Google Local Posts media-upload implementation. Before adding uploads, confirm the officially supported Google Business Profile Local Posts API workflow, required scopes, URL accessibility requirements and retention behavior against a dedicated staging location.
+
 ## Web service
 
 - Root directory: `backend`

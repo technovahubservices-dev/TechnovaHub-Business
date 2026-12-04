@@ -21,6 +21,10 @@ import AutomaticReviewPublishingOperation from './models/AutomaticReviewPublishi
 import { publishAutomaticReviewReply, reconcileUncertainAutomaticReviewReply } from './services/automaticReviewPublishingService.js';
 import { reserveAutomaticPublishingOperation } from './services/automaticReviewReplyEligibilityService.js';
 import { enqueueAutomaticPublishingExecution } from './services/jobQueue.js';
+import { publishGooglePostOperation } from './services/googlePostPublishingService.js';
+import { recoverStaleGooglePostOperations, startGooglePostRecoveryScheduler, discoverEligibleGooglePostWorkspaces, dispatchWorkspaceRecovery, acquireRecoveryLock, releaseRecoveryLock } from './services/googlePostRecoveryService.js';
+import { reconcileGooglePostOperation } from './services/googlePostReconciliationService.js';
+import { runWeeklyGooglePostGeneration, startGooglePostGenerationScheduler } from './services/googlePostGenerationScheduler.js';
 
 dotenv.config({ path: fileURLToPath(new URL('./.env', import.meta.url)), quiet: true });
 const redis = redisOptions();
@@ -51,6 +55,30 @@ if (!redis) {
     }
     const googleConfig = readGoogleConfig();
     const googleConnection = googleConfig ? createGoogleConnectionService(googleConfig) : null;
+    const redisClient = await queue.getBackend().client;
+    const recoverAllGooglePostWorkspaces = async () => {
+      if (!googleConnection) return { status: 'SKIPPED', reasonCode: 'google_not_configured' };
+      const workspaces = [];
+      let afterId;
+      for (let page = 0; page < 100; page += 1) {
+        const discovered = await discoverEligibleGooglePostWorkspaces({ limit: 50, afterId });
+        workspaces.push(...discovered.workspaces);
+        if (!discovered.hasMore || !discovered.nextAfterId || String(discovered.nextAfterId) === String(afterId)) break;
+        afterId = discovered.nextAfterId;
+      }
+      return dispatchWorkspaceRecovery({
+        workspaces,
+        recoverWorkspace: async (workspace) => {
+          const token = `${process.pid}:${workspace}:${Date.now()}`;
+          const key = `technovahub:google-post-recovery:${workspace}`;
+          if (!await acquireRecoveryLock(redisClient, key, token)) return { status: 'SKIPPED', reasonCode: 'workspace_recovery_locked' };
+          try { return await recoverStaleGooglePostOperations({ workspaceId: workspace, connectionService: googleConnection, queue }); }
+          finally { await releaseRecoveryLock(redisClient, key, token).catch(() => {}); }
+        },
+      });
+    };
+    const postRecoveryScheduler = googleConnection ? startGooglePostRecoveryScheduler({ recover: recoverAllGooglePostWorkspaces, redis: redisClient }) : null;
+    const postGenerationScheduler = startGooglePostGenerationScheduler({ run: () => runWeeklyGooglePostGeneration({ gemini: ai, redis: redisClient }) });
     const worker = new Worker(queueName, async (job, token) => {
       if (job.name === 'REVIEW_PROCESSING' || job.name === REVIEW_DRAFT_BACKFILL) {
         return processReviewDraftJob(job, token, { ai });
@@ -139,10 +167,18 @@ if (!redis) {
         return reconcileUncertainAutomaticReviewReply({ operationId: job.data.operationId, workspaceId: job.data.workspace, connectionService: googleConnection });
       }
       if (job.name === 'AUTOMATIC_REVIEW_PUBLISH_SHADOW') return { status: 'DISABLED', reasonCode: 'shadow_not_implemented' };
+      if (job.name === 'GOOGLE_POST_RECONCILE') return reconcileGooglePostOperation({ operationId: job.data.operationId, workspaceId: job.data.workspace, connectionService: googleConnection });
+      if (job.name === 'GOOGLE_POST_PUBLICATION' && job.data?.operationId) {
+        const expectedVersion = Number(job.data.operationVersion ?? job.data.version);
+        if (!Number.isInteger(expectedVersion) || expectedVersion < 1) return { status: 'STALE', reasonCode: 'operation_version_missing' };
+        const operation = await GooglePostPublicationOperation.findOne({ _id: job.data.operationId, workspace: job.data.workspace }).select('status version').lean();
+        if (!operation || !['QUEUED', 'SCHEDULED'].includes(operation.status) || Number(operation.version) !== expectedVersion) return { status: 'STALE', reasonCode: 'operation_version_mismatch' };
+        return publishGooglePostOperation({ operationId: job.data.operationId, workspaceId: job.data.workspace, expectedVersion, connectionService: googleConnection });
+      }
       if (!job.data?.scheduledActionId) throw new Error('unsupported_job_type');
       const action = await ScheduledAction.findById(job.data.scheduledActionId);
       if (!action || action.status === 'CANCELLED') return { status: 'SKIPPED' };
-      if (action.actionType === 'GOOGLE_POST_PUBLICATION') throw new Error('Automatic Google publishing is disabled.');
+      if (action.actionType === 'GOOGLE_POST_PUBLICATION') { const operation = await GooglePostPublicationOperation.findOne({ _id: action.resourceId, workspace: action.workspace }).select('status version').lean(); const expectedVersion = Number(job.data?.operationVersion ?? job.data?.version); if (!operation || !['QUEUED','SCHEDULED'].includes(operation.status)) return { status: 'STALE', reasonCode: 'operation_not_eligible' }; if (!Number.isInteger(expectedVersion) || expectedVersion !== Number(operation.version)) return { status: 'STALE', reasonCode: 'operation_version_mismatch' }; return publishGooglePostOperation({ operationId: action.resourceId, workspaceId: action.workspace, expectedVersion, connectionService: googleConnection }); }
       await ScheduledAction.updateOne({ _id: action._id }, { status: 'COMPLETED', completedAt: new Date(), $inc: { attempts: 1 } });
       return { status: 'COMPLETED' };
     }, { connection: redis });
@@ -156,7 +192,7 @@ if (!redis) {
     worker.on('error', (error) => console.error('BullMQ worker error', { name: error.name, code: error.code ?? 'worker_error' }));
     await worker.waitUntilReady();
     console.info('BullMQ worker ready', { queue: queueName });
-    const shutdown = async () => { await worker.close(); await closeJobQueue(); await disconnectDatabase(); };
+    const shutdown = async () => { postRecoveryScheduler?.stop(); postGenerationScheduler?.stop(); await worker.close(); await closeJobQueue(); await disconnectDatabase(); };
     process.on('SIGTERM', shutdown); process.on('SIGINT', shutdown);
   };
   run().catch(async (error) => {

@@ -1,0 +1,2 @@
+import assert from 'node:assert/strict'; import test from 'node:test'; import { classifyGooglePostFailure, retryBackoff } from '../services/googlePostRetryPolicy.js';
+test('retry policy distinguishes rate limits, permanent errors and uncertainty',()=>{assert.equal(classifyGooglePostFailure({response:{status:429}}).retryable,true);assert.equal(classifyGooglePostFailure({response:{status:400}}).retryable,false);assert.equal(classifyGooglePostFailure({code:'ETIMEDOUT'}).reconcile,true);assert.equal(retryBackoff(20,5000,60000,1),60000);});

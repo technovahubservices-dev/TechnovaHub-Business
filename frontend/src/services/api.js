@@ -102,6 +102,20 @@ export const googleApi = {
   accounts: async (params, signal) => (await api.get('/google/accounts', { params, signal, timeout: 30_000 })).data,
   locations: async (params, signal) => (await api.get('/google/locations', { params, signal, timeout: 30_000 })).data,
 };
+export const googlePostAutomationApi = {
+  drafts: async (params = {}, signal) => (await api.get('/google-post-generation/drafts', { params, signal })).data,
+  getDraft: async (id, params = {}) => (await api.get(`/google-post-generation/drafts/${id}`, { params })).data,
+  updateDraft: async (id, input) => (await api.patch(`/google-post-generation/drafts/${id}`, input)).data,
+  operations: async (params = {}, signal) => (await api.get('/google-post-scheduling/operations', { params, signal })).data,
+  settings: async (params = {}, signal) => (await api.get('/google-post-automation/settings', { params, signal })).data,
+  updateSettings: async (input) => (await api.patch('/google-post-automation/settings', input)).data,
+  consentSettings: async (input) => (await api.post('/google-post-automation/settings/consent', input)).data,
+  revokeSettings: async (input) => (await api.post('/google-post-automation/settings/revoke', input)).data,
+  generateWeekly: async (input) => (await api.post('/google-post-generation/weekly', input)).data,
+  schedule: async (draftId, input) => (await api.post(`/google-post-scheduling/drafts/${draftId}/schedule`, input)).data,
+  cancel: async (operationId, input) => (await api.post(`/google-post-scheduling/operations/${operationId}/cancel`, input)).data,
+  reschedule: async (operationId, input) => (await api.post(`/google-post-scheduling/operations/${operationId}/reschedule`, input)).data,
+};
 
 export async function countGoogleLocations(params, signal) {
   const locations = new Set();

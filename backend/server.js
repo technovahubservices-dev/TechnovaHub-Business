@@ -9,6 +9,7 @@ import helmet from 'helmet';
 import { connectDatabase, disconnectDatabase } from './config/db.js';
 import { readGoogleConfig } from './config/google.js';
 import { readAiConfig } from './config/ai.js';
+import { createGeminiService } from './services/geminiService.js';
 import { readJwtConfig } from './config/jwt.js';
 import Business from './models/Business.js';
 import GoogleConnection from './models/GoogleConnection.js';
@@ -23,6 +24,9 @@ import createMediaRoutes from './routes/mediaRoutes.js';
 import createNotificationRoutes from './routes/notificationRoutes.js';
 import createReviewReplyRoutes from './routes/reviewReplyRoutes.js';
 import createAISettingsRoutes from './routes/aiSettingsRoutes.js';
+import createGooglePostAutomationRoutes from './routes/googlePostAutomationRoutes.js';
+import createGooglePostGenerationRoutes from './routes/googlePostGenerationRoutes.js';
+import createGooglePostSchedulingRoutes from './routes/googlePostSchedulingRoutes.js';
 
 function readConfig() {
   const { error } = dotenv.config({
@@ -94,6 +98,9 @@ async function start() {
   app.use('/api/review-replies', createReviewReplyRoutes(jwtConfig, googleConfig));
   app.use('/api/ai', createAiRoutes(jwtConfig, aiConfig));
   app.use('/api/ai-settings', createAISettingsRoutes(jwtConfig));
+  app.use('/api/google-post-automation', createGooglePostAutomationRoutes(jwtConfig));
+  app.use('/api/google-post-generation', createGooglePostGenerationRoutes(jwtConfig, createGeminiService(aiConfig)));
+  app.use('/api/google-post-scheduling', createGooglePostSchedulingRoutes(jwtConfig));
   app.use('/api/google', createGoogleRoutes(jwtConfig, googleConfig));
 
   app.use((_req, res) => {
