@@ -3,9 +3,9 @@ import GooglePostAutomationSettings from '../models/GooglePostAutomationSettings
 import GoogleLocationLink from '../models/GoogleLocationLink.js';
 import GoogleConnection from '../models/GoogleConnection.js';
 import GooglePostPublicationOperation from '../models/GooglePostPublicationOperation.js';
+import { isGoogleId } from './googleDirectoryController.js';
+import { assertTimezone } from '../services/postTimezone.js';
 
-const valid = (id) => mongoose.isObjectIdOrHexString(id);
-const scope = (req) => ({ workspace: req.tenant.businessId, googleConnection: req.query.connectionId || req.body?.connectionId, accountId: req.query.accountId || req.body?.accountId, locationId: req.query.locationId || req.body?.locationId });
 async function checkScope(req, values) {
   if (!values.googleConnection || !values.accountId || !values.locationId) return null;
   const [connection, link] = await Promise.all([
@@ -15,10 +15,101 @@ async function checkScope(req, values) {
   return connection && link;
 }
 const safe = (s) => { if (!s) return s; const { _id, workspace, googleConnection, ...rest } = s; return { ...rest, _id, workspace, googleConnection }; };
-export function createGooglePostAutomationController() { return {
-  get: async (req,res) => { const values=scope(req); const s=await GooglePostAutomationSettings.findOne({ workspace: values.workspace, ...(values.googleConnection ? {googleConnection:values.googleConnection,accountId:values.accountId,locationId:values.locationId} : {}) }).lean(); const doc=s || await GooglePostAutomationSettings.findOneAndUpdate({workspace:values.workspace},{ $setOnInsert:{workspace:values.workspace}},{upsert:true,new:true,setDefaultsOnInsert:true}).lean(); return res.json({settings:safe(doc)}); },
-  update: async (req,res) => { if(req.tenant.role!=='business_owner') return res.status(403).json({error:'Business owner access is required.'}); const values=scope(req); if(!values.googleConnection||!values.accountId||!values.locationId||!await checkScope(req,values)) return res.status(403).json({error:'A linked Google location is required.'}); const b=req.body||{}; if(b.postMode!==undefined&&!['AUTOMATIC','SUGGESTIONS_ONLY'].includes(b.postMode)) return res.status(400).json({error:'Invalid post mode.'}); const filter={workspace:values.workspace,googleConnection:values.googleConnection,accountId:values.accountId,locationId:values.locationId}; const current=await GooglePostAutomationSettings.findOne(filter).lean(); if(b.automaticPostsEnabled===true && (!current || current.consentStatus!=='GRANTED' || current.consentVersion!=='v1' || !current.consentAcceptedAt || current.consentRevokedAt)) return res.status(400).json({error:'Use the explicit consent action before enabling automatic publishing.',code:'consent_required'}); if(b.consentVersion!==undefined&&b.consentVersion!=='v1') return res.status(400).json({error:'Unsupported consent version.',code:'consent_version_invalid'}); if(b.consentAcceptedAt!==undefined&&Number.isNaN(new Date(b.consentAcceptedAt).getTime())) return res.status(400).json({error:'Invalid consent timestamp.',code:'consent_timestamp_invalid'}); const update={updatedBy:req.user._id}; for(const k of ['postingFrequency','preferredPostingDays','preferredPostingTimes','timezone','enabledContentCategories','googleConnection','accountId','locationId']) if(b[k]!==undefined) update[k]=b[k]; if(b.postMode!==undefined) update.postMode=b.postMode; if(b.automaticPostsEnabled!==undefined) update.automaticPostsEnabled=b.automaticPostsEnabled; if(b.automaticPostsEnabled===true) update.postMode='AUTOMATIC'; if(b.automaticPostsEnabled===false){update.automaticPostsEnabled=false;update.postMode='SUGGESTIONS_ONLY';update.consentStatus='REVOKED';update.consentRevokedAt=new Date();} const s=await GooglePostAutomationSettings.findOneAndUpdate(filter,{$set:update,$setOnInsert:{workspace:values.workspace}}, {upsert:true,new:true,runValidators:true,setDefaultsOnInsert:true}).lean(); return res.json({settings:safe(s)}); },
-  consent: async (req,res) => { if(req.tenant.role!=='business_owner') return res.status(403).json({error:'Business owner access is required.'}); const values=scope(req); if(req.body?.consent!==true||req.body?.consentVersion!=='v1') return res.status(400).json({error:'Valid explicit consent is required.',code:'consent_required'}); if(!await checkScope(req,values)) return res.status(403).json({error:'A linked Google location is required.'}); const s=await GooglePostAutomationSettings.findOneAndUpdate({workspace:values.workspace,googleConnection:values.googleConnection,accountId:values.accountId,locationId:values.locationId},{$set:{automaticPostsEnabled:true,postMode:'AUTOMATIC',consentStatus:'GRANTED',consentVersion:'v1',consentAcceptedAt:new Date(),consentRevokedAt:null,updatedBy:req.user._id},$setOnInsert:{workspace:values.workspace}},{upsert:true,new:true,runValidators:true,setDefaultsOnInsert:true}).lean(); return res.json({settings:safe(s)}); },
-  revoke: async (req,res) => { req.body={...(req.body||{}),automaticPostsEnabled:false}; return this.update(req,res); },
-  operations: async (req,res) => { const values=scope(req); if (!values.googleConnection || !values.accountId || !values.locationId || !await checkScope(req, values)) return res.status(403).json({ error: 'A linked Google location is required.' }); const rows=await GooglePostPublicationOperation.find({ workspace: values.workspace, googleConnection: values.googleConnection, accountId: values.accountId, locationId: values.locationId }).sort('-updatedAt').limit(100).lean(); return res.json({ operations: rows }); },
-}; }
+const automationTarget = (req) => {
+  const value = (key) => req.query?.[key] ?? req.body?.[key];
+  const normalize = (part) => typeof part === 'string' ? part.split('/').at(-1) : part;
+  return { workspace: req.tenant?.businessId, googleConnection: value('connectionId'), accountId: normalize(value('accountId')), locationId: normalize(value('locationId')) };
+};
+const targetFilter = ({ workspace, googleConnection, accountId, locationId }) => ({ workspace, googleConnection, accountId, locationId });
+const targetInvalid = (values) => {
+  if (!values.workspace || !mongoose.isObjectIdOrHexString(values.workspace)) return { status: 400, code: 'workspace_invalid', error: 'Select a valid workspace.' };
+  if (!values.googleConnection || !mongoose.isObjectIdOrHexString(values.googleConnection)) return { status: 400, code: 'connection_invalid', error: 'Choose a valid Google connection.' };
+  if (!isGoogleId(values.accountId) || !isGoogleId(values.locationId)) return { status: 400, code: 'location_invalid', error: 'Choose a valid Google account and location.' };
+  return null;
+};
+const calendarInvalid = (body) => {
+  if (body.postingFrequency !== undefined && !['WEEKLY', 'CUSTOM'].includes(body.postingFrequency)) return { status: 400, code: 'posting_frequency_invalid', error: 'Choose a valid posting frequency.' };
+  if (body.timezone !== undefined) { try { assertTimezone(body.timezone); } catch (error) { return { status: error.status ?? 400, code: error.code ?? 'timezone_invalid', error: error.message }; } }
+  if (body.preferredPostingDays !== undefined && (!Array.isArray(body.preferredPostingDays) || body.preferredPostingDays.some((day) => !Number.isInteger(day) || day < 0 || day > 6))) return { status: 400, code: 'posting_days_invalid', error: 'Posting weekdays must be numbers from 0 through 6.' };
+  if (body.preferredPostingTimes !== undefined && (!Array.isArray(body.preferredPostingTimes) || body.preferredPostingTimes.some((time) => typeof time !== 'string' || !/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(time)))) return { status: 400, code: 'posting_times_invalid', error: 'Posting times must use 24-hour HH:mm format.' };
+  if (body.enabledContentCategories !== undefined && (!Array.isArray(body.enabledContentCategories) || body.enabledContentCategories.some((category) => typeof category !== 'string' || !category.trim() || category.length > 100))) return { status: 400, code: 'content_categories_invalid', error: 'Content categories must be non-empty text values.' };
+  return null;
+};
+const hasTarget = (values) => values.googleConnection || values.accountId || values.locationId;
+const completeTarget = (values) => values.googleConnection && values.accountId && values.locationId;
+async function findAutomationSettings(values) {
+  if (completeTarget(values)) { const exact = await GooglePostAutomationSettings.findOne(targetFilter(values)).lean(); if (exact) return exact; }
+  return GooglePostAutomationSettings.findOne({ workspace: values.workspace }).lean();
+}
+async function upsertAutomationSettings(values, update) {
+  const exact = completeTarget(values);
+  const filter = exact ? targetFilter(values) : { workspace: values.workspace };
+  const insert = { workspace: values.workspace, ...(exact ? { googleConnection: values.googleConnection, accountId: values.accountId, locationId: values.locationId } : {}) };
+  try {
+    return await GooglePostAutomationSettings.findOneAndUpdate(filter, { $set: update, $setOnInsert: insert }, { upsert: true, new: true, runValidators: true, setDefaultsOnInsert: true }).lean();
+  } catch (error) {
+    if (error?.code !== 11000 || !exact) throw error;
+    return GooglePostAutomationSettings.findOneAndUpdate({ workspace: values.workspace }, { $set: { ...update, googleConnection: values.googleConnection, accountId: values.accountId, locationId: values.locationId } }, { new: true, runValidators: true }).lean();
+  }
+}
+function automationError(res, error, fallback) {
+  const validation = error instanceof mongoose.Error.ValidationError || error instanceof mongoose.Error.CastError;
+  const status = error?.status ?? (validation ? 400 : error?.code === 11000 ? 409 : 503);
+  const code = error?.code ?? (validation ? 'settings_invalid' : 'settings_unavailable');
+  console.error('Google Post automation request failed', { stage: 'settings', status, code, errorName: error?.name });
+  return res.status(status).json({ error: status >= 500 ? fallback : error?.message ?? fallback, code });
+}
+export function createGooglePostAutomationController() {
+  const get = async (req, res) => {
+    try {
+      const values = automationTarget(req);
+      if (hasTarget(values)) {
+        if (!completeTarget(values)) return res.status(400).json({ error: 'Choose a Google connection, account and location.', code: 'location_scope_required' });
+        const invalid = targetInvalid(values); if (invalid) return res.status(invalid.status).json({ error: invalid.error, code: invalid.code });
+        if (!await checkScope(req, values)) return res.status(403).json({ error: 'The selected Google location is not linked to this connection.', code: 'location_not_linked' });
+      }
+      return res.json({ settings: safe(await upsertAutomationSettings(values, {})) });
+    } catch (error) { return automationError(res, error, 'Google Post automation settings are temporarily unavailable.'); }
+  };
+  const update = async (req, res) => {
+    try {
+      if (req.tenant.role !== 'business_owner') return res.status(403).json({ error: 'Business owner access is required.', code: 'owner_required' });
+      const values = automationTarget(req); const invalid = targetInvalid(values); if (invalid) return res.status(invalid.status).json({ error: invalid.error, code: invalid.code });
+      if (!await checkScope(req, values)) return res.status(403).json({ error: 'The selected Google location is not linked to this connection.', code: 'location_not_linked' });
+      const body = req.body ?? {}; const calendarError = calendarInvalid(body); if (calendarError) return res.status(calendarError.status).json({ error: calendarError.error, code: calendarError.code });
+      if (body.postMode !== undefined && !['AUTOMATIC', 'SUGGESTIONS_ONLY'].includes(body.postMode)) return res.status(400).json({ error: 'Invalid post mode.', code: 'post_mode_invalid' });
+      if (body.consentVersion !== undefined && body.consentVersion !== 'v1') return res.status(400).json({ error: 'Unsupported consent version.', code: 'consent_version_invalid' });
+      if (body.consentAcceptedAt !== undefined && Number.isNaN(new Date(body.consentAcceptedAt).getTime())) return res.status(400).json({ error: 'Invalid consent timestamp.', code: 'consent_timestamp_invalid' });
+      const current = await findAutomationSettings(values);
+      if (body.automaticPostsEnabled === true && (!current || current.consentStatus !== 'GRANTED' || current.consentVersion !== 'v1' || !current.consentAcceptedAt || current.consentRevokedAt)) return res.status(400).json({ error: 'Use the explicit consent action before enabling automatic publishing.', code: 'consent_required' });
+      const updateValues = { updatedBy: req.user._id, googleConnection: values.googleConnection, accountId: values.accountId, locationId: values.locationId };
+      for (const field of ['postingFrequency', 'preferredPostingDays', 'preferredPostingTimes', 'timezone', 'enabledContentCategories']) if (body[field] !== undefined) updateValues[field] = body[field];
+      if (body.postMode !== undefined) updateValues.postMode = body.postMode;
+      if (body.automaticPostsEnabled !== undefined) updateValues.automaticPostsEnabled = body.automaticPostsEnabled;
+      if (body.automaticPostsEnabled === true) updateValues.postMode = 'AUTOMATIC';
+      if (body.automaticPostsEnabled === false) { updateValues.automaticPostsEnabled = false; updateValues.postMode = 'SUGGESTIONS_ONLY'; updateValues.consentStatus = 'REVOKED'; updateValues.consentRevokedAt = new Date(); }
+      return res.json({ settings: safe(await upsertAutomationSettings(values, updateValues)) });
+    } catch (error) { return automationError(res, error, 'Google Post automation settings could not be saved.'); }
+  };
+  const consent = async (req, res) => {
+    try {
+      if (req.tenant.role !== 'business_owner') return res.status(403).json({ error: 'Business owner access is required.', code: 'owner_required' });
+      const values = automationTarget(req); const invalid = targetInvalid(values); if (invalid) return res.status(invalid.status).json({ error: invalid.error, code: invalid.code });
+      if (req.body?.consent !== true || req.body?.consentVersion !== 'v1') return res.status(400).json({ error: 'Valid explicit consent is required.', code: 'consent_required' });
+      if (!await checkScope(req, values)) return res.status(403).json({ error: 'The selected Google location is not linked to this connection.', code: 'location_not_linked' });
+      return res.json({ settings: safe(await upsertAutomationSettings(values, { automaticPostsEnabled: true, postMode: 'AUTOMATIC', consentStatus: 'GRANTED', consentVersion: 'v1', consentAcceptedAt: new Date(), consentRevokedAt: null, updatedBy: req.user._id })) });
+    } catch (error) { return automationError(res, error, 'Google Post consent could not be saved.'); }
+  };
+  const revoke = (req, res) => {
+    req.body = { ...(req.body ?? {}), automaticPostsEnabled: false };
+    return update(req, res);
+  };
+  const operations = async (req, res) => {
+    try {
+      const values = automationTarget(req); const invalid = targetInvalid(values); if (invalid) return res.status(invalid.status).json({ error: invalid.error, code: invalid.code });
+      if (!await checkScope(req, values)) return res.status(403).json({ error: 'The selected Google location is not linked to this connection.', code: 'location_not_linked' });
+      return res.json({ operations: await GooglePostPublicationOperation.find(targetFilter(values)).sort('-updatedAt').limit(100).lean() });
+    } catch (error) { return automationError(res, error, 'Google Post publication history is temporarily unavailable.'); }
+  };
+  return { get, update, consent, revoke, operations };
+}

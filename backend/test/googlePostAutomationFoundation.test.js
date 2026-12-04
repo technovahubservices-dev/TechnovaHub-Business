@@ -22,6 +22,68 @@ test('Google Posts settings defaults are disabled and suggestions-only', async (
   assert.equal(out.value.settings.automaticPostsEnabled, false); assert.equal(out.value.settings.postMode, 'SUGGESTIONS_ONLY');
 });
 
+test('first target-scoped GET creates defaults and recovers a workspace duplicate-key race', async (t) => {
+  t.mock.method(GoogleConnection, 'findOne', () => ({ select: () => ({ lean: async () => ({ _id: connection }) }) }));
+  t.mock.method(GoogleLocationLink, 'findOne', () => ({ lean: async () => ({ _id: 'link' }) }));
+  let attempts = 0;
+  t.mock.method(GooglePostAutomationSettings, 'findOneAndUpdate', (filter, update) => ({
+    lean: async () => {
+      attempts += 1;
+      if (attempts === 1) throw Object.assign(new Error('duplicate key'), { code: 11000 });
+      return { ...filter, ...update.$set, automaticPostsEnabled: false, postMode: 'SUGGESTIONS_ONLY' };
+    },
+  }));
+  const out = res();
+  await createGooglePostAutomationController().get(req({}, { connectionId: connection, accountId: 'accounts/a', locationId: 'locations/l' }), out);
+  assert.equal(out.statusCode, 200);
+  assert.equal(out.value.settings.automaticPostsEnabled, false);
+  assert.equal(out.value.settings.postMode, 'SUGGESTIONS_ONLY');
+  assert.equal(attempts, 2);
+});
+
+test('settings update validates and persists calendar fields', async (t) => {
+  t.mock.method(GoogleConnection, 'findOne', () => ({ select: () => ({ lean: async () => ({ _id: connection }) }) }));
+  t.mock.method(GoogleLocationLink, 'findOne', () => ({ lean: async () => ({ _id: 'link' }) }));
+  t.mock.method(GooglePostAutomationSettings, 'findOne', () => ({ lean: async () => ({ consentStatus: 'NOT_GRANTED' }) }));
+  let saved;
+  t.mock.method(GooglePostAutomationSettings, 'findOneAndUpdate', (filter, update) => { saved = { filter, update }; return { lean: async () => ({ ...filter, ...update.$set }) }; });
+  const out = res();
+  await createGooglePostAutomationController().update(req({ postingFrequency: 'WEEKLY', preferredPostingDays: [1, 4], preferredPostingTimes: ['09:30', '18:00'], timezone: 'Asia/Calcutta', enabledContentCategories: ['wellness'], connectionId: connection, accountId: 'a', locationId: 'l' }), out);
+  assert.equal(out.statusCode, 200);
+  assert.equal(saved.update.$set.timezone, 'Asia/Calcutta');
+  assert.deepEqual(saved.update.$set.preferredPostingDays, [1, 4]);
+  assert.deepEqual(saved.update.$set.preferredPostingTimes, ['09:30', '18:00']);
+});
+
+test('invalid calendar values return actionable safe validation codes', async (t) => {
+  t.mock.method(GoogleConnection, 'findOne', () => ({ select: () => ({ lean: async () => ({ _id: connection }) }) }));
+  t.mock.method(GoogleLocationLink, 'findOne', () => ({ lean: async () => ({ _id: 'link' }) }));
+  const cases = [
+    [{ postingFrequency: 'DAILY' }, 'posting_frequency_invalid'],
+    [{ timezone: 'Not/A_Timezone' }, 'invalid_timezone'],
+    [{ preferredPostingDays: [7] }, 'posting_days_invalid'],
+    [{ preferredPostingTimes: ['9:00'] }, 'posting_times_invalid'],
+    [{ enabledContentCategories: [''] }, 'content_categories_invalid'],
+  ];
+  for (const [body, code] of cases) {
+    const out = res();
+    await createGooglePostAutomationController().update(req({ ...body, connectionId: connection, accountId: 'a', locationId: 'l' }), out);
+    assert.equal(out.statusCode, 400);
+    assert.equal(out.value.code, code);
+  }
+});
+
+test('settings persistence failures return a safe actionable response', async (t) => {
+  t.mock.method(GoogleConnection, 'findOne', () => ({ select: () => ({ lean: async () => ({ _id: connection }) }) }));
+  t.mock.method(GoogleLocationLink, 'findOne', () => ({ lean: async () => ({ _id: 'link' }) }));
+  t.mock.method(GooglePostAutomationSettings, 'findOneAndUpdate', () => ({ lean: async () => { throw new Error('private database details'); } }));
+  const out = res();
+  await createGooglePostAutomationController().get(req({}, { connectionId: connection, accountId: 'a', locationId: 'l' }), out);
+  assert.equal(out.statusCode, 503);
+  assert.equal(out.value.error, 'Google Post automation settings are temporarily unavailable.');
+  assert.equal(out.value.error.includes('private'), false);
+});
+
 test('automatic mode requires consent and revocation disables it', async (t) => {
   t.mock.method(GoogleConnection, 'findOne', () => ({ select: () => ({ lean: async () => ({ _id: connection }) }) }));
   t.mock.method(GoogleLocationLink, 'findOne', () => ({ lean: async () => ({ _id: 'link' }) }));
