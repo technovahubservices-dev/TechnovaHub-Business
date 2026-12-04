@@ -63,6 +63,20 @@ test('suggestions-only weekly generation remains draft-only', async () => {
   assert.equal(scheduled, 0);
 });
 
+test('suggestions-only generation accepts legacy connections without workspace field when location link is scoped', async () => {
+  const settings = { workspace: 'workspace-legacy', googleConnection: 'connection-legacy', accountId: 'account-legacy', locationId: 'location-legacy', postMode: 'SUGGESTIONS_ONLY', consentStatus: 'REVOKED', timezone: 'UTC' };
+  let generated = 0;
+  const result = await runWeeklyGooglePostGeneration({
+    settingsModel: { find: () => ({ sort: () => ({ limit: () => ({ lean: async () => [settings] }) }) }) },
+    connectionModel: { findOne: (filter) => { assert.equal(filter.workspace, undefined); return { select: () => ({ lean: async () => ({ _id: 'connection-legacy', user: 'user-legacy' }) }) }; } },
+    linkModel: { findOne: (filter) => { assert.equal(filter.workspace, 'workspace-legacy'); return { select: () => ({ lean: async () => ({ _id: 'link-legacy' }) }) }; } },
+    generationService: { weekly: async () => { generated += 1; return []; } },
+    redis: { set: async () => 'OK', eval: async () => 1 },
+  });
+  assert.equal(generated, 1);
+  assert.equal(result[0].mode, 'SUGGESTIONS_ONLY');
+});
+
 test('disabled automatic settings are skipped without invoking generation', async () => {
   let generated = 0;
   const settings = { workspace: 'workspace-disabled', googleConnection: 'connection-disabled', accountId: 'account-disabled', locationId: 'location-disabled', postMode: 'AUTOMATIC', automaticPostsEnabled: false, consentStatus: 'NOT_GRANTED', timezone: 'UTC' };
@@ -75,4 +89,31 @@ test('disabled automatic settings are skipped without invoking generation', asyn
   });
   assert.deepEqual(result, []);
   assert.equal(generated, 0);
+});
+
+test('weekly slot uses the saved timezone weekday and date across the UTC day boundary', async () => {
+  const { createGooglePostGenerationService } = await import('../services/googlePostGenerationService.js');
+  const draftQueries = [];
+  const originalFindOne = (await import('../models/ContentDraft.js')).default.findOne;
+  const originalCreate = (await import('../models/ContentDraft.js')).default.create;
+  const originalBusinessFindById = (await import('../models/Business.js')).default.findById;
+  const Draft = (await import('../models/ContentDraft.js')).default;
+  const Business = (await import('../models/Business.js')).default;
+  Draft.findOne = (filter) => { draftQueries.push(filter); return { lean: async () => null }; };
+  Draft.create = async (value) => ({ _id: 'generated', ...value });
+  Business.findById = () => ({ select: () => ({ lean: async () => ({ businessName: 'Test business', owner: 'owner' }) }) });
+  try {
+    const service = createGooglePostGenerationService({ gemini: { model: 'mock', generate: async () => JSON.stringify({ content: 'Weekly update' }) } });
+    const settings = { postingFrequency: 'WEEKLY', preferredPostingDays: [2], preferredPostingTimes: ['10:00'], timezone: 'Asia/Kolkata', enabledContentCategories: [] };
+    const generated = await service.weekly({ workspace: 'workspace', googleConnection: 'connection', accountId: 'account', locationId: 'location', settings, userId: 'user' });
+    assert.equal(generated.length, 1);
+    assert.equal(generated[0].scheduledTimezone, 'Asia/Kolkata');
+    assert.equal(new Intl.DateTimeFormat('en-US', { timeZone: 'Asia/Kolkata', weekday: 'short' }).format(generated[0].scheduledAt), 'Tue');
+    assert.equal(draftQueries[0].scheduledAt.getUTCHours(), 4); // 10:00 IST is 04:30 UTC; assertions below verify exact minute.
+    assert.equal(draftQueries[0].scheduledAt.getUTCMinutes(), 30);
+  } finally {
+    Draft.findOne = originalFindOne;
+    Draft.create = originalCreate;
+    Business.findById = originalBusinessFindById;
+  }
 });

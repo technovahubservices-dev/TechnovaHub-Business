@@ -55,6 +55,14 @@ test('Posts automation uses the authoritative selected connection ID', async () 
   assert.match(panel, /Boolean\(workspaceId && connection\?\.connected === true && selectedConnectionId/);
 });
 
+test('Posts page refreshes scoped server drafts periodically and cleans up the timer', async () => {
+  const page = await readFile(new URL('../src/pages/PostsPage.jsx', import.meta.url), 'utf8');
+  assert.match(page, /setInterval\(loadServerDrafts, 30_000\)/);
+  assert.match(page, /clearInterval\(timer\)/);
+  assert.match(page, /businessId: activeWorkspace\.id, connectionId, accountId: googleId\(target\.account\), locationId: googleId\(target\.location\)/);
+  assert.match(page, /if \(inFlight\) return/);
+});
+
 test('Google status requests are scoped to the selected connection and preserve it on late responses', async () => {
   const api = await readFile(new URL('../src/services/api.js', import.meta.url), 'utf8');
   const provider = await readFile(new URL('../src/hooks/GoogleProvider.jsx', import.meta.url), 'utf8');

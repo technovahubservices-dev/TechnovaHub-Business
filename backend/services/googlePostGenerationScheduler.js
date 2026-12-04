@@ -65,16 +65,21 @@ export async function scheduleGeneratedDraft({ draft, settings, workspace, userI
 }
 
 export async function runWeeklyGooglePostGeneration({ gemini, redis, logger = console, limit = 50, settingsModel = GooglePostAutomationSettings, connectionModel = GoogleConnection, linkModel = GoogleLocationLink, operationModel = GooglePostPublicationOperation, draftModel = ContentDraft, generationService, scheduleAction = createScheduledAction }) {
+  logger.info?.('Google Post weekly generation started', { settingsLimit: Math.min(100, Math.max(1, Number(limit) || 50)) });
   const settingsRows = await settingsModel.find({ postMode: { $in: ['AUTOMATIC', 'SUGGESTIONS_ONLY'] } }).sort({ _id: 1 }).limit(Math.min(100, Math.max(1, Number(limit) || 50))).lean();
   const service = generationService ?? createGooglePostGenerationService({ gemini });
   const results = [];
   for (const settings of settingsRows) {
     const workspace = String(settings.workspace || '');
-    if (!workspace || !settings.googleConnection || !settings.accountId || !settings.locationId) continue;
-    if (settings.postMode === 'AUTOMATIC' && !(settings.automaticPostsEnabled && settings.consentStatus === 'GRANTED' && settings.consentVersion === 'v1')) continue;
-    const connection = await connectionModel.findOne({ _id: settings.googleConnection, workspace: settings.workspace, credentials: { $exists: true }, reconnectRequired: { $ne: true }, disconnectPending: { $ne: true } }).select('_id user').lean();
+    if (!workspace || !settings.googleConnection || !settings.accountId || !settings.locationId) { logger.info?.('Google Post weekly generation skipped', { workspace: workspace || undefined, reasonCode: 'target_incomplete' }); continue; }
+    if (settings.postMode === 'AUTOMATIC' && !(settings.automaticPostsEnabled && settings.consentStatus === 'GRANTED' && settings.consentVersion === 'v1')) { logger.info?.('Google Post weekly generation skipped', { workspace, reasonCode: 'automatic_consent_or_mode_invalid', mode: settings.postMode }); continue; }
+    // workspace is optional on legacy OAuth records. The linked-location row is
+    // the authoritative workspace-scoped association; requiring the optional
+    // connection.workspace field here would silently skip valid legacy targets.
+    const connection = await connectionModel.findOne({ _id: settings.googleConnection, credentials: { $exists: true }, reconnectRequired: { $ne: true }, disconnectPending: { $ne: true } }).select('_id user').lean();
     const link = await linkModel.findOne({ workspace: settings.workspace, googleConnection: settings.googleConnection, accountResource: `accounts/${settings.accountId}`, locationResource: `accounts/${settings.accountId}/locations/${settings.locationId}`, status: 'linked' }).select('_id').lean();
-    if (!connection || !link) continue;
+    if (!connection) { logger.info?.('Google Post weekly generation skipped', { workspace, reasonCode: 'connection_unavailable' }); continue; }
+    if (!link) { logger.info?.('Google Post weekly generation skipped', { workspace, reasonCode: 'location_not_linked' }); continue; }
     const token = `${process.pid}:${workspace}:generation`;
     const lockKey = `technovahub:google-post-generation:${workspace}`;
     if (!await acquireRecoveryLock(redis, lockKey, token, 10 * 60 * 1000)) continue;
@@ -104,7 +109,9 @@ export async function runWeeklyGooglePostGeneration({ gemini, redis, logger = co
         const candidates = new Map([...existingDrafts, ...drafts].map((draft) => [String(draft._id), draft]));
         for (const draft of candidates.values()) scheduled.push(await scheduleGeneratedDraft({ draft, settings, workspace: settings.workspace, userId: connection.user, operationModel, scheduleAction, draftModel }));
       }
-      results.push({ workspace, generated: drafts.length, scheduled: scheduled.filter((item) => item.queued).length, deduplicated: scheduled.filter((item) => item.deduplicated).length, mode: settings.postMode });
+      const result = { workspace, generated: drafts.length, scheduled: scheduled.filter((item) => item.queued).length, deduplicated: scheduled.filter((item) => item.deduplicated).length, mode: settings.postMode };
+      logger.info?.('Google Post weekly generation completed', result);
+      results.push(result);
     } catch (error) {
       logger.warn?.('Google Post weekly generation failed', { workspace, code: error?.code ?? 'weekly_generation_failed' });
       results.push({ workspace, generated: 0, status: 'FAILED', reasonCode: error?.code ?? 'weekly_generation_failed' });

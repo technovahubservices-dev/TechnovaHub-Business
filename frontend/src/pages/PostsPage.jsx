@@ -109,10 +109,21 @@ export default function PostsPage() {
   useEffect(() => {
     if (!activeWorkspace?.id || !connectionId || !targetComplete(target)) { setServerDrafts([]); return undefined; }
     let active = true;
-    googlePostAutomationApi.drafts({ businessId: activeWorkspace.id, connectionId, accountId: googleId(target.account), locationId: googleId(target.location) })
-      .then(({ drafts: values }) => { if (active) setServerDrafts(Array.isArray(values) ? values : []); })
-      .catch(() => { if (active) setServerDrafts([]); });
-    return () => { active = false; };
+    let inFlight = false;
+    const loadServerDrafts = async () => {
+      if (inFlight) return;
+      inFlight = true;
+      try {
+        const { drafts: values } = await googlePostAutomationApi.drafts({ businessId: activeWorkspace.id, connectionId, accountId: googleId(target.account), locationId: googleId(target.location) });
+        if (active) setServerDrafts(Array.isArray(values) ? values : []);
+      } catch {
+        if (active) setServerDrafts([]);
+      } finally { inFlight = false; }
+    };
+    void loadServerDrafts();
+    const timer = setInterval(loadServerDrafts, 30_000);
+    timer.unref?.();
+    return () => { active = false; clearInterval(timer); };
   }, [activeWorkspace?.id, connectionId, target?.account?.id, target?.location?.id]);
 
   function updateTarget(next) {
