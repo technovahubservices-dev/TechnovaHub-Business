@@ -61,7 +61,12 @@ export default function GooglePostAutomationPanel({ workspaceId, target, setTarg
     }
   }
 
-  useEffect(() => { void load(); }, [complete, scope.businessId, scope.connectionId, scope.accountId, scope.locationId]);
+  useEffect(() => {
+    void load();
+    if (!complete) return undefined;
+    const timer = setInterval(() => { void load(); }, 30_000);
+    return () => clearInterval(timer);
+  }, [complete, scope.businessId, scope.connectionId, scope.accountId, scope.locationId]);
 
   function update(field, value) { setForm((current) => ({ ...current, [field]: value })); }
 
@@ -127,6 +132,7 @@ export default function GooglePostAutomationPanel({ workspaceId, target, setTarg
     <div className="table-top"><div className="section-intro"><h2>Google Posts Automation</h2><p>{automatic ? 'AI drafts are scheduled for background publishing after validation and consent.' : 'Suggestions only: AI drafts are prepared for your review and are not published automatically.'}</p></div><Badge tone={automatic ? 'success' : 'neutral'}>{automatic ? 'Automatic publishing' : 'Suggestions only'}</Badge></div>
     {inconsistent && <Notice tone="warning">Automatic publishing is not active until the mode, consent and connection settings are all valid.</Notice>}
     {state.error && <Notice tone="error">{state.error}</Notice>}{state.message && <Notice tone="success">{state.message}</Notice>}
+    {settings?.generationStatus && <div className="automation-health" aria-live="polite"><strong>Background scheduler</strong><div>Last run: {settings.generationStatus.lastRunAt ? new Date(settings.generationStatus.lastRunAt).toLocaleString() : 'Not run yet'}</div><div>Last result: {settings.generationStatus.lastResult || 'Waiting'}</div><div>Last successful run: {settings.generationStatus.lastSuccessAt ? new Date(settings.generationStatus.lastSuccessAt).toLocaleString() : 'None yet'}</div><div>Next check: {settings.generationStatus.nextExpectedRunAt ? new Date(settings.generationStatus.nextExpectedRunAt).toLocaleString() : 'Not scheduled'}</div><div>Next generation: {settings.generationStatus.nextGenerationAt ? new Date(settings.generationStatus.nextGenerationAt).toLocaleString() : 'No draft scheduled'}</div><div>Next publication: {settings.generationStatus.nextPublicationAt ? new Date(settings.generationStatus.nextPublicationAt).toLocaleString() : 'None queued'}</div>{settings.generationStatus.lastError && <Notice tone="error">{settings.generationStatus.lastError}</Notice>}</div>}
     <form onSubmit={save} className="form-grid">
       <label className="field"><span>Mode</span><select value={form.postMode} onChange={(event) => update('postMode', event.target.value)}><option value="SUGGESTIONS_ONLY">Suggestions only</option><option value="AUTOMATIC">Automatic publishing</option></select></label>
       <label className="field"><span>Posting frequency</span><select value={form.postingFrequency} onChange={(event) => update('postingFrequency', event.target.value)}><option value="WEEKLY">Weekly</option><option value="CUSTOM">Custom</option></select></label>

@@ -12,6 +12,17 @@ const schema = new mongoose.Schema({
   enabledContentCategories: { type: [String], default: [] },
   googleConnection: { type: mongoose.Schema.Types.ObjectId, ref: 'GoogleConnection' },
   accountId: String, locationId: String,
+  generationStatus: {
+    lastRunAt: Date,
+    lastSuccessAt: Date,
+    lastResult: { type: String, enum: ['SUCCESS', 'SKIPPED', 'FAILED'] },
+    lastError: String,
+    nextExpectedRunAt: Date,
+    nextGenerationAt: Date,
+    nextPublicationAt: Date,
+    generatedCount: { type: Number, default: 0 },
+    updatedAt: Date,
+  },
   updatedBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User' },
 }, { timestamps: true });
 schema.index({ workspace: 1, googleConnection: 1, accountId: 1, locationId: 1 }, { unique: true, sparse: true });

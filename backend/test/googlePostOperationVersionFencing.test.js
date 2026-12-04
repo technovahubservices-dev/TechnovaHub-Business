@@ -12,7 +12,10 @@ test('publication requires a positive integer expectedVersion before database ac
 
 test('scheduled worker forwards and checks the operation version', () => {
   const source = fs.readFileSync(new URL('../worker.js', import.meta.url), 'utf8');
-  assert.match(source, /job\.data\?\.operationVersion/);
-  assert.match(source, /expectedVersion/);
-  assert.match(source, /publishGooglePostOperation\(\{[^}]*expectedVersion/s);
+  const publisher = fs.readFileSync(new URL('../services/googlePostPublishingService.js', import.meta.url), 'utf8');
+  assert.match(source, /executeGooglePostPublicationJob\(\{ job, connectionService: googleConnection \}\)/);
+  assert.match(source, /executeGooglePostPublicationJob\(\{ job, action, connectionService: googleConnection \}\)/);
+  assert.match(publisher, /job\.data\.operationVersion/);
+  assert.match(publisher, /Number\(operation\.version\) !== expectedVersion/);
+  assert.match(publisher, /publish\(\{ operationId, workspaceId, expectedVersion, connectionService \}\)/);
 });

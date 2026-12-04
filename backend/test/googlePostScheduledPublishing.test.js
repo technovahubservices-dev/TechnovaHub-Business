@@ -1,0 +1,184 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import test from 'node:test';
+import GooglePostPublicationOperation from '../models/GooglePostPublicationOperation.js';
+import GooglePostAutomationSettings from '../models/GooglePostAutomationSettings.js';
+import ContentDraft from '../models/ContentDraft.js';
+import GoogleLocationLink from '../models/GoogleLocationLink.js';
+import GoogleConnection from '../models/GoogleConnection.js';
+import { executeGooglePostPublicationJob, publishGooglePostOperation } from '../services/googlePostPublishingService.js';
+
+const workspace = '507f1f77bcf86cd799439012';
+const operationId = '507f1f77bcf86cd799439013';
+const connectionId = '507f1f77bcf86cd799439014';
+const draftId = '507f1f77bcf86cd799439015';
+const now = new Date('2026-12-04T10:00:00.000Z');
+
+function query(value) {
+  return {
+    select() { return this; },
+    lean: async () => value,
+  };
+}
+
+function fixtures(t, { consent = {}, draftOverrides = {}, claim = true } = {}) {
+  const operation = {
+    _id: operationId,
+    workspace,
+    googleConnection: connectionId,
+    accountId: 'account-123',
+    locationId: 'location-456',
+    draft: draftId,
+    status: 'PUBLISHING',
+    version: 4,
+    attemptCount: 1,
+  };
+  const draft = {
+    _id: draftId,
+    workspace,
+    googleConnection: connectionId,
+    accountId: 'account-123',
+    locationId: 'location-456',
+    status: 'SCHEDULED',
+    approvalStatus: 'PENDING',
+    topicType: 'STANDARD',
+    content: 'A scheduled test draft',
+    media: [],
+    ...draftOverrides,
+  };
+  const settings = {
+    automaticPostsEnabled: true,
+    postMode: 'AUTOMATIC',
+    consentStatus: 'GRANTED',
+    consentVersion: 'v1',
+    consentAcceptedAt: new Date('2026-12-03T10:00:00.000Z'),
+    ...consent,
+  };
+  const updates = [];
+  const scopes = {};
+  t.mock.method(GooglePostPublicationOperation, 'findOneAndUpdate', () => query(claim ? operation : null));
+  t.mock.method(GooglePostPublicationOperation, 'updateOne', async (filter, update) => { updates.push({ filter, update }); return { matchedCount: 1 }; });
+  t.mock.method(GooglePostAutomationSettings, 'findOne', (filter) => { scopes.settings = filter; return query(settings); });
+  t.mock.method(GoogleLocationLink, 'findOne', (filter) => { scopes.location = filter; return query({ workspace, googleConnection: connectionId }); });
+  t.mock.method(ContentDraft, 'findOne', (filter) => { scopes.draft = filter; return query(draft); });
+  const draftUpdates = [];
+  t.mock.method(ContentDraft, 'updateOne', async (filter, update) => { draftUpdates.push({ filter, update }); return { matchedCount: 1 }; });
+  t.mock.method(GoogleConnection, 'findOne', (filter) => { scopes.connection = filter; return query({ user: '507f1f77bcf86cd799439016' }); });
+  return { operation, draft, settings, updates, draftUpdates, scopes };
+}
+
+function connectionService(onToken, onOptions) {
+  return {
+    withAccessToken: async (user, callback, options) => {
+      onToken?.(user);
+      onOptions?.(options);
+      try { return { data: await callback('mock-access-token') }; }
+      catch (providerError) { return { providerError }; }
+    },
+  };
+}
+
+const runPublish = (args) => publishGooglePostOperation({ ...args, notify: async () => {} });
+
+test('scheduled worker publication invokes the same Google Local Posts create client used by manual publishing and persists both records', async (t) => {
+  const { updates, draftUpdates, scopes } = fixtures(t);
+  t.mock.method(GooglePostPublicationOperation, 'findOne', () => query({ status: 'QUEUED', version: 4 }));
+  const calls = [];
+  const result = await executeGooglePostPublicationJob({
+    job: { data: { scheduledActionId: 'scheduled-action-1', workspace, operationVersion: 4 } },
+    action: { _id: 'scheduled-action-1', workspace, resourceId: operationId, actionType: 'GOOGLE_POST_PUBLICATION', operationVersion: 4 },
+    connectionService: connectionService(
+      (user) => assert.equal(user, '507f1f77bcf86cd799439016'),
+      (options) => assert.deepEqual(options, { workspace, connectionId }),
+    ),
+    publish: (args) => runPublish({ ...args, now, posts: { create: async (...apiArgs) => { calls.push(apiArgs); return { name: 'accounts/account-123/locations/location-456/localPosts/post-789' }; } }, enqueueRetry: async () => assert.fail('success must not retry') }),
+  });
+
+  assert.equal(result.status, 'PUBLISHED');
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0][1], 'accounts/account-123/locations/location-456');
+  assert.deepEqual(calls[0][2], { topicType: 'STANDARD', summary: 'A scheduled test draft', media: [] });
+  assert.ok(updates.some(({ update }) => update.$set?.status === 'PUBLISHED'));
+  assert.ok(draftUpdates.some(({ update }) => update.$set?.status === 'PUBLISHED' && update.$set?.['publication.googlePostId']?.endsWith('/post-789')));
+  assert.deepEqual(scopes.settings, { workspace, googleConnection: connectionId, accountId: 'account-123', locationId: 'location-456' });
+  assert.deepEqual(scopes.connection, { _id: connectionId, workspace });
+  assert.equal(scopes.location.locationResource, 'accounts/account-123/locations/location-456');
+  assert.equal(scopes.draft.locationId, 'location-456');
+});
+
+test('a definite provider rejection records FAILED and a safe draft error without retrying', async (t) => {
+  const { updates } = fixtures(t);
+  let retries = 0;
+  const result = await runPublish({
+    operationId, workspaceId: workspace, expectedVersion: 4, now,
+    connectionService: connectionService(),
+    posts: { create: async () => { throw Object.assign(new Error('rejected'), { response: { status: 400, data: { error: { code: 400 } } } }); } },
+    enqueueRetry: async () => { retries += 1; },
+  });
+  assert.equal(result.status, 'FAILED');
+  assert.equal(retries, 0);
+  assert.ok(updates.some(({ update }) => update.$set?.status === 'FAILED'));
+});
+
+test('a confirmed-safe 429 queues one bounded retry with the current operation version', async (t) => {
+  const { updates } = fixtures(t);
+  const retryJobs = [];
+  const result = await runPublish({
+    operationId, workspaceId: workspace, expectedVersion: 4, now,
+    connectionService: connectionService(),
+    posts: { create: async () => { throw Object.assign(new Error('limited'), { response: { status: 429, headers: { 'retry-after': '2' } } }); } },
+    enqueueRetry: async (job) => { retryJobs.push(job); return { id: 'retry-job-1' }; },
+  });
+  assert.equal(result.status, 'QUEUED');
+  assert.equal(retryJobs.length, 1);
+  assert.equal(retryJobs[0].operationVersion, 4);
+  assert.ok(retryJobs[0].delay >= 2_000);
+  assert.ok(updates.some(({ update }) => update.$set?.status === 'QUEUED' && update.$set?.failureClassification === 'rate_limited'));
+});
+
+test('duplicate worker delivery is atomically rejected before a second Google create call', async (t) => {
+  let claims = 0;
+  const { updates } = fixtures(t, { claim: false });
+  t.mock.method(GooglePostPublicationOperation, 'findOneAndUpdate', () => query(++claims === 1 ? { _id: operationId, workspace, googleConnection: connectionId, accountId: 'account-123', locationId: 'location-456', draft: draftId, attemptCount: 1, version: 4 } : null));
+  let creates = 0;
+  const args = { operationId, workspaceId: workspace, expectedVersion: 4, connectionService: connectionService(), posts: { create: async () => { creates += 1; return { name: 'post-1' }; } }, now };
+  const outcomes = await Promise.all([runPublish(args), runPublish(args)]);
+  assert.equal(creates, 1);
+  assert.equal(outcomes.filter(({ status }) => status === 'STALE').length, 1);
+  assert.ok(updates.some(({ update }) => update.$set?.status === 'PUBLISHED'));
+});
+
+test('Suggestions Only, revoked, missing, or invalid explicit consent never reaches Google', async (t) => {
+  for (const invalid of [
+    { postMode: 'SUGGESTIONS_ONLY' },
+    { consentStatus: 'REVOKED', consentRevokedAt: now },
+    { consentAcceptedAt: null },
+    { consentAcceptedAt: new Date('2026-12-05T10:00:00.000Z') },
+  ]) {
+    const local = fixtures(t, { consent: invalid });
+    let creates = 0;
+    const result = await runPublish({ operationId, workspaceId: workspace, expectedVersion: 4, now, connectionService: connectionService(), posts: { create: async () => { creates += 1; } } });
+    assert.equal(result.status, 'BLOCKED');
+    assert.equal(creates, 0);
+    assert.ok(local.updates.some(({ update }) => update.$set?.status === 'BLOCKED'));
+  }
+});
+
+test('rejected drafts and cross-scope targets cannot publish', async (t) => {
+  fixtures(t, { draftOverrides: { status: 'REJECTED' } });
+  let creates = 0;
+  const result = await runPublish({ operationId, workspaceId: workspace, expectedVersion: 4, now, connectionService: connectionService(), posts: { create: async () => { creates += 1; } } });
+  assert.equal(result.status, 'BLOCKED');
+  assert.equal(creates, 0);
+});
+
+test('the worker routes scheduled Google Post jobs to the fenced publishing function and manual publishing uses the same client create operation', () => {
+  const worker = fs.readFileSync(new URL('../worker.js', import.meta.url), 'utf8');
+  const manual = fs.readFileSync(new URL('../controllers/googlePostsController.js', import.meta.url), 'utf8');
+  assert.match(worker, /executeGooglePostPublicationJob\(\{ job, connectionService: googleConnection \}\)/);
+  assert.match(worker, /executeGooglePostPublicationJob\(\{ job, action, connectionService: googleConnection \}\)/);
+  assert.match(fs.readFileSync(new URL('../services/googlePostPublishingService.js', import.meta.url), 'utf8'), /publish\(\{ operationId, workspaceId, expectedVersion, connectionService \}\)/);
+  assert.match(fs.readFileSync(new URL('../services/googlePostPublishingService.js', import.meta.url), 'utf8'), /job\.data\.operationVersion/);
+  assert.match(manual, /posts\.create\(access, parent, payload\.post\)/);
+  assert.match(fs.readFileSync(new URL('../services/googlePostPublishingService.js', import.meta.url), 'utf8'), /posts\.create\(token, parent\(op\.accountId, op\.locationId\)/);
+});

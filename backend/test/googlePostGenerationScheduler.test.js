@@ -105,7 +105,7 @@ test('weekly slot uses the saved timezone weekday and date across the UTC day bo
   try {
     const service = createGooglePostGenerationService({ gemini: { model: 'mock', generate: async () => JSON.stringify({ content: 'Weekly update' }) } });
     const settings = { postingFrequency: 'WEEKLY', preferredPostingDays: [2], preferredPostingTimes: ['10:00'], timezone: 'Asia/Kolkata', enabledContentCategories: [] };
-    const generated = await service.weekly({ workspace: 'workspace', googleConnection: 'connection', accountId: 'account', locationId: 'location', settings, userId: 'user' });
+    const generated = await service.weekly({ workspace: 'workspace', googleConnection: 'connection', accountId: 'account', locationId: 'location', settings, userId: 'user', leadTimeMs: 7 * 24 * 60 * 60 * 1000 });
     assert.equal(generated.length, 1);
     assert.equal(generated[0].scheduledTimezone, 'Asia/Kolkata');
     assert.equal(new Intl.DateTimeFormat('en-US', { timeZone: 'Asia/Kolkata', weekday: 'short' }).format(generated[0].scheduledAt), 'Tue');
@@ -116,4 +116,19 @@ test('weekly slot uses the saved timezone weekday and date across the UTC day bo
     Draft.create = originalCreate;
     Business.findById = originalBusinessFindById;
   }
+});
+
+test('generation slot recovery includes late runs before publication and applies lead time in the saved timezone', async () => {
+  const { weeklyGenerationSlots } = await import('../services/googlePostGenerationService.js');
+  const now = new Date('2027-01-04T11:15:00.000Z'); // 16:45 Asia/Kolkata, after the 16:44 generation threshold
+  const slots = weeklyGenerationSlots({ postingFrequency: 'WEEKLY', preferredPostingDays: [1], preferredPostingTimes: ['17:00'], timezone: 'Asia/Kolkata' }, now, 30 * 60 * 1000);
+  assert.equal(slots.length, 1);
+  assert.equal(slots[0].scheduledAt.toISOString(), '2027-01-04T11:30:00.000Z');
+  assert.equal(slots[0].generationAt.toISOString(), '2027-01-04T11:00:00.000Z');
+});
+
+test('generation slot recovery excludes already-published-time slots and prevents non-future recovery', async () => {
+  const { weeklyGenerationSlots } = await import('../services/googlePostGenerationService.js');
+  const slots = weeklyGenerationSlots({ postingFrequency: 'WEEKLY', preferredPostingDays: [1], preferredPostingTimes: ['16:00'], timezone: 'Asia/Kolkata' }, new Date('2027-01-04T12:00:00.000Z'), 24 * 60 * 60 * 1000);
+  assert.deepEqual(slots, []);
 });

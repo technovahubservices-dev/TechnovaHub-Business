@@ -21,7 +21,7 @@ import AutomaticReviewPublishingOperation from './models/AutomaticReviewPublishi
 import { publishAutomaticReviewReply, reconcileUncertainAutomaticReviewReply } from './services/automaticReviewPublishingService.js';
 import { reserveAutomaticPublishingOperation } from './services/automaticReviewReplyEligibilityService.js';
 import { enqueueAutomaticPublishingExecution } from './services/jobQueue.js';
-import { publishGooglePostOperation } from './services/googlePostPublishingService.js';
+import { executeGooglePostPublicationJob } from './services/googlePostPublishingService.js';
 import { recoverStaleGooglePostOperations, startGooglePostRecoveryScheduler, discoverEligibleGooglePostWorkspaces, dispatchWorkspaceRecovery, acquireRecoveryLock, releaseRecoveryLock } from './services/googlePostRecoveryService.js';
 import { reconcileGooglePostOperation } from './services/googlePostReconciliationService.js';
 import { runWeeklyGooglePostGeneration, startGooglePostGenerationScheduler } from './services/googlePostGenerationScheduler.js';
@@ -169,16 +169,12 @@ if (!redis) {
       if (job.name === 'AUTOMATIC_REVIEW_PUBLISH_SHADOW') return { status: 'DISABLED', reasonCode: 'shadow_not_implemented' };
       if (job.name === 'GOOGLE_POST_RECONCILE') return reconcileGooglePostOperation({ operationId: job.data.operationId, workspaceId: job.data.workspace, connectionService: googleConnection });
       if (job.name === 'GOOGLE_POST_PUBLICATION' && job.data?.operationId) {
-        const expectedVersion = Number(job.data.operationVersion ?? job.data.version);
-        if (!Number.isInteger(expectedVersion) || expectedVersion < 1) return { status: 'STALE', reasonCode: 'operation_version_missing' };
-        const operation = await GooglePostPublicationOperation.findOne({ _id: job.data.operationId, workspace: job.data.workspace }).select('status version').lean();
-        if (!operation || !['QUEUED', 'SCHEDULED'].includes(operation.status) || Number(operation.version) !== expectedVersion) return { status: 'STALE', reasonCode: 'operation_version_mismatch' };
-        return publishGooglePostOperation({ operationId: job.data.operationId, workspaceId: job.data.workspace, expectedVersion, connectionService: googleConnection });
+        return executeGooglePostPublicationJob({ job, connectionService: googleConnection });
       }
       if (!job.data?.scheduledActionId) throw new Error('unsupported_job_type');
       const action = await ScheduledAction.findById(job.data.scheduledActionId);
       if (!action || action.status === 'CANCELLED') return { status: 'SKIPPED' };
-      if (action.actionType === 'GOOGLE_POST_PUBLICATION') { const operation = await GooglePostPublicationOperation.findOne({ _id: action.resourceId, workspace: action.workspace }).select('status version').lean(); const expectedVersion = Number(job.data?.operationVersion ?? job.data?.version); if (!operation || !['QUEUED','SCHEDULED'].includes(operation.status)) return { status: 'STALE', reasonCode: 'operation_not_eligible' }; if (!Number.isInteger(expectedVersion) || expectedVersion !== Number(operation.version)) return { status: 'STALE', reasonCode: 'operation_version_mismatch' }; return publishGooglePostOperation({ operationId: action.resourceId, workspaceId: action.workspace, expectedVersion, connectionService: googleConnection }); }
+      if (action.actionType === 'GOOGLE_POST_PUBLICATION') return executeGooglePostPublicationJob({ job, action, connectionService: googleConnection });
       await ScheduledAction.updateOne({ _id: action._id }, { status: 'COMPLETED', completedAt: new Date(), $inc: { attempts: 1 } });
       return { status: 'COMPLETED' };
     }, { connection: redis });

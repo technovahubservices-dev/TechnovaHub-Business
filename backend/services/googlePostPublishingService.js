@@ -9,7 +9,35 @@ import { classifyGooglePostFailure, retryBackoff } from './googlePostRetryPolicy
 import { enqueueGooglePostPublicationRetry, enqueueGooglePostPublicationReconciliation } from './jobQueue.js';
 import { notifySafely } from './notificationService.js';
 const parent=(a,l)=>`accounts/${a}/locations/${l}`;
-export async function publishGooglePostOperation({ operationId, workspaceId, expectedVersion, connectionService, posts = googleLocalPostsClient, now = new Date() }) {
+
+export async function executeGooglePostPublicationJob({ job, action, connectionService, operationModel = GooglePostPublicationOperation, publish = publishGooglePostOperation }) {
+  if (!job?.data) return { status: 'STALE', reasonCode: 'operation_job_missing' };
+  const operationId = action ? action.resourceId : job.data.operationId;
+  const workspaceId = action ? action.workspace : job.data.workspace;
+  const expectedVersion = Number(job.data.operationVersion ?? job.data.version);
+  if (!operationId || !workspaceId) return { status: 'STALE', reasonCode: 'operation_scope_missing' };
+  if (!Number.isInteger(expectedVersion) || expectedVersion < 1) return { status: 'STALE', reasonCode: 'operation_version_missing' };
+  if (action && (action.actionType !== 'GOOGLE_POST_PUBLICATION' || String(job.data.workspace) !== String(action.workspace) || Number(action.operationVersion) !== expectedVersion)) {
+    return { status: 'STALE', reasonCode: 'scheduled_action_scope_or_version_mismatch' };
+  }
+  const operation = await operationModel.findOne({ _id: operationId, workspace: workspaceId }).select('status version').lean();
+  if (!operation || !['QUEUED', 'SCHEDULED'].includes(operation.status) || Number(operation.version) !== expectedVersion) {
+    return { status: 'STALE', reasonCode: 'operation_version_mismatch' };
+  }
+  return publish({ operationId, workspaceId, expectedVersion, connectionService });
+}
+
+export async function publishGooglePostOperation({
+  operationId,
+  workspaceId,
+  expectedVersion,
+  connectionService,
+  posts = googleLocalPostsClient,
+  enqueueRetry = enqueueGooglePostPublicationRetry,
+  enqueueReconciliation = enqueueGooglePostPublicationReconciliation,
+  notify = notifySafely,
+  now = new Date(),
+}) {
   if (!mongoose.isObjectIdOrHexString(operationId) || !mongoose.isObjectIdOrHexString(workspaceId)) return { status: 'BLOCKED', reasonCode: 'invalid_operation' };
   if (!Number.isInteger(expectedVersion) || expectedVersion < 1) return { status: 'BLOCKED', reasonCode: 'invalid_operation_version' };
   const op = await GooglePostPublicationOperation.findOneAndUpdate(
@@ -24,7 +52,14 @@ export async function publishGooglePostOperation({ operationId, workspaceId, exp
     ContentDraft.findOne({ _id: op.draft, workspace: workspaceId, googleConnection: op.googleConnection, accountId: op.accountId, locationId: op.locationId }).lean(),
     GoogleConnection.findOne({ _id: op.googleConnection, workspace: workspaceId }).select('user').lean(),
   ]);
-  if (!link || !draft || !settings?.automaticPostsEnabled || settings.postMode !== 'AUTOMATIC' || settings.consentStatus !== 'GRANTED' || settings.consentVersion !== 'v1') {
+  const consentAcceptedAt = settings?.consentAcceptedAt ? new Date(settings.consentAcceptedAt) : null;
+  const validConsent = settings?.consentStatus === 'GRANTED'
+    && settings.consentVersion === 'v1'
+    && consentAcceptedAt
+    && Number.isFinite(consentAcceptedAt.getTime())
+    && consentAcceptedAt <= now
+    && !settings.consentRevokedAt;
+  if (!link || !draft || !connection || !settings?.automaticPostsEnabled || settings.postMode !== 'AUTOMATIC' || !validConsent || draft.status === 'REJECTED' || draft.approvalStatus === 'REJECTED') {
     await GooglePostPublicationOperation.updateOne({ _id: op._id, status: 'PUBLISHING', version: expectedVersion }, { $set: { status: 'BLOCKED', errorReason: 'eligibility_failed' } });
     return { status: 'BLOCKED', reasonCode: 'eligibility_failed' };
   }
@@ -33,12 +68,28 @@ export async function publishGooglePostOperation({ operationId, workspaceId, exp
     return { status: 'PUBLISHED', reasonCode: 'already_published' };
   }
   try {
-    const result = await connectionService.withAccessToken(connection?.user, (token) => posts.create(token, parent(op.accountId, op.locationId), { topicType: draft.topicType, summary: draft.content, media: draft.media?.map((source) => ({ sourceUrl: source })) }));
-    const id = result?.name || result?.id;
+    // Manual creation and scheduled publication share the same Google Local
+    // Posts client call: the worker only supplies persisted draft content and
+    // the workspace-owned target to `posts.create`.
+    const response = await connectionService.withAccessToken(
+      connection.user,
+      (token) => posts.create(token, parent(op.accountId, op.locationId), { topicType: draft.topicType, summary: draft.content, media: draft.media?.map((source) => ({ sourceUrl: source })) }),
+      { workspace: workspaceId, connectionId: String(op.googleConnection) },
+    );
+    // withAccessToken deliberately wraps provider results as { data } and
+    // returns provider failures as { providerError }. Mirror the manual
+    // controller's handling so successful IDs and retry classifications are
+    // read from the actual Google response.
+    if (response?.connectionStatus) throw Object.assign(new Error('Google connection requires attention.'), { status: 401, code: response.connectionStatus });
+    if (response?.providerError) throw response.providerError;
+    const providerPost = response?.data;
+    const id = providerPost?.name || providerPost?.id;
     if (!id) throw Object.assign(new Error('Provider response lacked post ID.'), { code: 'missing_provider_id' });
-    await ContentDraft.updateOne({ _id: draft._id, workspace: workspaceId, 'publication.googlePostId': { $exists: false } }, { $set: { status: 'PUBLISHED', 'publication.googlePostId': id, 'publication.publishedAt': now } });
-    await GooglePostPublicationOperation.updateOne({ _id: op._id, status: 'PUBLISHING', version: expectedVersion }, { $set: { status: 'PUBLISHED', googlePostId: id, providerStatus: 200, completedAt: now } });
-    void notifySafely({ workspace: workspaceId, recipient: connection?.user, type: 'POST_PUBLISHED', title: 'Google Post published', message: 'Google confirmed a scheduled post was published.', relatedResourceType: 'google_post_operation', relatedResourceId: String(op._id) });
+    const draftUpdate = await ContentDraft.updateOne({ _id: draft._id, workspace: workspaceId, googleConnection: op.googleConnection, accountId: op.accountId, locationId: op.locationId, status: { $nin: ['PUBLISHED', 'REJECTED'] }, 'publication.googlePostId': { $exists: false } }, { $set: { status: 'PUBLISHED', 'publication.googlePostId': id, 'publication.publishedAt': now, lastPublishingError: null } });
+    if (draftUpdate.matchedCount === 0) throw Object.assign(new Error('Draft publication could not be persisted.'), { code: 'draft_publish_persist_failed' });
+    const operationUpdate = await GooglePostPublicationOperation.updateOne({ _id: op._id, status: 'PUBLISHING', version: expectedVersion }, { $set: { status: 'PUBLISHED', googlePostId: id, providerStatus: 200, completedAt: now } });
+    if (operationUpdate.matchedCount === 0) throw Object.assign(new Error('Publication operation state changed before completion.'), { code: 'operation_publish_persist_failed' });
+    void notify({ workspace: workspaceId, recipient: connection?.user, type: 'POST_PUBLISHED', title: 'Google Post published', message: 'Google confirmed a scheduled post was published.', relatedResourceType: 'google_post_operation', relatedResourceId: String(op._id) });
     return { status: 'PUBLISHED', googlePostId: id };
   } catch (error) {
     const policy = classifyGooglePostFailure(error);
@@ -50,7 +101,7 @@ export async function publishGooglePostOperation({ operationId, workspaceId, exp
     if (policy.retryable && attempt < maxAttempts) {
       const delay = Math.max(Number(policy.retryAfterMs) || 0, retryBackoff(attempt));
       try {
-        const retryJob = await enqueueGooglePostPublicationRetry({ operationId: op._id, workspace: workspaceId, operationVersion: expectedVersion, attempt, delay });
+        const retryJob = await enqueueRetry({ operationId: op._id, workspace: workspaceId, operationVersion: expectedVersion, attempt, delay });
         if (retryJob) {
           const nextRetryAt = new Date(now.getTime() + delay);
           await GooglePostPublicationOperation.updateOne({ _id: op._id, status: 'PUBLISHING', version: expectedVersion }, { $set: { status: 'QUEUED', failureClassification: policy.kind, errorReason: 'retry_queued', providerStatus, providerResponse: metadata, nextRetryAt, queueJobId: retryJob.id } });
@@ -64,8 +115,9 @@ export async function publishGooglePostOperation({ operationId, workspaceId, exp
     const uncertain = Boolean(policy.reconcile);
     const terminalStatus = uncertain ? 'UNCERTAIN' : policy.blocked ? 'BLOCKED' : 'FAILED';
     await GooglePostPublicationOperation.updateOne({ _id: op._id, status: 'PUBLISHING', version: expectedVersion }, { $set: { status: terminalStatus, failureClassification: policy.kind, errorReason: providerCode || 'provider_error', providerStatus, providerResponse: metadata, nextRetryAt: null } });
-    if (uncertain) await enqueueGooglePostPublicationReconciliation({ operationId: op._id, workspace: workspaceId }).catch(() => {});
-    void notifySafely({ workspace: workspaceId, recipient: connection?.user, type: 'POST_FAILED', title: terminalStatus === 'BLOCKED' ? 'Google Post blocked' : terminalStatus === 'UNCERTAIN' ? 'Google Post reconciliation pending' : 'Google Post publication failed', message: terminalStatus === 'UNCERTAIN' ? 'Google did not confirm the result; reconciliation is required before another attempt.' : terminalStatus === 'BLOCKED' ? 'A scheduled Google Post was blocked by a safety check.' : 'A scheduled Google Post could not be published.', relatedResourceType: 'google_post_operation', relatedResourceId: String(op._id) });
+    await ContentDraft.updateOne({ _id: draft._id, workspace: workspaceId, googleConnection: op.googleConnection, accountId: op.accountId, locationId: op.locationId, status: { $ne: 'PUBLISHED' } }, { $set: { lastPublishingError: terminalStatus === 'UNCERTAIN' ? 'Publication outcome is being reconciled.' : terminalStatus === 'BLOCKED' ? 'Publication was blocked by a safety check.' : 'Google did not accept the publication request.' } }).catch(() => {});
+    if (uncertain) await enqueueReconciliation({ operationId: op._id, workspace: workspaceId }).catch(() => {});
+    void notify({ workspace: workspaceId, recipient: connection?.user, type: 'POST_FAILED', title: terminalStatus === 'BLOCKED' ? 'Google Post blocked' : terminalStatus === 'UNCERTAIN' ? 'Google Post reconciliation pending' : 'Google Post publication failed', message: terminalStatus === 'UNCERTAIN' ? 'Google did not confirm the result; reconciliation is required before another attempt.' : terminalStatus === 'BLOCKED' ? 'A scheduled Google Post was blocked by a safety check.' : 'A scheduled Google Post could not be published.', relatedResourceType: 'google_post_operation', relatedResourceId: String(op._id) });
     return { status: terminalStatus, reasonCode: providerCode || policy.kind };
   }
 }
