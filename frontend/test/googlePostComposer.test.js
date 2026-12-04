@@ -44,6 +44,21 @@ test('Google Posts automation controls use aligned compact responsive layout cla
   assert.match(styles, /\.post-operations \.table-scroll table \{ min-width: 650px; \}/);
 });
 
+test('automation time controls use 12-hour selectors but persist and reload backend settings', async () => {
+  const panel = await readFile(new URL('../src/components/GooglePostAutomationPanel.jsx', import.meta.url), 'utf8');
+  assert.match(panel, /Posting time \$\{index \+ 1\} hour/);
+  assert.match(panel, /Posting time \$\{index \+ 1\} minute/);
+  assert.match(panel, /AM or PM/);
+  assert.match(panel, /preferredPostingTimes: form\.preferredPostingTimes/);
+  assert.match(panel, /const refreshed = await googlePostAutomationApi\.settings\(scope\)/);
+  assert.match(panel, /setForm\(formFromSettings\(persisted\)\)/);
+  assert.match(panel, /formatConfiguredTime\(value, form\.timezone\)/);
+  assert.match(panel, /formatZonedDateTime\(settings\.generationStatus\.nextGenerationAt, form\.timezone\)/);
+  const page = await readFile(new URL('../src/pages/PostsPage.jsx', import.meta.url), 'utf8');
+  assert.match(page, /formatZonedDateTime\(operation\.scheduledAt, settings\?\.timezone \|\| 'UTC'\)/);
+  assert.match(page, /formatZonedDateTime\(operation\.nextRetryAt, settings\?\.timezone \|\| 'UTC'\)/);
+});
+
 test('Google Post automation normalizes resource names and persists target scope', async () => {
   const posts = await readFile(new URL('../src/services/googlePosts.js', import.meta.url), 'utf8');
   const panel = await readFile(new URL('../src/components/GooglePostAutomationPanel.jsx', import.meta.url), 'utf8');
@@ -83,6 +98,7 @@ test('weekly calendar loads saved timezone before querying and groups generated 
   assert.match(calendar, /localMidnightUtc\(visibleWeekStart, businessTimezone\)/);
   assert.match(calendar, /localMidnightUtc\(addDateDays\(visibleWeekStart, 7\), businessTimezone\)/);
   assert.match(calendar, /dateKeyInZone\(new Date\(draft\.scheduledAt\), timezone\)/);
+  assert.match(calendar, /formatZonedTime\(draft\.scheduledAt, timezone\)/);
   assert.match(calendar, /businessId: workspaceId, connectionId, accountId, locationId/);
 });
 

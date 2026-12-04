@@ -1,10 +1,11 @@
 /* eslint-disable react-hooks/exhaustive-deps */
 import { useEffect, useMemo, useState } from 'react';
-import { CalendarClock, RefreshCw, Save } from 'lucide-react';
+import { CalendarClock, Plus, RefreshCw, Save, X } from 'lucide-react';
 import { Badge, Notice } from './ui';
 import PostTargetFields from './PostTargetFields';
 import { apiMessage, googlePostAutomationApi } from '../services/api';
 import { googleId } from '../services/googlePosts';
+import { formatConfiguredTime, formatZonedDateTime, timePartsFrom24Hour, timeTo24Hour } from '../services/googlePostTime';
 
 const weekdays = [
   ['0', 'Sunday'], ['1', 'Monday'], ['2', 'Tuesday'], ['3', 'Wednesday'],
@@ -30,6 +31,18 @@ function validTimezone(value) {
   }
 }
 
+function formFromSettings(value = {}) {
+  return {
+    automaticPostsEnabled: value.automaticPostsEnabled === true,
+    postMode: value.postMode ?? 'SUGGESTIONS_ONLY',
+    postingFrequency: value.postingFrequency ?? 'WEEKLY',
+    preferredPostingDays: Array.isArray(value.preferredPostingDays) ? value.preferredPostingDays.map(String) : [],
+    preferredPostingTimes: Array.isArray(value.preferredPostingTimes) && value.preferredPostingTimes.length ? value.preferredPostingTimes : ['10:00'],
+    timezone: value.timezone ?? 'UTC',
+    enabledContentCategories: Array.isArray(value.enabledContentCategories) ? value.enabledContentCategories : [],
+  };
+}
+
 export default function GooglePostAutomationPanel({ workspaceId, target, setTarget, connection, selectedConnectionId, onChanged }) {
   const complete = Boolean(workspaceId && connection?.connected === true && selectedConnectionId && target?.account?.id && target?.location?.id);
   const [settings, setSettings] = useState(null);
@@ -45,15 +58,7 @@ export default function GooglePostAutomationPanel({ workspaceId, target, setTarg
       const result = await googlePostAutomationApi.settings(scope);
       const value = result.settings ?? {};
       setSettings(value);
-      setForm({
-        automaticPostsEnabled: value.automaticPostsEnabled === true,
-        postMode: value.postMode ?? 'SUGGESTIONS_ONLY',
-        postingFrequency: value.postingFrequency ?? 'WEEKLY',
-        preferredPostingDays: Array.isArray(value.preferredPostingDays) ? value.preferredPostingDays.map(String) : [],
-        preferredPostingTimes: Array.isArray(value.preferredPostingTimes) && value.preferredPostingTimes.length ? value.preferredPostingTimes : ['10:00'],
-        timezone: value.timezone ?? 'UTC',
-        enabledContentCategories: Array.isArray(value.enabledContentCategories) ? value.enabledContentCategories : [],
-      });
+      setForm(formFromSettings(value));
       setConsent(value.consentStatus === 'GRANTED' && value.consentVersion === 'v1');
       setState((current) => ({ ...current, loading: false }));
     } catch (error) {
@@ -69,6 +74,17 @@ export default function GooglePostAutomationPanel({ workspaceId, target, setTarg
   }, [complete, scope.businessId, scope.connectionId, scope.accountId, scope.locationId]);
 
   function update(field, value) { setForm((current) => ({ ...current, [field]: value })); }
+
+  function updatePostingTime(index, part, value) {
+    setForm((current) => {
+      const times = [...current.preferredPostingTimes];
+      const parts = timePartsFrom24Hour(times[index]) ?? { hour: '10', minute: '00', period: 'AM' };
+      const updated = { ...parts, [part]: value };
+      const internalTime = timeTo24Hour(updated);
+      if (internalTime) times[index] = internalTime;
+      return { ...current, preferredPostingTimes: times };
+    });
+  }
 
   async function save(event) {
     event.preventDefault();
@@ -92,9 +108,21 @@ export default function GooglePostAutomationPanel({ workspaceId, target, setTarg
         enabledContentCategories: form.enabledContentCategories,
         consent,
       });
-      setSettings(result.settings);
-      setState((current) => ({ ...current, saving: false, message: 'Automation settings saved.' }));
-      onChanged?.(result.settings);
+      let persisted = result.settings ?? null;
+      let refreshError = '';
+      try {
+        const refreshed = await googlePostAutomationApi.settings(scope);
+        persisted = refreshed.settings ?? persisted;
+      } catch (error) {
+        refreshError = apiMessage(error, 'Settings were saved, but the latest scheduler status could not be refreshed.');
+      }
+      if (persisted) {
+        setSettings(persisted);
+        setForm(formFromSettings(persisted));
+        setConsent(persisted.consentStatus === 'GRANTED' && persisted.consentVersion === 'v1');
+      }
+      setState((current) => ({ ...current, saving: false, error: refreshError, message: refreshError ? 'Settings saved. Scheduler information may be out of date.' : 'Automation settings saved.' }));
+      onChanged?.(persisted);
     } catch (error) {
       setState((current) => ({ ...current, saving: false, error: apiMessage(error, 'Unable to save automation settings.') }));
     }
@@ -132,20 +160,30 @@ export default function GooglePostAutomationPanel({ workspaceId, target, setTarg
     <div className="post-automation-heading"><div className="section-intro"><h2>Google Posts Automation</h2><p>{automatic ? 'AI drafts are scheduled for background publishing after validation and consent.' : 'Suggestions only: AI drafts are prepared for your review and are not published automatically.'}</p></div><Badge tone={automatic ? 'success' : 'neutral'}>{automatic ? 'Automatic publishing' : 'Suggestions only'}</Badge></div>
     {inconsistent && <Notice tone="warning">Automatic publishing is not active until the mode, consent and connection settings are all valid.</Notice>}
     {state.error && <Notice tone="error">{state.error}</Notice>}{state.message && <Notice tone="success">{state.message}</Notice>}
-    {settings?.generationStatus && <div className="post-scheduler-card" aria-live="polite"><div className="post-scheduler-heading"><div><strong>Background scheduler</strong><span>Latest generation activity and upcoming work</span></div><Badge tone={settings.generationStatus.lastResult === 'SUCCESS' ? 'success' : settings.generationStatus.lastResult === 'FAILED' ? 'warning' : 'neutral'}>{settings.generationStatus.lastResult || 'Waiting'}</Badge></div><dl className="post-scheduler-grid">
-      <div><dt>Last run</dt><dd>{settings.generationStatus.lastRunAt ? new Date(settings.generationStatus.lastRunAt).toLocaleString() : 'Not run yet'}</dd></div>
+    {settings?.generationStatus && <div className="post-scheduler-card" aria-live="polite"><div className="post-scheduler-heading"><div><strong>Background scheduler</strong><span>Times shown in {form.timezone}</span></div><Badge tone={settings.generationStatus.lastResult === 'SUCCESS' ? 'success' : settings.generationStatus.lastResult === 'FAILED' ? 'warning' : 'neutral'}>{settings.generationStatus.lastResult || 'Waiting'}</Badge></div><dl className="post-scheduler-grid">
+      <div><dt>Last run</dt><dd>{settings.generationStatus.lastRunAt ? formatZonedDateTime(settings.generationStatus.lastRunAt, form.timezone) : 'Not run yet'}</dd></div>
       <div><dt>Result</dt><dd>{settings.generationStatus.lastResult || 'Waiting'}</dd></div>
-      <div><dt>Last successful run</dt><dd>{settings.generationStatus.lastSuccessAt ? new Date(settings.generationStatus.lastSuccessAt).toLocaleString() : 'None yet'}</dd></div>
-      <div><dt>Next check</dt><dd>{settings.generationStatus.nextExpectedRunAt ? new Date(settings.generationStatus.nextExpectedRunAt).toLocaleString() : 'Not scheduled'}</dd></div>
-      <div><dt>Next generation</dt><dd>{settings.generationStatus.nextGenerationAt ? new Date(settings.generationStatus.nextGenerationAt).toLocaleString() : 'No draft scheduled'}</dd></div>
-      <div><dt>Next publication</dt><dd>{settings.generationStatus.nextPublicationAt ? new Date(settings.generationStatus.nextPublicationAt).toLocaleString() : 'None queued'}</dd></div>
+      <div><dt>Last successful run</dt><dd>{settings.generationStatus.lastSuccessAt ? formatZonedDateTime(settings.generationStatus.lastSuccessAt, form.timezone) : 'None yet'}</dd></div>
+      <div><dt>Next check</dt><dd>{settings.generationStatus.nextExpectedRunAt ? formatZonedDateTime(settings.generationStatus.nextExpectedRunAt, form.timezone) : 'Not scheduled'}</dd></div>
+      <div><dt>Next generation</dt><dd>{settings.generationStatus.nextGenerationAt ? formatZonedDateTime(settings.generationStatus.nextGenerationAt, form.timezone) : 'No draft scheduled'}</dd></div>
+      <div><dt>Next publication</dt><dd>{settings.generationStatus.nextPublicationAt ? formatZonedDateTime(settings.generationStatus.nextPublicationAt, form.timezone) : 'None queued'}</dd></div>
     </dl>{settings.generationStatus.lastError && <Notice tone="error">{settings.generationStatus.lastError}</Notice>}</div>}
     <form onSubmit={save} className="post-automation-form">
       <div className="post-automation-fields">
         <label className="field"><span>Mode</span><select value={form.postMode} onChange={(event) => update('postMode', event.target.value)}><option value="SUGGESTIONS_ONLY">Suggestions only</option><option value="AUTOMATIC">Automatic publishing</option></select></label>
         <label className="field"><span>Posting frequency</span><select value={form.postingFrequency} onChange={(event) => update('postingFrequency', event.target.value)}><option value="WEEKLY">Weekly</option><option value="CUSTOM">Custom</option></select></label>
         <label className="field"><span>IANA timezone</span><input value={form.timezone} onChange={(event) => update('timezone', event.target.value)} placeholder="America/New_York" /></label>
-        <label className="field"><span>Posting times</span><input value={form.preferredPostingTimes.join(', ')} onChange={(event) => update('preferredPostingTimes', event.target.value.split(',').map((value) => value.trim()).filter(Boolean))} placeholder="10:00, 15:30" /></label>
+        <div className="field post-times-field"><span>Posting times <small>({form.timezone} local time)</small></span><div className="post-time-list">{form.preferredPostingTimes.map((value, index) => {
+          const parts = timePartsFrom24Hour(value) ?? { hour: '10', minute: '00', period: 'AM' };
+          return <div className="post-time-row" key={`posting-time-${index}`}>
+            <select aria-label={`Posting time ${index + 1} hour`} value={parts.hour} onChange={(event) => updatePostingTime(index, 'hour', event.target.value)}>{Array.from({ length: 12 }, (_, hour) => String(hour + 1).padStart(2, '0')).map((hour) => <option key={hour} value={hour}>{hour}</option>)}</select>
+            <span className="post-time-colon" aria-hidden="true">:</span>
+            <select aria-label={`Posting time ${index + 1} minute`} value={parts.minute} onChange={(event) => updatePostingTime(index, 'minute', event.target.value)}>{Array.from({ length: 60 }, (_, minute) => String(minute).padStart(2, '0')).map((minute) => <option key={minute} value={minute}>{minute}</option>)}</select>
+            <select aria-label={`Posting time ${index + 1} AM or PM`} value={parts.period} onChange={(event) => updatePostingTime(index, 'period', event.target.value)}><option value="AM">AM</option><option value="PM">PM</option></select>
+            <span className="post-time-display">{formatConfiguredTime(value, form.timezone)}</span>
+            <button type="button" className="button button-quiet button-small post-time-remove" aria-label={`Remove posting time ${index + 1}`} disabled={form.preferredPostingTimes.length <= 1} onClick={() => update('preferredPostingTimes', form.preferredPostingTimes.filter((_, currentIndex) => currentIndex !== index))}><X size={15} /></button>
+          </div>;
+        })}</div><button type="button" className="button button-quiet button-small post-time-add" onClick={() => update('preferredPostingTimes', [...form.preferredPostingTimes, '10:00'])}><Plus size={15} /> Add time</button></div>
       </div>
       <fieldset className="post-weekday-field"><legend>Posting weekdays</legend><div className="post-weekday-grid">{weekdays.map(([value, label]) => <label className="post-weekday-option" key={value}><input type="checkbox" checked={form.preferredPostingDays.includes(value)} onChange={(event) => update('preferredPostingDays', event.target.checked ? [...form.preferredPostingDays, value] : form.preferredPostingDays.filter((day) => day !== value))} /><span>{label}</span></label>)}</div></fieldset>
       <label className="field post-categories-field"><span>Content categories</span><input value={form.enabledContentCategories.join(', ')} onChange={(event) => update('enabledContentCategories', event.target.value.split(',').map((value) => value.trim()).filter(Boolean))} placeholder="Updates, Events, Offers" /></label>
