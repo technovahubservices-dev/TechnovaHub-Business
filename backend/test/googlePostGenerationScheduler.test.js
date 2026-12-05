@@ -1,6 +1,15 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { startGooglePostGenerationScheduler, runWeeklyGooglePostGeneration } from '../services/googlePostGenerationScheduler.js';
+import { startGooglePostGenerationScheduler, runWeeklyGooglePostGeneration, calculateGooglePostScheduleStatus } from '../services/googlePostGenerationScheduler.js';
+
+test('schedule status recalculates configured generation/publication separately from queued operations', () => {
+  const settings = { postingFrequency: 'WEEKLY', timezone: 'Asia/Kolkata', preferredPostingDays: [6], preferredPostingTimes: ['12:27'] };
+  const now = new Date('2026-12-05T07:30:00.000Z'); // 13:00 IST, after Saturday slot
+  const status = calculateGooglePostScheduleStatus(settings, now, 24 * 60 * 60 * 1000, new Date('2026-12-11T10:30:00.000Z'));
+  assert.equal(status.nextConfiguredPublicationAt.toISOString(), '2026-12-12T06:57:00.000Z');
+  assert.equal(status.nextConfiguredGenerationAt.toISOString(), '2026-12-11T06:57:00.000Z');
+  assert.equal(status.earliestQueuedPublicationAt.toISOString(), '2026-12-11T10:30:00.000Z');
+});
 
 test('weekly generation scheduler prevents overlapping runs and can be stopped', async () => {
   let calls = 0;

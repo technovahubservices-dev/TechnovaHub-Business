@@ -53,7 +53,9 @@ test('automation time controls use 12-hour selectors but persist and reload back
   assert.match(panel, /const refreshed = await googlePostAutomationApi\.settings\(scope\)/);
   assert.match(panel, /setForm\(formFromSettings\(persisted\)\)/);
   assert.match(panel, /formatConfiguredTime\(value, form\.timezone\)/);
-  assert.match(panel, /formatZonedDateTime\(settings\.generationStatus\.nextGenerationAt, form\.timezone\)/);
+  assert.match(panel, /nextConfiguredGenerationAt/);
+  assert.match(panel, /nextConfiguredPublicationAt/);
+  assert.match(panel, /earliestQueuedPublicationAt/);
   const page = await readFile(new URL('../src/pages/PostsPage.jsx', import.meta.url), 'utf8');
   assert.match(page, /formatZonedDateTime\(operation\.scheduledAt, settings\?\.timezone \|\| 'UTC'\)/);
   assert.match(page, /formatZonedDateTime\(operation\.nextRetryAt, settings\?\.timezone \|\| 'UTC'\)/);

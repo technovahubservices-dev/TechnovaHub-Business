@@ -5,6 +5,7 @@ import GoogleConnection from '../models/GoogleConnection.js';
 import GooglePostPublicationOperation from '../models/GooglePostPublicationOperation.js';
 import { isGoogleId } from './googleDirectoryController.js';
 import { assertTimezone } from '../services/postTimezone.js';
+import { calculateGooglePostScheduleStatus } from '../services/googlePostGenerationScheduler.js';
 
 async function checkScope(req, values) {
   if (!values.googleConnection || !values.accountId || !values.locationId) return null;
@@ -55,6 +56,16 @@ async function upsertAutomationSettings(values, update) {
     return GooglePostAutomationSettings.findOneAndUpdate(filter, { $set: { ...target, ...update } }, { new: true, runValidators: true }).lean();
   }
 }
+async function refreshScheduleStatus(settings, values) {
+  if (!settings) return settings;
+  let earliestQueuedPublicationAt = settings.generationStatus?.earliestQueuedPublicationAt ?? null;
+  if (completeTarget(values) && mongoose.connection.readyState === 1 && typeof GooglePostPublicationOperation.find === 'function') {
+    const queued = await GooglePostPublicationOperation.find({ ...targetFilter(values), status: { $in: ['SCHEDULED', 'QUEUED'] } }).sort({ scheduledAt: 1 }).limit(1).lean();
+    earliestQueuedPublicationAt = queued[0]?.scheduledAt ?? null;
+  }
+  const scheduleStatus = calculateGooglePostScheduleStatus(settings, new Date(), 24 * 60 * 60 * 1000, earliestQueuedPublicationAt);
+  return { ...settings, generationStatus: { ...(settings.generationStatus ?? {}), ...scheduleStatus } };
+}
 function automationError(res, error, fallback) {
   const validation = error instanceof mongoose.Error.ValidationError || error instanceof mongoose.Error.CastError;
   const status = error?.status ?? (validation ? 400 : error?.code === 11000 ? 409 : 503);
@@ -80,7 +91,8 @@ export function createGooglePostAutomationController() {
         const invalid = targetInvalid(values); if (invalid) return res.status(invalid.status).json({ error: invalid.error, code: invalid.code });
         if (!await checkScope(req, values)) return res.status(403).json({ error: 'The selected Google location is not linked to this connection.', code: 'location_not_linked' });
       }
-      return res.json({ settings: safe(await upsertAutomationSettings(values, {})) });
+      const persisted = await upsertAutomationSettings(values, {});
+      return res.json({ settings: safe(await refreshScheduleStatus(persisted, values)) });
     } catch (error) { return automationError(res, error, 'Google Post automation settings are temporarily unavailable.'); }
   };
   const update = async (req, res) => {
@@ -100,7 +112,8 @@ export function createGooglePostAutomationController() {
       if (body.automaticPostsEnabled !== undefined) updateValues.automaticPostsEnabled = body.automaticPostsEnabled;
       if (body.automaticPostsEnabled === true) updateValues.postMode = 'AUTOMATIC';
       if (body.automaticPostsEnabled === false) { updateValues.automaticPostsEnabled = false; updateValues.postMode = 'SUGGESTIONS_ONLY'; updateValues.consentStatus = 'REVOKED'; updateValues.consentRevokedAt = new Date(); }
-      return res.json({ settings: safe(await upsertAutomationSettings(values, updateValues)) });
+      const persisted = await upsertAutomationSettings(values, updateValues);
+      return res.json({ settings: safe(await refreshScheduleStatus(persisted, values)) });
     } catch (error) { return automationError(res, error, 'Google Post automation settings could not be saved.'); }
   };
   const consent = async (req, res) => {

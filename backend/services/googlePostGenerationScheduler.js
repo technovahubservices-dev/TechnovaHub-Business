@@ -12,6 +12,30 @@ const operationKey = ({ workspace, googleConnection, accountId, locationId, sche
   .update(`${workspace}:${googleConnection}:${accountId}:${locationId}:${new Date(scheduledAt).toISOString()}:${topicType}`)
   .digest('hex');
 
+export function calculateGooglePostScheduleStatus(settings, now = new Date(), leadTimeMs = 24 * 60 * 60 * 1000, earliestQueuedPublicationAt = null) {
+  try {
+    const slots = weeklyGenerationSlots(settings, now, leadTimeMs, { dueOnly: false });
+    const next = slots.find((slot) => slot.generationAt > now);
+    return {
+      nextConfiguredGenerationAt: next?.generationAt ?? null,
+      nextConfiguredPublicationAt: next?.scheduledAt ?? null,
+      earliestQueuedPublicationAt: earliestQueuedPublicationAt ?? null,
+      // Legacy aliases retained for existing clients. nextPublicationAt has
+      // historically represented the earliest queued operation.
+      nextGenerationAt: next?.generationAt ?? null,
+      nextPublicationAt: earliestQueuedPublicationAt ?? null,
+    };
+  } catch {
+    return {
+      nextConfiguredGenerationAt: null,
+      nextConfiguredPublicationAt: null,
+      earliestQueuedPublicationAt: earliestQueuedPublicationAt ?? null,
+      nextGenerationAt: null,
+      nextPublicationAt: earliestQueuedPublicationAt ?? null,
+    };
+  }
+}
+
 export async function scheduleGeneratedDraft({ draft, settings, workspace, userId, operationModel = GooglePostPublicationOperation, scheduleAction = createScheduledAction, draftModel = ContentDraft }) {
   const scope = { workspace, googleConnection: settings.googleConnection, accountId: settings.accountId, locationId: settings.locationId };
   const existing = await operationModel.findOne({ workspace, draft: draft._id }).lean();
@@ -145,9 +169,9 @@ export async function runWeeklyGooglePostGeneration({ gemini, redis, logger = co
         for (const draft of candidates.values()) scheduled.push(await scheduleGeneratedDraft({ draft, settings, workspace: settings.workspace, userId: connection.user, operationModel, scheduleAction, draftModel }));
       }
       const operations = settings.postMode === 'AUTOMATIC' && typeof operationModel.find === 'function' ? await operationModel.find({ workspace: settings.workspace, googleConnection: settings.googleConnection, accountId: settings.accountId, locationId: settings.locationId, status: { $in: ['SCHEDULED', 'QUEUED'] } }).sort({ scheduledAt: 1 }).limit(1).lean() : [];
-      const nextGenerationAt = weeklyGenerationSlots(settings, new Date(), 24 * 60 * 60 * 1000, { dueOnly: false }).map((slot) => slot.generationAt).find((date) => date > new Date()) ?? null;
+      const scheduleStatus = calculateGooglePostScheduleStatus(settings, new Date(), 24 * 60 * 60 * 1000, operations[0]?.scheduledAt ?? null);
       const result = { workspace, generated: drafts.length, scheduled: scheduled.filter((item) => item.queued).length, deduplicated: scheduled.filter((item) => item.deduplicated).length, mode: settings.postMode };
-      await writeStatus({ lastSuccessAt: runAt, lastResult: 'SUCCESS', lastError: null, generatedCount: drafts.length, nextGenerationAt, nextPublicationAt: operations[0]?.scheduledAt ?? null });
+      await writeStatus({ lastSuccessAt: runAt, lastResult: 'SUCCESS', lastError: null, generatedCount: drafts.length, ...scheduleStatus });
       logger.info?.('Google Post weekly generation completed', result);
       results.push(result);
     } catch (error) {

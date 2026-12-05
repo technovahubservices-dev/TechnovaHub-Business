@@ -165,8 +165,9 @@ export default function GooglePostAutomationPanel({ workspaceId, target, setTarg
       <div><dt>Result</dt><dd>{settings.generationStatus.lastResult || 'Waiting'}</dd></div>
       <div><dt>Last successful run</dt><dd>{settings.generationStatus.lastSuccessAt ? formatZonedDateTime(settings.generationStatus.lastSuccessAt, form.timezone) : 'None yet'}</dd></div>
       <div><dt>Next check</dt><dd>{settings.generationStatus.nextExpectedRunAt ? formatZonedDateTime(settings.generationStatus.nextExpectedRunAt, form.timezone) : 'Not scheduled'}</dd></div>
-      <div><dt>Next generation</dt><dd>{settings.generationStatus.nextGenerationAt ? formatZonedDateTime(settings.generationStatus.nextGenerationAt, form.timezone) : 'No draft scheduled'}</dd></div>
-      <div><dt>Next publication</dt><dd>{settings.generationStatus.nextPublicationAt ? formatZonedDateTime(settings.generationStatus.nextPublicationAt, form.timezone) : 'None queued'}</dd></div>
+      <div><dt>Next configured generation</dt><dd>{(settings.generationStatus.nextConfiguredGenerationAt ?? settings.generationStatus.nextGenerationAt) ? formatZonedDateTime(settings.generationStatus.nextConfiguredGenerationAt ?? settings.generationStatus.nextGenerationAt, form.timezone) : 'No generation slot configured'}</dd></div>
+      <div><dt>Next configured publication</dt><dd>{settings.generationStatus.nextConfiguredPublicationAt ? formatZonedDateTime(settings.generationStatus.nextConfiguredPublicationAt, form.timezone) : 'No configured publication slot'}</dd></div>
+      <div><dt>Earliest queued publication</dt><dd>{(settings.generationStatus.earliestQueuedPublicationAt ?? settings.generationStatus.nextPublicationAt) ? formatZonedDateTime(settings.generationStatus.earliestQueuedPublicationAt ?? settings.generationStatus.nextPublicationAt, form.timezone) : 'None queued'}</dd></div>
     </dl>{settings.generationStatus.lastError && <Notice tone="error">{settings.generationStatus.lastError}</Notice>}</div>}
     <form onSubmit={save} className="post-automation-form">
       <div className="post-automation-fields">
