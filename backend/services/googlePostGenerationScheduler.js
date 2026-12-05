@@ -88,7 +88,7 @@ export async function scheduleGeneratedDraft({ draft, settings, workspace, userI
   }
 }
 
-export async function runWeeklyGooglePostGeneration({ gemini, redis, logger = console, limit = 50, settingsModel = GooglePostAutomationSettings, connectionModel = GoogleConnection, linkModel = GoogleLocationLink, operationModel = GooglePostPublicationOperation, draftModel = ContentDraft, generationService, scheduleAction = createScheduledAction }) {
+export async function runWeeklyGooglePostGeneration({ gemini, redis, logger = console, limit = 50, now = new Date(), generationLeadTimeMs = 24 * 60 * 60 * 1000, settingsModel = GooglePostAutomationSettings, connectionModel = GoogleConnection, linkModel = GoogleLocationLink, operationModel = GooglePostPublicationOperation, draftModel = ContentDraft, generationService, scheduleAction = createScheduledAction }) {
   const pageSize = Math.min(100, Math.max(1, Number(limit) || 50));
   logger.info?.('Google Post weekly generation started', { settingsPageSize: pageSize });
   const service = generationService ?? createGooglePostGenerationService({ gemini });
@@ -101,7 +101,7 @@ export async function runWeeklyGooglePostGeneration({ gemini, redis, logger = co
   for (const settings of settingsRows) {
     const workspace = String(settings.workspace || '');
     const targetFilter = { workspace: settings.workspace, googleConnection: settings.googleConnection, accountId: settings.accountId, locationId: settings.locationId };
-    const runAt = new Date();
+    const runAt = new Date(now);
     const writeStatus = async (status) => {
       if (typeof settingsModel.updateOne !== 'function') return;
       try {
@@ -143,7 +143,8 @@ export async function runWeeklyGooglePostGeneration({ gemini, redis, logger = co
     const lockKey = `technovahub:google-post-generation:${workspace}`;
     if (!await acquireRecoveryLock(redis, lockKey, token, 10 * 60 * 1000)) continue;
     try {
-      const generatedDrafts = await service.weekly({ workspace: settings.workspace, googleConnection: settings.googleConnection, accountId: settings.accountId, locationId: settings.locationId, settings, userId: connection.user });
+      logger.info?.('Google Post generation stage started', { workspace, mode: settings.postMode, scheduledTimezone: settings.timezone });
+      const generatedDrafts = await service.weekly({ workspace: settings.workspace, googleConnection: settings.googleConnection, accountId: settings.accountId, locationId: settings.locationId, settings, userId: connection.user, now: runAt, leadTimeMs: generationLeadTimeMs });
       // Keep one draft per persisted slot even if a provider or recovered run
       // returns the same slot more than once in a single batch.
       const seenSlots = new Set();
@@ -170,8 +171,10 @@ export async function runWeeklyGooglePostGeneration({ gemini, redis, logger = co
       }
       const operations = settings.postMode === 'AUTOMATIC' && typeof operationModel.find === 'function' ? await operationModel.find({ workspace: settings.workspace, googleConnection: settings.googleConnection, accountId: settings.accountId, locationId: settings.locationId, status: { $in: ['SCHEDULED', 'QUEUED'] } }).sort({ scheduledAt: 1 }).limit(1).lean() : [];
       const scheduleStatus = calculateGooglePostScheduleStatus(settings, new Date(), 24 * 60 * 60 * 1000, operations[0]?.scheduledAt ?? null);
-      const result = { workspace, generated: drafts.length, scheduled: scheduled.filter((item) => item.queued).length, deduplicated: scheduled.filter((item) => item.deduplicated).length, mode: settings.postMode };
-      await writeStatus({ lastSuccessAt: runAt, lastResult: 'SUCCESS', lastError: null, generatedCount: drafts.length, ...scheduleStatus });
+      const result = { workspace, generated: drafts.length, scheduled: scheduled.filter((item) => item.queued).length, deduplicated: scheduled.filter((item) => item.deduplicated).length, mode: settings.postMode, status: drafts.length || scheduled.length ? 'COMPLETED' : 'NO_DUE_SLOTS' };
+      const executionStatus = { lastResult: result.status === 'COMPLETED' ? 'SUCCESS' : 'SKIPPED', lastError: result.status === 'COMPLETED' ? null : 'no_due_slots', generatedCount: drafts.length, ...scheduleStatus };
+      if (result.status === 'COMPLETED') executionStatus.lastSuccessAt = runAt;
+      await writeStatus(executionStatus);
       logger.info?.('Google Post weekly generation completed', result);
       results.push(result);
     } catch (error) {

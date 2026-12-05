@@ -114,7 +114,7 @@ test('one workspace target lookup failure does not stop later workspace generati
   });
   assert.deepEqual(result.map(({ status, reasonCode, workspace }) => ({ status, reasonCode, workspace })), [
     { status: 'FAILED', reasonCode: 'target_validation_failed', workspace: 'workspace-bad' },
-    { status: undefined, reasonCode: undefined, workspace: 'workspace-good' },
+    { status: 'COMPLETED', reasonCode: undefined, workspace: 'workspace-good' },
   ]);
 });
 
@@ -132,6 +132,23 @@ test('suggestions-only weekly generation remains draft-only', async () => {
   const result = await runWeeklyGooglePostGeneration({ ...models });
   assert.equal(result[0].mode, 'SUGGESTIONS_ONLY');
   assert.equal(scheduled, 0);
+});
+
+test('generation scheduler passes its execution time and lead time to the generation stage', async () => {
+  const executionAt = new Date('2027-01-04T10:00:00.000Z');
+  let received;
+  const result = await runWeeklyGooglePostGeneration({
+    now: executionAt,
+    generationLeadTimeMs: 2 * 60 * 60 * 1000,
+    settingsModel: { find: () => ({ sort: () => ({ limit: () => ({ lean: async () => [{ workspace: 'workspace-time', googleConnection: 'connection-time', accountId: 'account', locationId: 'location', postMode: 'SUGGESTIONS_ONLY', timezone: 'UTC' }] }) }) }) },
+    connectionModel: { findOne: () => ({ select: () => ({ lean: async () => ({ user: 'user-time' }) }) }) },
+    linkModel: { findOne: () => ({ select: () => ({ lean: async () => ({ _id: 'link-time' }) }) }) },
+    generationService: { weekly: async (input) => { received = input; return []; } },
+    redis: { set: async () => 'OK', eval: async () => 1 },
+  });
+  assert.equal(received.now.toISOString(), executionAt.toISOString());
+  assert.equal(received.leadTimeMs, 2 * 60 * 60 * 1000);
+  assert.equal(result[0].status, 'NO_DUE_SLOTS');
 });
 
 test('suggestions-only generation accepts legacy connections without workspace field when location link is scoped', async () => {
