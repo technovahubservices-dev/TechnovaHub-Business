@@ -1,6 +1,17 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { startGooglePostGenerationScheduler, runWeeklyGooglePostGeneration, calculateGooglePostScheduleStatus } from '../services/googlePostGenerationScheduler.js';
+import { createGooglePostProfileContextLoader } from '../services/googlePostGenerationService.js';
+
+test('generation profile context accepts the direct Google location response shape', async () => {
+  const loader = createGooglePostProfileContextLoader({
+    connectionService: { withAccessToken: async (_user, fn) => fn('access-token') },
+    profileClient: { location: async () => ({ title: 'Verified location', categories: { primaryCategory: { displayName: 'Bakery' } } }) },
+  });
+  const profile = await loader({ userId: 'user-1', workspace: 'workspace-1', connectionId: 'connection-1', locationId: 'location-1' });
+  assert.equal(profile.title, 'Verified location');
+  assert.equal(profile.categories.primaryCategory.displayName, 'Bakery');
+});
 
 test('schedule status recalculates configured generation/publication separately from queued operations', () => {
   const settings = { postingFrequency: 'WEEKLY', timezone: 'Asia/Kolkata', preferredPostingDays: [6], preferredPostingTimes: ['12:27'] };

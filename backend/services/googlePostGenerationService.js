@@ -67,7 +67,10 @@ export function createGooglePostProfileContextLoader({ connectionService, profil
       { workspace, connectionId: String(connectionId) },
     );
     if (response.connectionStatus || response.providerError) throw Object.assign(new Error('Google business profile context is unavailable.'), { code: response.connectionStatus ?? 'profile_context_unavailable' });
-    return response.data ?? null;
+    // The directory/profile client historically returns the location object
+    // directly, while connection wrappers may return { data }. Accept both
+    // shapes so background generation never silently loses verified context.
+    return response.data ?? response ?? null;
   };
 }
 
