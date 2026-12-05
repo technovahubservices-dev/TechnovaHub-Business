@@ -1,0 +1,33 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { analyticsErrorMessage, dateInTimeZone, normalizePostOperationCounts, rangeStartInTimeZone } from '../src/services/googleAnalyticsUtils.js';
+
+test('analytics preserves genuine zero operation counts and normalizes persisted counts', () => {
+  assert.deepEqual(normalizePostOperationCounts({ scheduled: 0, publishing: 1, published: '3', failed: 2, blocked: 0, uncertain: 1, reconciliationPending: 0 }), {
+    scheduled: 0,
+    publishing: 1,
+    published: 3,
+    failed: 2,
+    blocked: 0,
+    uncertain: 1,
+    reconciliationPending: 0,
+  });
+});
+
+test('analytics distinguishes missing publication counts from a genuine all-zero result', () => {
+  assert.equal(normalizePostOperationCounts(null), null);
+  assert.deepEqual(normalizePostOperationCounts({}), { scheduled: 0, publishing: 0, published: 0, failed: 0, blocked: 0, uncertain: 0, reconciliationPending: 0 });
+});
+
+test('analytics errors distinguish permission, rate-limit and temporary failures', () => {
+  assert.match(analyticsErrorMessage({ response: { status: 403, data: { code: 'analytics_permission_required' } } }), /grant/);
+  assert.match(analyticsErrorMessage({ response: { status: 429, data: { code: 'analytics_rate_limited' } } }), /rate limit/);
+  assert.match(analyticsErrorMessage({ response: { status: 502, data: { code: 'analytics_unavailable' } } }), /temporarily unavailable/);
+});
+
+test('analytics date ranges use the selected business timezone calendar', () => {
+  const instant = new Date('2026-01-01T19:00:00.000Z');
+  assert.equal(dateInTimeZone(instant, 'Asia/Kolkata'), '2026-01-02');
+  assert.equal(dateInTimeZone(instant, 'America/New_York'), '2026-01-01');
+  assert.equal(rangeStartInTimeZone(7, 'Asia/Kolkata', instant), '2025-12-27');
+});

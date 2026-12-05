@@ -10,25 +10,63 @@ test('performance client uses documented v1 resource paths and snake_case date q
   const transport = Object.getPrototypeOf(new google.auth.OAuth2().transporter);
   const request = t.mock.method(transport, 'request', async (options) => ({ data: { ok: true, options } }));
   await googlePerformanceClient.multi('token', 'locations/456', ['WEBSITE_CLICKS'], '2026-10-27', '2026-11-25');
+  await googlePerformanceClient.multi('token', 'locations/456', ['WEBSITE_CLICKS', 'CALL_CLICKS'], '2026-10-27', '2026-11-25');
   await googlePerformanceClient.keywords('token', 'locations/456', '2026-10-01', '2026-11-01', { pageSize: 25 });
   const calls = request.mock.calls.map(({ arguments: [options] }) => options);
   assert.equal(calls[0].url, 'https://businessprofileperformance.googleapis.com/v1/locations/456:fetchMultiDailyMetricsTimeSeries');
   assert.equal(calls[0].params['dailyRange.start_date.year'], 2026);
   assert.equal(calls[0].params['dailyRange.end_date.month'], 11);
-  assert.equal(calls[1].url, 'https://businessprofileperformance.googleapis.com/v1/locations/456/searchkeywords/impressions/monthly');
-  assert.equal(calls[1].params['monthlyRange.start_month.month'], 10);
+  assert.deepEqual(calls[1].params.dailyMetrics, ['WEBSITE_CLICKS', 'CALL_CLICKS']);
+  assert.equal(calls[2].url, 'https://businessprofileperformance.googleapis.com/v1/locations/456/searchkeywords/impressions/monthly');
+  assert.equal(calls[2].params['monthlyRange.start_month.month'], 10);
 });
 test('analytics controller validates tenant, dates, metrics and normalizes Google values', async (t) => {
   t.mock.method(Business, 'exists', async () => true);
   const calls = [];
-  const client = { multi: async (...args) => { calls.push(args); return { multiDailyMetricTimeSeries: [{ dailyMetricTimeSeries: [{ dailyMetric: args[2][0], timeSeries: { datedValues: [{ date: { year: 2026, month: 1, day: 2 }, value: { value: '4' } }] } }] }] }; }, series: async () => ({ timeSeries: { datedValues: [{ date: { year: 2026, month: 1, day: 2 }, value: { value: '3' } }] } }), keywords: async () => ({ searchKeywordsCounts: [{ searchKeyword: 'cafe', insightsValue: { value: '12' } }, { searchKeyword: 'hidden', insightsValue: { threshold: '5' } }], nextPageToken: 'next' }) };
+  const client = { multi: async (...args) => { calls.push(args); return { multiDailyMetricTimeSeries: [{ dailyMetricTimeSeries: args[2].map((dailyMetric) => ({ dailyMetric, timeSeries: { datedValues: [{ date: { year: 2026, month: 1, day: 2 }, value: { value: '4' } }] } })) }] }; }, series: async () => ({ timeSeries: { datedValues: [{ date: { year: 2026, month: 1, day: 2 }, value: { value: '3' } }] } }), keywords: async () => ({ searchKeywordsCounts: [{ searchKeyword: 'cafe', insightsValue: { value: '12' } }, { searchKeyword: 'hidden', insightsValue: { threshold: '5' } }], nextPageToken: 'next' }) };
   const connection = { withAccessToken: async (_user, fn) => ({ data: await fn('token') }) };
-  const { overview, timeseries, keywords } = createGoogleAnalyticsController(connection, client);
-  const base = { query: { businessId: '507f1f77bcf86cd799439011', accountId: '123', locationId: '456', startDate: '2026-01-01', endDate: '2026-01-03' }, user: { _id: 'user' }, tenant: { businessId: '507f1f77bcf86cd799439011' } };
-  let out = res(); await overview(base, out); assert.equal(out.data.series[0].values[0].value, '4'); assert.equal(calls[0][2].includes('WEBSITE_CLICKS'), true);
+  const pipelines = [];
+  const operationModel = { aggregate: async (pipeline) => { pipelines.push(pipeline); return [{ _id: 'PUBLISHED', count: 2 }, { _id: 'QUEUED', count: 1 }]; } };
+  const { overview, timeseries, keywords } = createGoogleAnalyticsController(connection, client, operationModel);
+  const base = { query: { businessId: '507f1f77bcf86cd799439011', connectionId: 'connection-1', accountId: '123', locationId: '456', startDate: '2026-01-01', endDate: '2026-01-03' }, user: { _id: 'user' }, tenant: { businessId: '507f1f77bcf86cd799439011' } };
+  let out = res(); await overview(base, out); assert.equal(out.data.series[0].values[0].value, '4'); assert.equal(calls.length, 1); assert.equal(calls[0][2].includes('WEBSITE_CLICKS'), true); assert.equal(out.data.postOperations.published, 2); assert.equal(out.data.postOperations.scheduled, 1); assert.equal(out.data.postOperations.failed, 0); assert.equal(String(pipelines[0][0].$match.workspace), base.tenant.businessId); assert.equal(String(pipelines[0][0].$match.googleConnection), 'connection-1');
   out = res(); await timeseries({ ...base, query: { ...base.query, metric: 'UNKNOWN' } }, out); assert.equal(out.statusCode, 400);
   out = res(); await timeseries({ ...base, query: { ...base.query, metric: 'CALL_CLICKS' } }, out); assert.equal(out.data.series[0].values[0].value, '3');
   out = res(); await keywords({ ...base, query: { ...base.query, pageSize: '10' } }, out); assert.equal(out.data.keywords[1].threshold, '5'); assert.equal(out.data.nextPageToken, 'next');
   out = res(); await overview({ ...base, query: { ...base.query, endDate: '2999-01-01' } }, out); assert.equal(out.statusCode, 400);
   t.mock.method(Business, 'exists', async () => false); out = res(); await overview(base, out); assert.equal(out.statusCode, 409);
+});
+
+test('analytics overview batches supported metrics and preserves supported data when Google rejects one metric', async () => {
+  const startDate = '2026-01-01';
+  const endDate = '2026-01-03';
+  let requests = 0;
+  const client = { multi: async (_token, _location, metrics) => {
+    requests += 1;
+    if (metrics.length > 1) throw Object.assign(new Error('one metric unavailable'), { response: { status: 400 } });
+    if (metrics[0] === 'BUSINESS_BOOKINGS') throw Object.assign(new Error('metric unsupported'), { response: { status: 400 } });
+    return { multiDailyMetricTimeSeries: [{ dailyMetricTimeSeries: [{ dailyMetric: metrics[0], timeSeries: { datedValues: [{ date: { year: 2026, month: 1, day: 2 }, value: { value: '2' } }] } }] }] };
+  } };
+  const connection = { withAccessToken: async (_user, fn) => ({ data: await fn('token') }) };
+  const operationModel = { aggregate: async () => [] };
+  const { overview } = createGoogleAnalyticsController(connection, client, operationModel);
+  const response = res();
+  await overview({ query: { businessId: '507f1f77bcf86cd799439011', connectionId: 'connection-1', accountId: '123', locationId: '456', startDate, endDate }, user: { _id: 'user' }, tenant: { businessId: '507f1f77bcf86cd799439011' } }, response);
+  assert.equal(response.statusCode, 200);
+  assert.equal(requests, 1 + 10);
+  assert.equal(response.data.availableMetrics.includes('WEBSITE_CLICKS'), true);
+  assert.equal(response.data.availableMetrics.includes('BUSINESS_BOOKINGS'), false);
+  assert.equal(response.data.postOperations.published, 0);
+});
+
+test('analytics returns a safe reconnect message for a missing Google permission', async () => {
+  const providerError = Object.assign(new Error('private provider message'), { response: { status: 403, data: { error: { details: [{ reason: 'ACCESS_TOKEN_SCOPE_INSUFFICIENT' }] } } } });
+  const connection = { withAccessToken: async () => ({ providerError }) };
+  const { overview } = createGoogleAnalyticsController(connection, { multi: async () => ({}) }, { aggregate: async () => [] });
+  const response = res();
+  await overview({ query: { businessId: '507f1f77bcf86cd799439011', connectionId: 'connection-1', accountId: '123', locationId: '456', startDate: '2026-01-01', endDate: '2026-01-03' }, user: { _id: 'user' }, tenant: { businessId: '507f1f77bcf86cd799439011' } }, response);
+  assert.equal(response.statusCode, 403);
+  assert.equal(response.data.code, 'analytics_permission_required');
+  assert.match(response.data.error, /Reconnect Google/);
+  assert.doesNotMatch(JSON.stringify(response.data), /private provider message/);
 });

@@ -3,6 +3,9 @@ import { isGoogleId, pagination, sendConnectionError } from './googleDirectoryCo
 import { googlePerformanceClient } from '../services/googlePerformanceClient.js';
 import mongoose from 'mongoose';
 import GoogleLocationLink from '../models/GoogleLocationLink.js';
+import GooglePostPublicationOperation from '../models/GooglePostPublicationOperation.js';
+import GooglePostAutomationSettings from '../models/GooglePostAutomationSettings.js';
+import { localWallTimeToUtc } from '../services/postTimezone.js';
 import { ConnectionResolutionError, resolveWorkspaceConnection } from '../services/googleConnectionResolver.js';
 
 export const supportedMetrics = new Set(['WEBSITE_CLICKS', 'CALL_CLICKS', 'BUSINESS_DIRECTION_REQUESTS', 'MESSAGING_CLICKS', 'BUSINESS_IMPRESSIONS_DESKTOP_MAPS', 'BUSINESS_IMPRESSIONS_DESKTOP_SEARCH', 'BUSINESS_IMPRESSIONS_MOBILE_MAPS', 'BUSINESS_IMPRESSIONS_MOBILE_SEARCH', 'BUSINESS_BOOKINGS', 'BUSINESS_FOOD_MENU_CLICKS']);
@@ -19,12 +22,13 @@ function errorResponse(res, error, pageToken) {
   const status = error?.response?.status;
   const reason = error?.response?.data?.error?.status ?? error?.response?.data?.error?.details?.find?.((detail) => detail?.reason)?.reason;
   if (status) console.warn('Google analytics provider request failed', { status, reason: reason ?? 'unknown' });
-  if (status === 403) return res.status(403).json({ error: 'Google denied analytics access for this location.' });
-  if (status === 404) return res.status(404).json({ error: 'Google analytics are not available for this location.' });
-  if (status === 429) return res.status(429).json({ error: 'Google analytics rate limit reached. Try again later.' });
+  if (status === 403 && reason === 'ACCESS_TOKEN_SCOPE_INSUFFICIENT') return res.status(403).json({ error: 'Reconnect Google and grant the Business Profile permission required for analytics.', code: 'analytics_permission_required' });
+  if (status === 403) return res.status(403).json({ error: 'Google denied analytics access for this location.', code: 'analytics_access_denied' });
+  if (status === 404) return res.status(404).json({ error: 'Google analytics are not available for this location.', code: 'analytics_unavailable' });
+  if (status === 429) return res.status(429).json({ error: 'Google analytics rate limit reached. Try again later.', code: 'analytics_rate_limited' });
+  if (status === 400 && pageToken) return res.status(400).json({ error: 'Google rejected this page token. Reload keywords from the first page.', code: 'invalid_analytics_page_token' });
   if (status === 400) return res.status(422).json({ error: 'Google rejected the analytics request. Check the selected date range and available metrics.', code: 'invalid_analytics_request' });
-  if (status === 400 && pageToken) return res.status(400).json({ error: 'Google rejected this page token. Reload keywords from the first page.' });
-  return res.status(502).json({ error: 'Google analytics are temporarily unavailable. Try again later.' });
+  return res.status(502).json({ error: 'Google analytics are temporarily unavailable. Try again later.', code: 'analytics_unavailable' });
 }
 function normalizeSeries(data, requestedMetric) {
   if (data?.timeSeries?.datedValues && requestedMetric) {
@@ -34,7 +38,39 @@ function normalizeSeries(data, requestedMetric) {
   const list = Array.isArray(groups) ? groups.flatMap((group) => group.dailyMetricTimeSeries ?? group) : [];
   return list.filter((item) => item?.dailyMetric && Array.isArray(item.timeSeries?.datedValues)).map((item) => ({ metric: item.dailyMetric, values: item.timeSeries.datedValues.map((v) => ({ date: v.date ? `${v.date.year}-${String(v.date.month).padStart(2, '0')}-${String(v.date.day).padStart(2, '0')}` : null, value: v.value?.value ?? null })).filter((v) => v.date) }));
 }
-export function createGoogleAnalyticsController(connection, client = googlePerformanceClient) {
+async function publicationCounts(operationModel, scope, range, timezone = 'UTC') {
+  if (!scope.workspace || !scope.googleConnection || typeof operationModel.aggregate !== 'function') return null;
+  const objectId = (value) => mongoose.isObjectIdOrHexString(value) ? new mongoose.Types.ObjectId(String(value)) : value;
+  const scopedIds = { ...scope, workspace: objectId(scope.workspace), googleConnection: objectId(scope.googleConnection) };
+  let start;
+  let end;
+  try {
+    start = localWallTimeToUtc(`${range.startDate}T00:00:00`, timezone);
+    const endDate = new Date(`${range.endDate}T00:00:00.000Z`);
+    endDate.setUTCDate(endDate.getUTCDate() + 1);
+    const nextDate = endDate.toISOString().slice(0, 10);
+    end = localWallTimeToUtc(`${nextDate}T00:00:00`, timezone);
+  } catch {
+    start = new Date(`${range.startDate}T00:00:00.000Z`);
+    end = new Date(`${range.endDate}T00:00:00.000Z`);
+    end.setUTCDate(end.getUTCDate() + 1);
+  }
+  const inRange = (field) => ({ [field]: { $gte: start, $lt: end } });
+  const pipeline = [
+    { $match: { ...scopedIds, $or: [
+      { status: { $in: ['SCHEDULED', 'QUEUED'] }, ...inRange('scheduledAt') },
+      { status: 'PUBLISHED', $or: [inRange('publishedAt'), { publishedAt: { $exists: false }, ...inRange('updatedAt') }] },
+      { status: { $in: ['PUBLISHING', 'FAILED', 'BLOCKED', 'UNCERTAIN', 'RECONCILIATION_PENDING'] }, ...inRange('updatedAt') },
+    ] } },
+    { $group: { _id: '$status', count: { $sum: 1 } } },
+  ];
+  const rows = await operationModel.aggregate(pipeline);
+  const counts = { scheduled: 0, publishing: 0, published: 0, failed: 0, blocked: 0, uncertain: 0, reconciliationPending: 0 };
+  const keys = { SCHEDULED: 'scheduled', QUEUED: 'scheduled', PUBLISHING: 'publishing', PUBLISHED: 'published', FAILED: 'failed', BLOCKED: 'blocked', UNCERTAIN: 'uncertain', RECONCILIATION_PENDING: 'reconciliationPending' };
+  for (const row of rows ?? []) if (keys[row._id]) counts[keys[row._id]] += Number(row.count) || 0;
+  return counts;
+}
+export function createGoogleAnalyticsController(connection, client = googlePerformanceClient, operationModel = GooglePostPublicationOperation) {
   const execute = (operation) => async (req, res) => {
     const { accountId, locationId } = req.query;
     if (![accountId, locationId].every(isGoogleId)) return res.status(400).json({ error: 'Choose a valid Google account and location.' });
@@ -61,11 +97,15 @@ export function createGoogleAnalyticsController(connection, client = googlePerfo
         ? client.series(token, location, metric, range.startDate, range.endDate)
         : client.keywords(token, location, range.startDate, range.endDate, page);
       const responses = [];
-      for (const requestedMetric of supportedMetrics) {
-        try {
-          responses.push(await client.multi(token, location, [requestedMetric], range.startDate, range.endDate));
-        } catch (error) {
-          if (error?.response?.status !== 400) throw error;
+      try {
+        responses.push(await client.multi(token, location, [...supportedMetrics], range.startDate, range.endDate));
+      } catch (error) {
+        if (error?.response?.status !== 400) throw error;
+        const fallback = await Promise.allSettled([...supportedMetrics].map((requestedMetric) =>
+          client.multi(token, location, [requestedMetric], range.startDate, range.endDate)));
+        for (const result of fallback) {
+          if (result.status === 'fulfilled') responses.push(result.value);
+          else if (result.reason?.response?.status !== 400) throw result.reason;
         }
       }
       return { multiDailyMetricTimeSeries: responses.flatMap((item) => item?.multiDailyMetricTimeSeries ?? []) };
@@ -77,7 +117,22 @@ export function createGoogleAnalyticsController(connection, client = googlePerfo
       return res.json({ keywords: data.searchKeywordsCounts.map((item) => ({ keyword: item.searchKeyword ?? null, value: item.insightsValue?.value ?? null, threshold: item.insightsValue?.threshold ?? null })), nextPageToken: data.nextPageToken || null, range });
     }
     const series = normalizeSeries(result.data, operation === 'series' ? metric : undefined);
-    return res.json({ range, series, availableMetrics: [...new Set(series.map((item) => item.metric))] });
+    let timezone = 'UTC';
+    if (operation === 'overview' && mongoose.connection.readyState === 1 && typeof GooglePostAutomationSettings.findOne === 'function') {
+      try {
+        const settings = await GooglePostAutomationSettings.findOne({ workspace: req.tenant.businessId, googleConnection: selectedConnection?.connectionId ?? req.query.connectionId, accountId, locationId }).select('timezone').lean();
+        timezone = settings?.timezone || timezone;
+      } catch (error) {
+        console.warn('Analytics timezone lookup unavailable', { errorName: error?.name, code: error?.code ?? 'analytics_timezone_unavailable' });
+      }
+    }
+    const posts = operation === 'overview' ? await publicationCounts(operationModel, {
+      workspace: req.tenant.businessId,
+      googleConnection: selectedConnection?.connectionId ?? req.query.connectionId,
+      accountId,
+      locationId,
+    }, range, timezone) : undefined;
+    return res.json({ range, series, availableMetrics: [...new Set(series.map((item) => item.metric))], ...(operation === 'overview' ? { postOperations: posts } : {}) });
   };
   return { overview: execute('overview'), timeseries: execute('series'), keywords: execute('keywords') };
 }

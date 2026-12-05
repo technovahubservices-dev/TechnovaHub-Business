@@ -10,6 +10,8 @@ import Business from '../models/Business.js';
 import WorkspaceMembership from '../models/WorkspaceMembership.js';
 import GoogleConnection from '../models/GoogleConnection.js';
 import GoogleLocationLink from '../models/GoogleLocationLink.js';
+import GooglePostPublicationOperation from '../models/GooglePostPublicationOperation.js';
+import GooglePostAutomationSettings from '../models/GooglePostAutomationSettings.js';
 import createGoogleRoutes from '../routes/googleRoutes.js';
 import { encryptToken } from '../utils/tokenEncryption.js';
 
@@ -33,6 +35,8 @@ test('workspace-aware Analytics HTTP routes select exact connections and isolate
   t.mock.method(GoogleConnection,'updateOne',async(filter,update)=>{const row=connections.find((c)=>String(c._id)===String(filter._id));if(row)Object.assign(row,update.$set??{});return {matchedCount:row?1:0};});
   t.mock.method(GoogleLocationLink,'findOne',(filter)=>{const id=String(filter.locationResource).split('/').at(-1);const c=links.get(`${filter.workspace}:${id}`);return chain(c?{googleConnection:c}:null);});
   t.mock.method(GoogleConnection,'exists',async({ _id,workspace })=>connections.some((c)=>String(c._id)===String(_id)&&String(c.workspace)===String(workspace)));
+  t.mock.method(GooglePostPublicationOperation,'aggregate',async()=>[]);
+  t.mock.method(GooglePostAutomationSettings,'findOne',()=>chain({ timezone: 'Asia/Kolkata' }));
   const calls=[]; const performance={
     multi:async(token,location,metrics)=>{calls.push(['multi',token,location]);return {multiDailyMetricTimeSeries:[{dailyMetric:metrics[0],timeSeries:{datedValues:[{date:{year:2026,month:11,day:1},value:{value:7}}]}}]};},
     series:async(token,location,metric)=>{calls.push(['series',token]);return {timeSeries:{datedValues:[{date:{year:2026,month:11,day:1},value:{value:3}}]}};},

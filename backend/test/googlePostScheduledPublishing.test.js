@@ -6,6 +6,8 @@ import GooglePostAutomationSettings from '../models/GooglePostAutomationSettings
 import ContentDraft from '../models/ContentDraft.js';
 import GoogleLocationLink from '../models/GoogleLocationLink.js';
 import GoogleConnection from '../models/GoogleConnection.js';
+import ScheduledAction from '../models/ScheduledAction.js';
+import mongoose from 'mongoose';
 import { executeGooglePostPublicationJob, publishGooglePostOperation } from '../services/googlePostPublishingService.js';
 
 const workspace = '507f1f77bcf86cd799439012';
@@ -181,4 +183,20 @@ test('the worker routes scheduled Google Post jobs to the fenced publishing func
   assert.match(fs.readFileSync(new URL('../services/googlePostPublishingService.js', import.meta.url), 'utf8'), /job\.data\.operationVersion/);
   assert.match(manual, /posts\.create\(access, parent, payload\.post\)/);
   assert.match(fs.readFileSync(new URL('../services/googlePostPublishingService.js', import.meta.url), 'utf8'), /posts\.create\(token, parent\(op\.accountId, op\.locationId\)/);
+});
+
+test('successful publication synchronizes its ScheduledAction terminal state', async (t) => {
+  const { draftUpdates } = fixtures(t);
+  const actionUpdates = [];
+  t.mock.method(ScheduledAction, 'updateOne', async (filter, update) => { actionUpdates.push({ filter, update }); return { matchedCount: 1 }; });
+  const previousState = mongoose.connection.readyState;
+  mongoose.connection.readyState = 1;
+  try {
+    const result = await runPublish({ operationId, workspaceId: workspace, expectedVersion: 4, now, connectionService: connectionService(), posts: { create: async () => ({ name: 'post-terminal' }) } });
+    assert.equal(result.status, 'PUBLISHED');
+    assert.ok(actionUpdates.some(({ update }) => update.$set?.status === 'COMPLETED' && update.$set?.googlePostId === 'post-terminal'));
+  } finally {
+    mongoose.connection.readyState = previousState;
+  }
+  assert.ok(draftUpdates.some(({ update }) => update.$set?.status === 'PUBLISHED'));
 });

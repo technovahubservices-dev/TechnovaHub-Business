@@ -10,6 +10,8 @@ import { configureReviewPolling } from './services/reviewPollingScheduler.js';
 import { closeJobQueue, getFailedJobDiagnostics, getJobQueue, getJobQueueCounts, getReviewPollingSchedulerMetadata, jobQueueName, redisOptions } from './services/jobQueue.js';
 import { readGoogleConfig } from './config/google.js';
 import { createGoogleConnectionService } from './services/googleConnectionService.js';
+import { googleBusinessProfileClient } from './services/googleBusinessProfileClient.js';
+import { createGooglePostGenerationService, createGooglePostProfileContextLoader, ensureGooglePostGenerationIndexes } from './services/googlePostGenerationService.js';
 import { synchronizeLinkedLocation, enqueueDiscoveredReviewSync } from './services/backgroundReviewSyncService.js';
 import GoogleConnection from './models/GoogleConnection.js';
 import ReviewProcessingClaim from './models/ReviewProcessingClaim.js';
@@ -21,8 +23,9 @@ import AutomaticReviewPublishingOperation from './models/AutomaticReviewPublishi
 import { publishAutomaticReviewReply, reconcileUncertainAutomaticReviewReply } from './services/automaticReviewPublishingService.js';
 import { reserveAutomaticPublishingOperation } from './services/automaticReviewReplyEligibilityService.js';
 import { enqueueAutomaticPublishingExecution } from './services/jobQueue.js';
-import { executeGooglePostPublicationJob } from './services/googlePostPublishingService.js';
-import { recoverStaleGooglePostOperations, startGooglePostRecoveryScheduler, discoverEligibleGooglePostWorkspaces, dispatchWorkspaceRecovery, acquireRecoveryLock, releaseRecoveryLock } from './services/googlePostRecoveryService.js';
+import { executeGooglePostPublicationJob, synchronizeScheduledAction } from './services/googlePostPublishingService.js';
+import GooglePostPublicationOperation from './models/GooglePostPublicationOperation.js';
+import { recoverStaleGooglePostOperations, startGooglePostRecoveryScheduler, discoverEligibleGooglePostWorkspaces, dispatchWorkspaceRecovery, acquireRecoveryLock, renewRecoveryLock, releaseRecoveryLock } from './services/googlePostRecoveryService.js';
 import { reconcileGooglePostOperation } from './services/googlePostReconciliationService.js';
 import { runWeeklyGooglePostGeneration, startGooglePostGenerationScheduler } from './services/googlePostGenerationScheduler.js';
 
@@ -40,6 +43,7 @@ if (!redis) {
   const run = async () => {
     console.info('Worker starting', { queue: queueName, redisConfigured: true });
     await connectDatabase(process.env.MONGODB_URI);
+    await ensureGooglePostGenerationIndexes();
     await Promise.all([ReviewProcessingClaim.init(), ReviewReplyDraft.init()]);
     const queue = await getJobQueue();
     const reviewAiConfig = readAiConfig();
@@ -56,29 +60,49 @@ if (!redis) {
     const googleConfig = readGoogleConfig();
     const googleConnection = googleConfig ? createGoogleConnectionService(googleConfig) : null;
     const redisClient = await queue.getBackend().client;
-    const recoverAllGooglePostWorkspaces = async () => {
+    const recoverAllGooglePostWorkspaces = async ({ lockLost = () => false } = {}) => {
       if (!googleConnection) return { status: 'SKIPPED', reasonCode: 'google_not_configured' };
       const workspaces = [];
-      let afterId;
-      for (let page = 0; page < 100; page += 1) {
-        const discovered = await discoverEligibleGooglePostWorkspaces({ limit: 50, afterId });
+      let afterId = recoveryAfterId;
+      let incomplete = false;
+      for (;;) {
+        if (lockLost()) break;
+        let discovered;
+        try { discovered = await discoverEligibleGooglePostWorkspaces({ limit: 50, afterId }); }
+        catch (error) {
+          console.warn('Google Post workspace discovery failed', { errorName: error?.name, code: error?.code ?? 'workspace_discovery_failed' });
+          incomplete = true;
+          break;
+        }
+        if (discovered.error) {
+          console.warn('Google Post workspace discovery page failed', { errorName: discovered.error.name, code: discovered.error.code, afterId: afterId ? String(afterId) : undefined });
+          incomplete = true;
+          break;
+        }
         workspaces.push(...discovered.workspaces);
         if (!discovered.hasMore || !discovered.nextAfterId || String(discovered.nextAfterId) === String(afterId)) break;
         afterId = discovered.nextAfterId;
+        recoveryAfterId = afterId;
       }
+      recoveryAfterId = incomplete || lockLost() ? afterId : undefined;
       return dispatchWorkspaceRecovery({
         workspaces,
         recoverWorkspace: async (workspace) => {
+          if (lockLost()) return { status: 'SKIPPED', reasonCode: 'recovery_lock_lost' };
           const token = `${process.pid}:${workspace}:${Date.now()}`;
           const key = `technovahub:google-post-recovery:${workspace}`;
           if (!await acquireRecoveryLock(redisClient, key, token)) return { status: 'SKIPPED', reasonCode: 'workspace_recovery_locked' };
-          try { return await recoverStaleGooglePostOperations({ workspaceId: workspace, connectionService: googleConnection, queue }); }
-          finally { await releaseRecoveryLock(redisClient, key, token).catch(() => {}); }
+          let workspaceLockLost = false;
+          const heartbeat = setInterval(async () => { try { if (!await renewRecoveryLock(redisClient, key, token)) workspaceLockLost = true; } catch { workspaceLockLost = true; } }, 40_000);
+          heartbeat.unref?.();
+          try { return await recoverStaleGooglePostOperations({ workspaceId: workspace, connectionService: googleConnection, queue, lockLost: () => workspaceLockLost }); }
+          finally { clearInterval(heartbeat); await releaseRecoveryLock(redisClient, key, token).catch(() => {}); }
         },
       });
     };
     const postRecoveryScheduler = googleConnection ? startGooglePostRecoveryScheduler({ recover: recoverAllGooglePostWorkspaces, redis: redisClient }) : null;
-    const postGenerationScheduler = startGooglePostGenerationScheduler({ run: () => runWeeklyGooglePostGeneration({ gemini: ai, redis: redisClient }) });
+    const generationService = createGooglePostGenerationService({ gemini: ai, businessContextLoader: createGooglePostProfileContextLoader({ connectionService: googleConnection, profileClient: googleBusinessProfileClient }) });
+    const postGenerationScheduler = startGooglePostGenerationScheduler({ run: () => runWeeklyGooglePostGeneration({ gemini: ai, redis: redisClient, generationService }) });
     const worker = new Worker(queueName, async (job, token) => {
       if (job.name === 'REVIEW_PROCESSING' || job.name === REVIEW_DRAFT_BACKFILL) {
         return processReviewDraftJob(job, token, { ai });
@@ -181,7 +205,15 @@ if (!redis) {
     worker.on('failed', async (job, error) => {
       const safeMessage = String(error?.message ?? 'job failed').replace(/https?:\/\/[^\s]+/gi, '[endpoint]').replace(/bearer\s+[^\s]+/gi, 'Bearer [redacted]').slice(0, 240);
       console.error('Background job failed', { source: 'current_job_failure', jobId: job?.id, name: job?.name, failureStage: job?.name === 'REVIEW_POLLING' ? 'discover_and_enqueue' : 'job_processor', errorName: error?.name, errorMessage: safeMessage, code: error?.code ?? 'job_failed' });
-      if (job?.data?.scheduledActionId) {
+      if (job?.name === 'GOOGLE_POST_PUBLICATION' && job?.data?.operationId) {
+        const operation = await GooglePostPublicationOperation.findOne({ _id: job.data.operationId, workspace: job.data.workspace }).lean().catch(() => null);
+        if (operation?.status === 'PUBLISHING') {
+          await GooglePostPublicationOperation.updateOne({ _id: operation._id, workspace: operation.workspace, status: 'PUBLISHING', version: operation.version }, { $set: { status: 'UNCERTAIN', reconciliationStatus: 'WORKER_FAILURE', errorReason: 'worker_processing_failed' } }).catch(() => {});
+        }
+        if (operation?.status === 'PUBLISHED' || operation?.status === 'BLOCKED' || operation?.status === 'FAILED') {
+          await synchronizeScheduledAction({ operation, status: operation.status, googlePostId: operation.googlePostId, errorReason: operation.errorReason, providerStatus: operation.providerStatus });
+        }
+      } else if (job?.data?.scheduledActionId) {
         await ScheduledAction.updateOne({ _id: job.data.scheduledActionId }, { status: 'FAILED', lastError: 'Scheduled action failed.', $inc: { attempts: 1 } }).catch(() => {});
       }
     });

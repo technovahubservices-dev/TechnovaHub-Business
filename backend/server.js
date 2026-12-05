@@ -27,6 +27,7 @@ import createAISettingsRoutes from './routes/aiSettingsRoutes.js';
 import createGooglePostAutomationRoutes from './routes/googlePostAutomationRoutes.js';
 import createGooglePostGenerationRoutes from './routes/googlePostGenerationRoutes.js';
 import createGooglePostSchedulingRoutes from './routes/googlePostSchedulingRoutes.js';
+import { ensureGooglePostGenerationIndexes } from './services/googlePostGenerationService.js';
 
 function readConfig() {
   const { error } = dotenv.config({
@@ -99,7 +100,7 @@ async function start() {
   app.use('/api/ai', createAiRoutes(jwtConfig, aiConfig));
   app.use('/api/ai-settings', createAISettingsRoutes(jwtConfig));
   app.use('/api/google-post-automation', createGooglePostAutomationRoutes(jwtConfig));
-  app.use('/api/google-post-generation', createGooglePostGenerationRoutes(jwtConfig, createGeminiService(aiConfig)));
+  app.use('/api/google-post-generation', createGooglePostGenerationRoutes(jwtConfig, createGeminiService(aiConfig), googleConfig));
   app.use('/api/google-post-scheduling', createGooglePostSchedulingRoutes(jwtConfig));
   app.use('/api/google', createGoogleRoutes(jwtConfig, googleConfig));
 
@@ -128,6 +129,7 @@ async function start() {
   });
 
   await connectDatabase(mongoUri);
+  await ensureGooglePostGenerationIndexes();
   try {
     await Promise.all([User.init(), Business.init()]);
   } catch (error) {

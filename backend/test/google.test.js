@@ -35,12 +35,15 @@ test('Business Profile SDK uses v1 endpoints, authorization headers, and restric
   const requests = t.mock.method(transport, 'request', async () => ({ data: {} }));
   await googleBusinessProfileClient.accounts('test-access', { pageSize: 2, pageToken: 'next-account' });
   await googleBusinessProfileClient.locations('test-access', { pageSize: 4, pageToken: 'next-location' });
-  const [account, location] = requests.mock.calls.map(({ arguments: [options] }) => options);
-  for (const options of [account, location]) assert.equal(new Headers(options.headers).get('authorization'), 'Bearer test-access');
+  await googleBusinessProfileClient.location('test-access', 'locations/456');
+  const [account, location, locationDetails] = requests.mock.calls.map(({ arguments: [options] }) => options);
+  for (const options of [account, location, locationDetails]) assert.equal(new Headers(options.headers).get('authorization'), 'Bearer test-access');
   assert.equal(String(account.url), 'https://mybusinessaccountmanagement.googleapis.com/v1/accounts');
   assert.equal(String(location.url), 'https://mybusinessbusinessinformation.googleapis.com/v1/accounts/-/locations');
   assert.deepEqual({ ...account.params }, { pageSize: 2, pageToken: 'next-account', fields: 'accounts(name,accountName),nextPageToken' });
   assert.deepEqual({ ...location.params }, { pageSize: 4, pageToken: 'next-location', readMask: 'name,title,storefrontAddress', fields: 'locations(name,title,storefrontAddress),nextPageToken' });
+  assert.equal(String(locationDetails.url), 'https://mybusinessbusinessinformation.googleapis.com/v1/locations/456');
+  assert.equal(locationDetails.params.readMask, 'title,categories,storefrontAddress,serviceArea,profile.description,serviceItems,websiteUri');
 });
 
 test('Google configuration and authorization URL use the expected callback, scope, offline access and PKCE', () => {

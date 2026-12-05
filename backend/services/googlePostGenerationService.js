@@ -1,5 +1,8 @@
+import { createHash } from 'node:crypto';
+import mongoose from 'mongoose';
 import ContentDraft from '../models/ContentDraft.js';
 import Business from '../models/Business.js';
+import GoogleLocationLink from '../models/GoogleLocationLink.js';
 import { notifySafely } from './notificationService.js';
 import { assertTimezone, localWallTimeToUtc } from './postTimezone.js';
 
@@ -36,27 +39,106 @@ export function weeklyGenerationSlots(settings, now = new Date(), leadTimeMs = 2
   return slots.sort((a, b) => a.scheduledAt - b.scheduledAt);
 }
 const safeJson = (raw) => { let value; try { value = JSON.parse(raw); } catch { throw Object.assign(new Error('Invalid AI response.'), { code: 'invalid_generation' }); } if (!value || typeof value.content !== 'string' || value.content.trim().length === 0 || value.content.length > 1500) throw Object.assign(new Error('Invalid AI response.'), { code: 'invalid_generation' }); return value; };
-const slotDate = (date, time, timezone) => {
-  assertTimezone(timezone);
-  if (typeof time !== 'string' || !/^([01]\d|2[0-3]):[0-5]\d$/.test(time)) throw Object.assign(new Error('Invalid posting time.'), { code: 'invalid_posting_time' });
-  const [h, m] = time.split(':').map(Number);
-  const year = date.getUTCFullYear();
-  const month = String(date.getUTCMonth() + 1).padStart(2, '0');
-  const day = String(date.getUTCDate()).padStart(2, '0');
-  return localWallTimeToUtc(`${year}-${month}-${day}T${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}:00`, timezone);
-};export function validateCalendarSettings(settings) { if (!['WEEKLY','CUSTOM'].includes(settings.postingFrequency)) throw new Error('Invalid posting frequency.'); assertTimezone(settings.timezone); if (!Array.isArray(settings.preferredPostingDays)||settings.preferredPostingDays.some((d)=>!Number.isInteger(d)||!DAYS.has(d))) throw new Error('Invalid posting days.'); if (!Array.isArray(settings.preferredPostingTimes)||settings.preferredPostingTimes.some((t)=>typeof t!=='string'||!/^[0-2]\d:[0-5]\d$/.test(t))) throw new Error('Invalid posting times.'); }
-export function createGooglePostGenerationService({ gemini }) { const generate = async ({ workspace, googleConnection, accountId, locationId, type = 'STANDARD', scheduledAt, timezone = 'UTC', category = 'general', userId }) => { if (!TYPES.has(type)) throw new Error('Invalid post type.'); const business = await Business.findById(workspace).select('businessName owner').lean(); if (!business) throw new Error('Workspace not found.'); const prompt = `Return ONLY JSON with keys content and suggestedCta. Create a factual Google Business Profile ${type} post for ${business.businessName}. Category: ${category}. Use only supplied facts; do not invent offers, prices, dates, links or claims. Keep content under 1500 characters.`; const result = safeJson(await gemini.generate(prompt)); const draft = await ContentDraft.create({ workspace, googleConnection, accountId, locationId, title: result.content.slice(0,100), content: result.content.trim(), topicType:type, suggestedCta:result.suggestedCta?.trim()||null, scheduledAt, scheduledTimezone:timezone, status:'DRAFT', approvalStatus:'PENDING', aiGenerated:true, aiGenerationMetadata:{ category, model:gemini.model }, createdBy:userId, updatedBy:userId });
-    void notifySafely({ workspace, recipient: business.owner, type: 'DRAFT_APPROVAL', title: 'Google Post draft ready', message: 'An AI-generated Google Post draft is ready for review.', relatedResourceType: 'google_post_draft', relatedResourceId: String(draft._id) });
-    return draft; }; return { generate,
-  weekly: async ({ workspace, googleConnection, accountId, locationId, settings, userId, now = new Date(), leadTimeMs }) => {
-    validateCalendarSettings(settings);
-    const timezone = settings.timezone;
-    const drafts = [];
-    for (const { scheduledAt } of weeklyGenerationSlots(settings, now, leadTimeMs)) {
-      const exists = await ContentDraft.findOne({ workspace, googleConnection, accountId, locationId, scheduledAt, topicType: 'STANDARD' }).lean();
-      if (exists) continue;
-      drafts.push(await generate({ workspace, googleConnection, accountId, locationId, scheduledAt, timezone, category: (settings.enabledContentCategories || [])[drafts.length] || 'general', userId }));
+export function validateCalendarSettings(settings) {
+  if (!['WEEKLY', 'CUSTOM'].includes(settings.postingFrequency)) throw new Error('Invalid posting frequency.');
+  assertTimezone(settings.timezone);
+  if (!Array.isArray(settings.preferredPostingDays) || settings.preferredPostingDays.some((day) => !Number.isInteger(day) || !DAYS.has(day))) throw new Error('Invalid posting days.');
+  if (!Array.isArray(settings.preferredPostingTimes) || settings.preferredPostingTimes.some((time) => typeof time !== 'string' || !/^[0-2]\d:[0-5]\d$/.test(time))) throw new Error('Invalid posting times.');
+}
+
+export function generationSlotKey({ workspace, googleConnection, accountId, locationId, scheduledAt, topicType = 'STANDARD' }) {
+  const identity = `${workspace}:${googleConnection}:${accountId}:${locationId}:${new Date(scheduledAt).toISOString()}:${topicType}`;
+  return createHash('sha256').update(identity).digest('hex');
+}
+
+const profileText = (value, max = 500) => typeof value === 'string' ? value.trim().slice(0, max) : '';
+const addressText = (value) => [Array.isArray(value?.addressLines) ? value.addressLines.join(', ') : null, value?.locality, value?.administrativeArea, value?.postalCode, value?.regionCode].filter(Boolean).join(', ');
+
+export function ensureGooglePostGenerationIndexes() {
+  return ContentDraft.collection.createIndex({ generationSlotKey: 1 }, { unique: true, sparse: true });
+}
+
+export function createGooglePostProfileContextLoader({ connectionService, profileClient }) {
+  if (!connectionService || !profileClient?.location) return undefined;
+  return async ({ userId, workspace, connectionId, locationId }) => {
+    const response = await connectionService.withAccessToken(
+      userId,
+      (token) => profileClient.location(token, locationId),
+      { workspace, connectionId: String(connectionId) },
+    );
+    if (response.connectionStatus || response.providerError) throw Object.assign(new Error('Google business profile context is unavailable.'), { code: response.connectionStatus ?? 'profile_context_unavailable' });
+    return response.data ?? null;
+  };
+}
+
+export function createGooglePostGenerationService({ gemini, businessContextLoader, logger = console }) {
+  const profileCache = new Map();
+  const loadProfile = async (scope) => {
+    if (!businessContextLoader) return null;
+    const key = `${scope.workspace}:${scope.connectionId}:${scope.locationId}`;
+    const cached = profileCache.get(key);
+    if (cached && cached.expiresAt > Date.now()) return cached.value;
+    let value = null;
+    try { value = await businessContextLoader(scope); }
+    catch (error) { logger.warn?.('Google Post generation profile context unavailable', { workspace: String(scope.workspace), code: error?.code ?? 'profile_context_unavailable' }); }
+    if (profileCache.size >= 500) profileCache.delete(profileCache.keys().next().value);
+    profileCache.set(key, { value, expiresAt: Date.now() + 15 * 60 * 1000 });
+    return value;
+  };
+  const generate = async ({ workspace, googleConnection, accountId, locationId, type = 'STANDARD', scheduledAt, timezone = 'UTC', category = 'general', userId, slotKey }) => {
+    if (!TYPES.has(type)) throw new Error('Invalid post type.');
+    const business = await Business.findById(workspace).select('businessName owner').lean();
+    if (!business) throw new Error('Workspace not found.');
+
+    const profile = await loadProfile({ userId, workspace, connectionId: googleConnection, accountId, locationId });
+    let linkedLocation = null;
+    let previousPosts = [];
+    if (mongoose.connection.readyState === 1) {
+      linkedLocation = await GoogleLocationLink.findOne({ workspace, googleConnection, accountResource: `accounts/${accountId}`, locationResource: `accounts/${accountId}/locations/${locationId}`, status: 'linked' }).select('displayName address').lean();
+      previousPosts = await ContentDraft.find({ workspace, googleConnection, accountId, locationId, status: 'PUBLISHED', 'publication.googlePostId': { $exists: true } }).select('topicType content').sort({ 'publication.publishedAt': -1 }).limit(5).lean();
     }
-    return drafts;
-  },
-}; }
+    const primaryCategory = profile?.categories?.primaryCategory?.displayName ?? profile?.categories?.primaryCategory?.name ?? category;
+    const verifiedContext = {
+      businessName: business.businessName,
+      locationName: profile?.title ?? linkedLocation?.displayName ?? null,
+      category: profile?.categories?.primaryCategory?.displayName ?? primaryCategory,
+      additionalCategories: (profile?.categories?.additionalCategories ?? []).map((item) => profileText(item.displayName ?? item.name, 120)).filter(Boolean).slice(0, 8),
+      description: profileText(profile?.profile?.description, 700) || null,
+      location: addressText(profile?.storefrontAddress) || addressText(linkedLocation?.address) || null,
+      serviceArea: profile?.serviceArea ?? null,
+      services: (profile?.serviceItems ?? []).map((item) => profileText(item.structuredServiceItem?.description ?? item.freeFormServiceItem?.label, 180)).filter(Boolean).slice(0, 12),
+      website: profileText(profile?.websiteUri, 300) || null,
+      previousPublishedPosts: previousPosts.map((post) => ({ type: post.topicType, content: profileText(post.content, 350) })),
+    };
+    const prompt = `Return ONLY JSON with keys content and suggestedCta. Create a factual Google Business Profile ${type} post for ${business.businessName}. Selected content category: ${category}. Use only facts in this verified business context: ${JSON.stringify(verifiedContext)}. Do not infer missing services, products, events, offers, prices, dates, links, contact details, or claims. Do not repeat the prior post wording or topic. Keep content under 1500 characters.`;
+    const result = safeJson(await gemini.generate(prompt));
+    let draft;
+    try {
+      draft = await ContentDraft.create({ workspace, googleConnection, accountId, locationId, generationSlotKey: slotKey, title: result.content.slice(0, 100), content: result.content.trim(), topicType: type, suggestedCta: result.suggestedCta?.trim() || null, scheduledAt, scheduledTimezone: timezone, status: 'DRAFT', approvalStatus: 'PENDING', aiGenerated: true, aiGenerationMetadata: { category, model: gemini.model, contextSources: { googleProfile: Boolean(profile), linkedLocation: Boolean(linkedLocation), previousPublishedPosts: previousPosts.length } }, createdBy: userId, updatedBy: userId });
+    } catch (error) {
+      if (error?.code !== 11000 || !slotKey) throw error;
+      const duplicate = await ContentDraft.findOne({ generationSlotKey: slotKey }).lean();
+      if (!duplicate) throw error;
+      return duplicate;
+    }
+    void notifySafely({ workspace, recipient: business.owner, type: 'DRAFT_APPROVAL', title: 'Google Post draft ready', message: 'An AI-generated Google Post draft is ready for review.', relatedResourceType: 'google_post_draft', relatedResourceId: String(draft._id) });
+    return draft;
+  };
+
+  return {
+    generate,
+    weekly: async ({ workspace, googleConnection, accountId, locationId, settings, userId, now = new Date(), leadTimeMs }) => {
+      validateCalendarSettings(settings);
+      const timezone = settings.timezone;
+      const drafts = [];
+      for (const { scheduledAt } of weeklyGenerationSlots(settings, now, leadTimeMs)) {
+        const scope = { workspace, googleConnection, accountId, locationId, scheduledAt, topicType: 'STANDARD' };
+        const existing = await ContentDraft.findOne(scope).lean();
+        if (existing) continue;
+        const slotKey = generationSlotKey(scope);
+        drafts.push(await generate({ workspace, googleConnection, accountId, locationId, scheduledAt, timezone, category: (settings.enabledContentCategories || [])[drafts.length] || 'general', userId, slotKey }));
+      }
+      return drafts;
+    },
+  };
+}

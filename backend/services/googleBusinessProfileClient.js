@@ -28,4 +28,13 @@ export const googleBusinessProfileClient = {
     }, requestOptions);
     return data;
   },
+
+  async location(accessToken, locationId) {
+    const api = google.mybusinessbusinessinformation({ version: 'v1', auth: authorization(accessToken) });
+    const { data } = await api.locations.get({
+      name: `locations/${String(locationId).replace(/^locations\//, '')}`,
+      readMask: 'title,categories,storefrontAddress,serviceArea,profile.description,serviceItems,websiteUri',
+    }, requestOptions);
+    return data;
+  },
 };

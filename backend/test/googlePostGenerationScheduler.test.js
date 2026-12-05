@@ -25,7 +25,7 @@ test('weekly generation scheduler runs immediately after worker startup for miss
 });
 
 test('automatic weekly generation creates one durable operation and scheduled action', async () => {
-  const settings = { workspace: 'workspace-1', googleConnection: 'connection-1', accountId: 'account-1', locationId: 'location-1', postMode: 'AUTOMATIC', automaticPostsEnabled: true, consentStatus: 'GRANTED', consentVersion: 'v1', timezone: 'UTC' };
+  const settings = { workspace: 'workspace-1', googleConnection: 'connection-1', accountId: 'account-1', locationId: 'location-1', postMode: 'AUTOMATIC', automaticPostsEnabled: true, consentStatus: 'GRANTED', consentVersion: 'v1', consentAcceptedAt: new Date(Date.now() - 1000), timezone: 'UTC' };
   const draft = { _id: 'draft-1', scheduledAt: new Date(Date.now() + 3600000), topicType: 'STANDARD' };
   const rows = [];
   const operations = {
@@ -45,6 +45,68 @@ test('automatic weekly generation creates one durable operation and scheduled ac
   assert.equal(result[0].generated, 1);
   assert.equal(result[0].scheduled, 1);
   assert.equal(rows[0].operationVersion, 1);
+});
+
+test('automatic generation with forged GRANTED status but no acceptance timestamp creates no publication operation', async () => {
+  const settings = { workspace: 'workspace-forged', googleConnection: 'connection-forged', accountId: 'account-forged', locationId: 'location-forged', postMode: 'AUTOMATIC', automaticPostsEnabled: true, consentStatus: 'GRANTED', consentVersion: 'v1', timezone: 'UTC' };
+  let generated = 0;
+  let queued = 0;
+  const result = await runWeeklyGooglePostGeneration({
+    settingsModel: { find: () => ({ sort: () => ({ limit: () => ({ lean: async () => [settings] }) }) }), updateOne: async () => ({}) },
+    generationService: { weekly: async () => { generated += 1; return []; } },
+    operationModel: { create: async () => { throw new Error('must not create'); } },
+    scheduleAction: async () => { queued += 1; },
+  });
+  assert.deepEqual(result, []);
+  assert.equal(generated, 0);
+  assert.equal(queued, 0);
+});
+
+test('generation scheduler processes all settings pages instead of stopping at the first batch', async () => {
+  const rows = [
+    { _id: '01', workspace: 'workspace-page-1', googleConnection: 'connection-1', accountId: 'account-1', locationId: 'location-1', postMode: 'SUGGESTIONS_ONLY', timezone: 'UTC' },
+    { _id: '02', workspace: 'workspace-page-2', googleConnection: 'connection-2', accountId: 'account-2', locationId: 'location-2', postMode: 'SUGGESTIONS_ONLY', timezone: 'UTC' },
+    { _id: '03', workspace: 'workspace-page-3', googleConnection: 'connection-3', accountId: 'account-3', locationId: 'location-3', postMode: 'SUGGESTIONS_ONLY', timezone: 'UTC' },
+  ];
+  const settingsModel = { find: (filter) => ({ sort: () => ({ limit: (size) => ({ lean: async () => rows.filter((row) => !filter._id || row._id > filter._id.$gt).slice(0, size) }) }) }) };
+  const generationService = { weekly: async ({ workspace }) => [{ _id: `draft-${workspace}`, scheduledAt: new Date(Date.now() + 3600000), topicType: 'STANDARD' }] };
+  const redis = { set: async () => 'OK', eval: async () => 1 };
+  const result = await runWeeklyGooglePostGeneration({
+    limit: 2,
+    settingsModel,
+    generationService,
+    connectionModel: { findOne: (filter) => ({ select: () => ({ lean: async () => ({ _id: filter._id, user: 'user' }) }) }) },
+    linkModel: { findOne: () => ({ select: () => ({ lean: async () => ({ _id: 'link' }) }) }) },
+    redis,
+  });
+  assert.equal(result.length, 3);
+  assert.deepEqual(result.map(({ workspace }) => workspace), rows.map(({ workspace }) => workspace));
+});
+
+test('one workspace target lookup failure does not stop later workspace generation', async () => {
+  const settings = [
+    { _id: '01', workspace: 'workspace-bad', googleConnection: 'connection-bad', accountId: 'account', locationId: 'location', postMode: 'SUGGESTIONS_ONLY', timezone: 'UTC' },
+    { _id: '02', workspace: 'workspace-good', googleConnection: 'connection-good', accountId: 'account', locationId: 'location', postMode: 'SUGGESTIONS_ONLY', timezone: 'UTC' },
+  ];
+  const result = await runWeeklyGooglePostGeneration({
+    settingsModel: { find: () => ({ sort: () => ({ limit: () => ({ lean: async () => settings }) }) }) },
+    connectionModel: {
+      findOne: (filter) => {
+        if (filter._id === 'connection-bad') {
+          throw Object.assign(new Error('database unavailable'), { code: 'DB_DOWN' });
+        }
+        return { select: () => ({ lean: async () => ({ user: 'user-good' }) }) };
+      },
+    },
+    linkModel: { findOne: () => ({ select: () => ({ lean: async () => ({ _id: 'link' }) }) }) },
+    generationService: { weekly: async () => [{ _id: 'generated-draft', scheduledAt: new Date(Date.now() + 3600000), topicType: 'STANDARD' }] },
+    redis: { set: async () => 'OK', eval: async () => 1 },
+    logger: { info() {}, warn() {} },
+  });
+  assert.deepEqual(result.map(({ status, reasonCode, workspace }) => ({ status, reasonCode, workspace })), [
+    { status: 'FAILED', reasonCode: 'target_validation_failed', workspace: 'workspace-bad' },
+    { status: undefined, reasonCode: undefined, workspace: 'workspace-good' },
+  ]);
 });
 
 test('suggestions-only weekly generation remains draft-only', async () => {
@@ -113,6 +175,83 @@ test('weekly slot uses the saved timezone weekday and date across the UTC day bo
     assert.equal(draftQueries[0].scheduledAt.getUTCMinutes(), 30);
   } finally {
     Draft.findOne = originalFindOne;
+    Draft.create = originalCreate;
+    Business.findById = originalBusinessFindById;
+  }
+});
+
+test('concurrent weekly draft generation reuses the unique slot draft after a duplicate-key race', async () => {
+  const { createGooglePostGenerationService, generationSlotKey } = await import('../services/googlePostGenerationService.js');
+  const Draft = (await import('../models/ContentDraft.js')).default;
+  const Business = (await import('../models/Business.js')).default;
+  const originalFindOne = Draft.findOne;
+  const originalCreate = Draft.create;
+  const originalBusinessFindById = Business.findById;
+  const scheduledAt = new Date('2027-02-02T10:00:00.000Z');
+  const scope = { workspace: 'workspace-id', googleConnection: 'connection-id', accountId: 'account-id', locationId: 'location-id', scheduledAt, topicType: 'STANDARD' };
+  const slotKey = generationSlotKey(scope);
+  let stored;
+  Draft.findOne = (filter) => ({ lean: async () => stored && (filter.generationSlotKey === stored.generationSlotKey || String(filter.scheduledAt) === String(stored.scheduledAt)) ? stored : null });
+  Draft.create = async (value) => {
+    if (stored) throw Object.assign(new Error('duplicate key'), { code: 11000 });
+    stored = { _id: 'one-draft', ...value };
+    return stored;
+  };
+  Business.findById = () => ({ select: () => ({ lean: async () => ({ businessName: 'Verified Test Business', owner: 'owner' }) }) });
+  try {
+    const service = createGooglePostGenerationService({ gemini: { model: 'mock', generate: async () => JSON.stringify({ content: 'A unique weekly update' }) } });
+    const input = { ...scope, type: 'STANDARD', timezone: 'UTC', category: 'updates', userId: 'user', slotKey };
+    const results = await Promise.all([service.generate(input), service.generate(input)]);
+    assert.equal(results[0]._id, 'one-draft');
+    assert.equal(results[1]._id, 'one-draft');
+    assert.equal(results[0].generationSlotKey, slotKey);
+  } finally {
+    Draft.findOne = originalFindOne;
+    Draft.create = originalCreate;
+    Business.findById = originalBusinessFindById;
+  }
+});
+
+test('ContentDraft has a sparse unique database index for scheduled generation slots', async () => {
+  const Draft = (await import('../models/ContentDraft.js')).default;
+  const index = Draft.schema.indexes().find(([keys]) => keys.generationSlotKey === 1);
+  assert.ok(index);
+  assert.equal(index[1].unique, true);
+  assert.equal(index[1].sparse, true);
+  const { ensureGooglePostGenerationIndexes } = await import('../services/googlePostGenerationService.js');
+  const createIndex = Draft.collection.createIndex;
+  Draft.collection.createIndex = async (...args) => { assert.deepEqual(args, [{ generationSlotKey: 1 }, { unique: true, sparse: true }]); return 'generationSlotKey_1'; };
+  try { assert.equal(await ensureGooglePostGenerationIndexes(), 'generationSlotKey_1'); }
+  finally { Draft.collection.createIndex = createIndex; }
+});
+
+test('AI generation prompt uses verified Google profile category, description, location and services', async () => {
+  const { createGooglePostGenerationService } = await import('../services/googlePostGenerationService.js');
+  const Draft = (await import('../models/ContentDraft.js')).default;
+  const Business = (await import('../models/Business.js')).default;
+  const originalCreate = Draft.create;
+  const originalBusinessFindById = Business.findById;
+  let prompt;
+  Draft.create = async (value) => ({ _id: 'context-draft', ...value });
+  Business.findById = () => ({ select: () => ({ lean: async () => ({ businessName: 'Verified Test Business', owner: 'owner' }) }) });
+  try {
+    const service = createGooglePostGenerationService({
+      gemini: { model: 'mock', generate: async (value) => { prompt = value; return JSON.stringify({ content: 'A factual update' }); } },
+      businessContextLoader: async () => ({
+        title: 'Main location',
+        categories: { primaryCategory: { displayName: 'Bakery' } },
+        profile: { description: 'Independent bakery serving the neighborhood.' },
+        storefrontAddress: { addressLines: ['12 Main Street'], locality: 'Sampletown' },
+        serviceItems: [{ freeFormServiceItem: { label: 'Custom cakes' } }],
+      }),
+    });
+    await service.generate({ workspace: 'workspace', googleConnection: 'connection', accountId: 'account', locationId: 'location', category: 'seasonal', userId: 'user' });
+    assert.match(prompt, /Bakery/);
+    assert.match(prompt, /Independent bakery serving the neighborhood/);
+    assert.match(prompt, /Main location/);
+    assert.match(prompt, /Custom cakes/);
+    assert.match(prompt, /do not infer missing services, products, events, offers/i);
+  } finally {
     Draft.create = originalCreate;
     Business.findById = originalBusinessFindById;
   }

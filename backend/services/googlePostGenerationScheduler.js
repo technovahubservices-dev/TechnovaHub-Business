@@ -65,22 +65,54 @@ export async function scheduleGeneratedDraft({ draft, settings, workspace, userI
 }
 
 export async function runWeeklyGooglePostGeneration({ gemini, redis, logger = console, limit = 50, settingsModel = GooglePostAutomationSettings, connectionModel = GoogleConnection, linkModel = GoogleLocationLink, operationModel = GooglePostPublicationOperation, draftModel = ContentDraft, generationService, scheduleAction = createScheduledAction }) {
-  logger.info?.('Google Post weekly generation started', { settingsLimit: Math.min(100, Math.max(1, Number(limit) || 50)) });
-  const settingsRows = await settingsModel.find({ postMode: { $in: ['AUTOMATIC', 'SUGGESTIONS_ONLY'] } }).sort({ _id: 1 }).limit(Math.min(100, Math.max(1, Number(limit) || 50))).lean();
+  const pageSize = Math.min(100, Math.max(1, Number(limit) || 50));
+  logger.info?.('Google Post weekly generation started', { settingsPageSize: pageSize });
   const service = generationService ?? createGooglePostGenerationService({ gemini });
   const results = [];
+  let afterId;
+  while (true) {
+    const filter = { postMode: { $in: ['AUTOMATIC', 'SUGGESTIONS_ONLY'] }, ...(afterId ? { _id: { $gt: afterId } } : {}) };
+    const settingsRows = await settingsModel.find(filter).sort({ _id: 1 }).limit(pageSize).lean();
+    if (!settingsRows.length) break;
   for (const settings of settingsRows) {
     const workspace = String(settings.workspace || '');
     const targetFilter = { workspace: settings.workspace, googleConnection: settings.googleConnection, accountId: settings.accountId, locationId: settings.locationId };
     const runAt = new Date();
-    const writeStatus = (status) => typeof settingsModel.updateOne === 'function' ? settingsModel.updateOne(targetFilter, { $set: { generationStatus: { ...status, lastRunAt: runAt, nextExpectedRunAt: new Date(runAt.getTime() + 60 * 60 * 1000), updatedAt: new Date() } } }) : Promise.resolve();
+    const writeStatus = async (status) => {
+      if (typeof settingsModel.updateOne !== 'function') return;
+      try {
+        await settingsModel.updateOne(targetFilter, { $set: { generationStatus: { ...status, lastRunAt: runAt, nextExpectedRunAt: new Date(runAt.getTime() + 60 * 60 * 1000), updatedAt: new Date() } } });
+      } catch (error) {
+        logger.warn?.('Google Post generation status persistence failed', { workspace, reasonCode: 'status_persist_failed', errorName: error?.name, code: error?.code ?? 'status_persist_failed' });
+      }
+    };
     if (!workspace || !settings.googleConnection || !settings.accountId || !settings.locationId) { logger.info?.('Google Post weekly generation skipped', { workspace: workspace || undefined, reasonCode: 'target_incomplete' }); continue; }
-    if (settings.postMode === 'AUTOMATIC' && !(settings.automaticPostsEnabled && settings.consentStatus === 'GRANTED' && settings.consentVersion === 'v1')) { logger.info?.('Google Post weekly generation skipped', { workspace, reasonCode: 'automatic_consent_or_mode_invalid', mode: settings.postMode }); continue; }
+    const consentAcceptedAt = settings.consentAcceptedAt ? new Date(settings.consentAcceptedAt) : null;
+    const validConsent = settings.consentStatus === 'GRANTED'
+      && settings.consentVersion === 'v1'
+      && consentAcceptedAt
+      && Number.isFinite(consentAcceptedAt.getTime())
+      && consentAcceptedAt <= runAt
+      && !settings.consentRevokedAt;
+    if (settings.postMode === 'AUTOMATIC' && !(settings.automaticPostsEnabled && validConsent)) {
+      logger.info?.('Google Post weekly generation skipped', { workspace, reasonCode: 'automatic_consent_or_mode_invalid', mode: settings.postMode });
+      await writeStatus({ lastResult: 'SKIPPED', lastError: 'automatic_consent_or_mode_invalid' });
+      continue;
+    }
     // workspace is optional on legacy OAuth records. The linked-location row is
     // the authoritative workspace-scoped association; requiring the optional
     // connection.workspace field here would silently skip valid legacy targets.
-    const connection = await connectionModel.findOne({ _id: settings.googleConnection, credentials: { $exists: true }, reconnectRequired: { $ne: true }, disconnectPending: { $ne: true } }).select('_id user').lean();
-    const link = await linkModel.findOne({ workspace: settings.workspace, googleConnection: settings.googleConnection, accountResource: `accounts/${settings.accountId}`, locationResource: `accounts/${settings.accountId}/locations/${settings.locationId}`, status: 'linked' }).select('_id').lean();
+    let connection;
+    let link;
+    try {
+      connection = await connectionModel.findOne({ _id: settings.googleConnection, credentials: { $exists: true }, reconnectRequired: { $ne: true }, disconnectPending: { $ne: true } }).select('_id user').lean();
+      link = await linkModel.findOne({ workspace: settings.workspace, googleConnection: settings.googleConnection, accountResource: `accounts/${settings.accountId}`, locationResource: `accounts/${settings.accountId}/locations/${settings.locationId}`, status: 'linked' }).select('_id').lean();
+    } catch (error) {
+      logger.warn?.('Google Post weekly generation target validation failed', { workspace, reasonCode: 'target_validation_failed', errorName: error?.name, code: error?.code ?? 'target_validation_failed' });
+      await writeStatus({ lastResult: 'FAILED', lastError: 'target_validation_failed' });
+      results.push({ workspace, generated: 0, status: 'FAILED', reasonCode: 'target_validation_failed' });
+      continue;
+    }
     if (!connection) { logger.info?.('Google Post weekly generation skipped', { workspace, reasonCode: 'connection_unavailable' }); await writeStatus({ lastResult: 'SKIPPED', lastError: 'connection_unavailable' }); continue; }
     if (!link) { logger.info?.('Google Post weekly generation skipped', { workspace, reasonCode: 'location_not_linked' }); await writeStatus({ lastResult: 'SKIPPED', lastError: 'location_not_linked' }); continue; }
     const token = `${process.pid}:${workspace}:generation`;
@@ -119,10 +151,18 @@ export async function runWeeklyGooglePostGeneration({ gemini, redis, logger = co
       logger.info?.('Google Post weekly generation completed', result);
       results.push(result);
     } catch (error) {
-      logger.warn?.('Google Post weekly generation failed', { workspace, errorName: error?.name, errorMessage: String(error?.message ?? '').slice(0, 120), code: error?.code ?? 'weekly_generation_failed' });
-      await writeStatus({ lastResult: 'FAILED', lastError: error?.code ?? 'weekly_generation_failed' }).catch(() => {});
+      logger.warn?.('Google Post weekly generation failed', { workspace, errorName: error?.name, code: error?.code ?? 'weekly_generation_failed' });
+      await writeStatus({ lastResult: 'FAILED', lastError: error?.code ?? 'weekly_generation_failed' });
       results.push({ workspace, generated: 0, status: 'FAILED', reasonCode: error?.code ?? 'weekly_generation_failed' });
     } finally { await releaseRecoveryLock(redis, lockKey, token).catch(() => {}); }
+  }
+    if (settingsRows.length < pageSize) break;
+    const nextId = settingsRows.at(-1)?._id;
+    if (!nextId || String(nextId) === String(afterId)) {
+      logger.warn?.('Google Post generation settings pagination stopped safely', { reasonCode: 'pagination_cursor_unavailable', pageSize });
+      break;
+    }
+    afterId = nextId;
   }
   return results;
 }
