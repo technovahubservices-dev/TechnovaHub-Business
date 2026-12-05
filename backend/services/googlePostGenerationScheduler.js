@@ -172,7 +172,7 @@ export async function runWeeklyGooglePostGeneration({ gemini, redis, logger = co
       const operations = settings.postMode === 'AUTOMATIC' && typeof operationModel.find === 'function' ? await operationModel.find({ workspace: settings.workspace, googleConnection: settings.googleConnection, accountId: settings.accountId, locationId: settings.locationId, status: { $in: ['SCHEDULED', 'QUEUED'] } }).sort({ scheduledAt: 1 }).limit(1).lean() : [];
       const scheduleStatus = calculateGooglePostScheduleStatus(settings, new Date(), 24 * 60 * 60 * 1000, operations[0]?.scheduledAt ?? null);
       const result = { workspace, generated: drafts.length, scheduled: scheduled.filter((item) => item.queued).length, deduplicated: scheduled.filter((item) => item.deduplicated).length, mode: settings.postMode, status: drafts.length || scheduled.length ? 'COMPLETED' : 'NO_DUE_SLOTS' };
-      const executionStatus = { lastResult: result.status === 'COMPLETED' ? 'SUCCESS' : 'SKIPPED', lastError: result.status === 'COMPLETED' ? null : 'no_due_slots', generatedCount: drafts.length, ...scheduleStatus };
+      const executionStatus = { lastResult: result.status === 'COMPLETED' ? 'SUCCESS' : 'NO_DUE_SLOTS', lastError: null, generatedCount: drafts.length, ...scheduleStatus };
       if (result.status === 'COMPLETED') executionStatus.lastSuccessAt = runAt;
       await writeStatus(executionStatus);
       logger.info?.('Google Post weekly generation completed', result);

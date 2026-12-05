@@ -83,6 +83,12 @@ test('server-generated drafts never create an undefined editor URL', async () =>
   assert.doesNotMatch(page, /navigate\(`\/posts\?post=\$\{draft\._id\}`\)/);
 });
 
+test('browser draft rows use Mongo _id when id is absent', async () => {
+  const source = await readFile(new URL('../src/pages/PostsPage.jsx', import.meta.url), 'utf8');
+  assert.match(source, /const id = post\.id \?\? post\._id/);
+  assert.doesNotMatch(source, /post\.id\}\}>\{post\.title\}/);
+});
+
 test('Posts automation uses the authoritative selected connection ID', async () => {
   const page = await readFile(new URL('../src/pages/PostsPage.jsx', import.meta.url), 'utf8');
   const panel = await readFile(new URL('../src/components/GooglePostAutomationPanel.jsx', import.meta.url), 'utf8');
