@@ -153,6 +153,17 @@ export default function GooglePostAutomationPanel({ workspaceId, target, setTarg
     }
   }
 
+  async function generateTestDraft() {
+    setState((current) => ({ ...current, generating: true, error: '', message: '' }));
+    try {
+      const result = await googlePostAutomationApi.generateTest(scope);
+      setState((current) => ({ ...current, generating: false, message: result.deduplicated ? 'The one-time test draft already exists.' : 'One-time test draft generated.' }));
+      onChanged?.(settings);
+    } catch (error) {
+      setState((current) => ({ ...current, generating: false, error: apiMessage(error, 'Unable to generate the one-time test draft.') }));
+    }
+  }
+
   if (!complete) return <section className="card post-automation-panel" aria-label="Google Posts automation"><div className="section-intro"><h2>Google Posts Automation</h2><p>Select a connected Google account and location to configure automation.</p></div><PostTargetFields target={target} onChange={setTarget} /></section>;
   const automatic = form.automaticPostsEnabled && form.postMode === 'AUTOMATIC';
   const inconsistent = form.automaticPostsEnabled !== (form.postMode === 'AUTOMATIC') || (automatic && !consent);
@@ -192,7 +203,7 @@ export default function GooglePostAutomationPanel({ workspaceId, target, setTarg
         <label className="post-checkbox-row"><input type="checkbox" checked={form.automaticPostsEnabled} onChange={(event) => update('automaticPostsEnabled', event.target.checked)} /><span><strong>Enable Automatic Publishing</strong><small>Requires explicit consent and a valid linked Google location.</small></span></label>
         <label className="post-checkbox-row"><input type="checkbox" checked={consent} onChange={(event) => setConsent(event.target.checked)} /><span><strong>Consent to automatic Google Post publishing</strong><small>Consent version: {settings?.consentVersion ?? 'not recorded'}</small></span></label>
       </div>
-      <div className="post-automation-actions"><button className="button button-primary" type="submit" disabled={state.saving || state.loading}><Save size={16} /> {state.saving ? 'Saving...' : 'Save settings'}</button><button className="button button-secondary" type="button" onClick={generateWeekly} disabled={state.generating || state.loading}><CalendarClock size={16} /> {state.generating ? 'Generating...' : 'Generate weekly drafts'}</button>{consent && <button className="button button-quiet" type="button" onClick={revoke} disabled={state.saving}><RefreshCw size={16} /> Revoke consent</button>}</div>
+      <div className="post-automation-actions"><button className="button button-primary" type="submit" disabled={state.saving || state.loading}><Save size={16} /> {state.saving ? 'Saving...' : 'Save settings'}</button><button className="button button-secondary" type="button" onClick={generateWeekly} disabled={state.generating || state.loading}><CalendarClock size={16} /> {state.generating ? 'Generating...' : 'Generate weekly drafts'}</button><button className="button button-quiet" type="button" onClick={generateTestDraft} disabled={state.generating || state.loading}>Generate one test draft</button>{consent && <button className="button button-quiet" type="button" onClick={revoke} disabled={state.saving}><RefreshCw size={16} /> Revoke consent</button>}</div>
     </form>
   </section>;
 }

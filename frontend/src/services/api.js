@@ -112,6 +112,7 @@ export const googlePostAutomationApi = {
   consentSettings: async (input) => (await api.post('/google-post-automation/settings/consent', input)).data,
   revokeSettings: async (input) => (await api.post('/google-post-automation/settings/revoke', input)).data,
   generateWeekly: async (input) => (await api.post('/google-post-generation/weekly', input)).data,
+  generateTest: async (input) => (await api.post('/google-post-generation/generate-test', input)).data,
   schedule: async (draftId, input) => (await api.post(`/google-post-scheduling/drafts/${draftId}/schedule`, input)).data,
   cancel: async (operationId, input) => (await api.post(`/google-post-scheduling/operations/${operationId}/cancel`, input)).data,
   reschedule: async (operationId, input) => (await api.post(`/google-post-scheduling/operations/${operationId}/reschedule`, input)).data,
