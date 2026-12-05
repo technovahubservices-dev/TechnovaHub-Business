@@ -104,6 +104,18 @@ test('weekly calendar loads saved timezone before querying and groups generated 
   assert.match(calendar, /businessId: workspaceId, connectionId, accountId, locationId/);
 });
 
+test('recurring calendar exposes read-only future slots without duplicating real drafts or operations', async () => {
+  const calendar = await readFile(new URL('../src/components/GooglePostRecurringSlots.jsx', import.meta.url), 'utf8');
+  assert.match(calendar, /Upcoming automatic slot/);
+  assert.match(calendar, /postMode === 'AUTOMATIC'/);
+  assert.match(calendar, /existingDraftTimes/);
+  assert.match(calendar, /existing\.some/);
+  assert.match(calendar, /Asia|timeZone/);
+  assert.match(calendar, /preferredPostingDays/);
+  assert.match(calendar, /preferredPostingTimes/);
+  assert.doesNotMatch(calendar, /generateWeekly|schedule\(/);
+});
+
 test('Google status requests are scoped to the selected connection and preserve it on late responses', async () => {
   const api = await readFile(new URL('../src/services/api.js', import.meta.url), 'utf8');
   const provider = await readFile(new URL('../src/hooks/GoogleProvider.jsx', import.meta.url), 'utf8');

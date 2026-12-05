@@ -8,7 +8,7 @@ import PublishedGooglePosts from '../components/PublishedGooglePosts';
 import { Badge, EmptyState, Notice, PageHeading } from '../components/ui';
 import { useDrafts, useGoogle } from '../hooks/contexts';
 import { useAuth } from '../hooks/contexts';
-import GooglePostWeeklyCalendar from '../components/GooglePostWeeklyCalendarActions';
+import GooglePostWeeklyCalendar from '../components/GooglePostRecurringSlots';
 import GooglePostAutomationPanel from '../components/GooglePostAutomationPanel';
 import { googleId, persistGooglePostTarget, postState, readGooglePostTarget, targetComplete } from '../services/googlePosts';
 import { apiMessage, googlePostAutomationApi } from '../services/api';
