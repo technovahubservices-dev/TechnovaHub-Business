@@ -30,13 +30,25 @@ function errorResponse(res, error, pageToken) {
   if (status === 400) return res.status(422).json({ error: 'Google rejected the analytics request. Check the selected date range and available metrics.', code: 'invalid_analytics_request' });
   return res.status(502).json({ error: 'Google analytics are temporarily unavailable. Try again later.', code: 'analytics_unavailable' });
 }
-function normalizeSeries(data, requestedMetric) {
+function normalizeMetricValue(value, hasValue) {
+  if (!hasValue) return 0;
+  if (value === null) return null;
+  const raw = value && typeof value === 'object' ? value.value : value;
+  if (typeof raw === 'number') return Number.isFinite(raw) ? raw : null;
+  if (typeof raw === 'string' && raw.trim() && Number.isFinite(Number(raw))) return Number(raw);
+  return null;
+}
+function normalizeDatedValue(value) {
+  const date = value?.date ? `${value.date.year}-${String(value.date.month).padStart(2, '0')}-${String(value.date.day).padStart(2, '0')}` : null;
+  return { date, value: normalizeMetricValue(value?.value, Object.prototype.hasOwnProperty.call(value ?? {}, 'value')) };
+}
+export function normalizeSeries(data, requestedMetric) {
   if (data?.timeSeries?.datedValues && requestedMetric) {
-    return [{ metric: requestedMetric, values: data.timeSeries.datedValues.map((v) => ({ date: v.date ? `${v.date.year}-${String(v.date.month).padStart(2, '0')}-${String(v.date.day).padStart(2, '0')}` : null, value: v.value?.value ?? null })).filter((v) => v.date) }];
+    return [{ metric: requestedMetric, values: data.timeSeries.datedValues.map(normalizeDatedValue).filter((v) => v.date) }];
   }
   const groups = data?.multiDailyMetricTimeSeries ?? data?.dailyMetricTimeSeries ?? [];
   const list = Array.isArray(groups) ? groups.flatMap((group) => group.dailyMetricTimeSeries ?? group) : [];
-  return list.filter((item) => item?.dailyMetric && Array.isArray(item.timeSeries?.datedValues)).map((item) => ({ metric: item.dailyMetric, values: item.timeSeries.datedValues.map((v) => ({ date: v.date ? `${v.date.year}-${String(v.date.month).padStart(2, '0')}-${String(v.date.day).padStart(2, '0')}` : null, value: v.value?.value ?? null })).filter((v) => v.date) }));
+  return list.filter((item) => item?.dailyMetric && Array.isArray(item.timeSeries?.datedValues)).map((item) => ({ metric: item.dailyMetric, values: item.timeSeries.datedValues.map(normalizeDatedValue).filter((v) => v.date) }));
 }
 async function publicationCounts(operationModel, scope, range, timezone = 'UTC') {
   if (!scope.workspace || !scope.googleConnection || typeof operationModel.aggregate !== 'function') return null;

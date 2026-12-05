@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { readFileSync } from 'node:fs';
 import { analyticsErrorMessage, dateInTimeZone, normalizePostOperationCounts, rangeStartInTimeZone } from '../src/services/googleAnalyticsUtils.js';
 
 test('analytics preserves genuine zero operation counts and normalizes persisted counts', () => {
@@ -17,6 +18,13 @@ test('analytics preserves genuine zero operation counts and normalizes persisted
 test('analytics distinguishes missing publication counts from a genuine all-zero result', () => {
   assert.equal(normalizePostOperationCounts(null), null);
   assert.deepEqual(normalizePostOperationCounts({}), { scheduled: 0, publishing: 0, published: 0, failed: 0, blocked: 0, uncertain: 0, reconciliationPending: 0 });
+});
+
+test('analytics display logic preserves zero and represents unavailable values separately', () => {
+  const source = readFileSync(new URL('../src/pages/AnalyticsPage.jsx', import.meta.url), 'utf8');
+  assert.match(source, /value === null \? '—'/);
+  assert.match(source, /values\.length \? values\.reduce/);
+  assert.doesNotMatch(source, /item\.value === null \? 0/);
 });
 
 test('analytics errors distinguish permission, rate-limit and temporary failures', () => {

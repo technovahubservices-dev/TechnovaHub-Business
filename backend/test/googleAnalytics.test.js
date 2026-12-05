@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import Business from '../models/Business.js';
-import { createGoogleAnalyticsController } from '../controllers/googleAnalyticsController.js';
+import { createGoogleAnalyticsController, normalizeSeries } from '../controllers/googleAnalyticsController.js';
 import { google } from 'googleapis';
 import { googlePerformanceClient } from '../services/googlePerformanceClient.js';
 
@@ -29,12 +29,25 @@ test('analytics controller validates tenant, dates, metrics and normalizes Googl
   const operationModel = { aggregate: async (pipeline) => { pipelines.push(pipeline); return [{ _id: 'PUBLISHED', count: 2 }, { _id: 'QUEUED', count: 1 }]; } };
   const { overview, timeseries, keywords } = createGoogleAnalyticsController(connection, client, operationModel);
   const base = { query: { businessId: '507f1f77bcf86cd799439011', connectionId: 'connection-1', accountId: '123', locationId: '456', startDate: '2026-01-01', endDate: '2026-01-03' }, user: { _id: 'user' }, tenant: { businessId: '507f1f77bcf86cd799439011' } };
-  let out = res(); await overview(base, out); assert.equal(out.data.series[0].values[0].value, '4'); assert.equal(calls.length, 1); assert.equal(calls[0][2].includes('WEBSITE_CLICKS'), true); assert.equal(out.data.postOperations.published, 2); assert.equal(out.data.postOperations.scheduled, 1); assert.equal(out.data.postOperations.failed, 0); assert.equal(String(pipelines[0][0].$match.workspace), base.tenant.businessId); assert.equal(String(pipelines[0][0].$match.googleConnection), 'connection-1');
+  let out = res(); await overview(base, out); assert.equal(out.data.series[0].values[0].value, 4); assert.equal(calls.length, 1); assert.equal(calls[0][2].includes('WEBSITE_CLICKS'), true); assert.equal(out.data.postOperations.published, 2); assert.equal(out.data.postOperations.scheduled, 1); assert.equal(out.data.postOperations.failed, 0); assert.equal(String(pipelines[0][0].$match.workspace), base.tenant.businessId); assert.equal(String(pipelines[0][0].$match.googleConnection), 'connection-1');
   out = res(); await timeseries({ ...base, query: { ...base.query, metric: 'UNKNOWN' } }, out); assert.equal(out.statusCode, 400);
-  out = res(); await timeseries({ ...base, query: { ...base.query, metric: 'CALL_CLICKS' } }, out); assert.equal(out.data.series[0].values[0].value, '3');
+  out = res(); await timeseries({ ...base, query: { ...base.query, metric: 'CALL_CLICKS' } }, out); assert.equal(out.data.series[0].values[0].value, 3);
   out = res(); await keywords({ ...base, query: { ...base.query, pageSize: '10' } }, out); assert.equal(out.data.keywords[1].threshold, '5'); assert.equal(out.data.nextPageToken, 'next');
   out = res(); await overview({ ...base, query: { ...base.query, endDate: '2999-01-01' } }, out); assert.equal(out.statusCode, 400);
   t.mock.method(Business, 'exists', async () => false); out = res(); await overview(base, out); assert.equal(out.statusCode, 409);
+});
+
+test('analytics normalizes direct, nested, omitted and malformed Google values safely', () => {
+  const date = { year: 2026, month: 12, day: 5 };
+  const values = normalizeSeries({ timeSeries: { datedValues: [
+    { date, value: '7' },
+    { date, value: 7 },
+    { date, value: { value: '7' } },
+    { date },
+    { date, value: 'not-a-number' },
+  ] } }, 'WEBSITE_CLICKS')[0].values;
+  assert.deepEqual(values.map(({ value }) => value), [7, 7, 7, 0, null]);
+  assert.deepEqual(normalizeSeries({ timeSeries: { datedValues: [] } }, 'WEBSITE_CLICKS'), [{ metric: 'WEBSITE_CLICKS', values: [] }]);
 });
 
 test('analytics overview batches supported metrics and preserves supported data when Google rejects one metric', async () => {
