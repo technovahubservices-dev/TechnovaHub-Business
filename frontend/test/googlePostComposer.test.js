@@ -83,6 +83,17 @@ test('server-generated drafts never create an undefined editor URL', async () =>
   assert.doesNotMatch(page, /navigate\(`\/posts\?post=\$\{draft\._id\}`\)/);
 });
 
+test('approved one-time server drafts expose an explicit five-minute scheduling action', async () => {
+  const page = await readFile(new URL('../src/pages/PostsPage.jsx', import.meta.url), 'utf8');
+  assert.match(page, /generationSlotKey/);
+  assert.match(page, /Schedule test in 5 min/);
+  assert.match(page, /Review & approve/);
+  assert.match(page, /fiveMinutesFromNow/);
+  assert.match(page, /googlePostAutomationApi\.schedule\(id/);
+  assert.match(page, /draft\.approvalStatus === 'APPROVED'/);
+  assert.match(page, /Location: \$\{locationName\}/);
+});
+
 test('browser draft rows use Mongo _id when id is absent', async () => {
   const source = await readFile(new URL('../src/pages/PostsPage.jsx', import.meta.url), 'utf8');
   assert.match(source, /const id = post\.id \?\? post\._id/);

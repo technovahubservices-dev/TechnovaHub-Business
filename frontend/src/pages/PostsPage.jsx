@@ -14,6 +14,8 @@ import { googleId, persistGooglePostTarget, postState, readGooglePostTarget, tar
 import { apiMessage, googlePostAutomationApi } from '../services/api';
 import { formatZonedDateTime } from '../services/googlePostTime';
 
+const fiveMinutesFromNow = () => new Date(Date.now() + 5 * 60 * 1000);
+
 function DraftList({ drafts, planned }) {
   const { remove } = useDrafts();
   const [deleteId, setDeleteId] = useState(null);
@@ -37,10 +39,63 @@ function DraftList({ drafts, planned }) {
   </>;
 }
 
-function ServerDraftList({ drafts }) {
+function ServerDraftList({ drafts, target, workspaceId, connectionId, onScheduled }) {
+  const [busy, setBusy] = useState('');
+  const [error, setError] = useState('');
+  const [message, setMessage] = useState('');
+  const [scheduledIds, setScheduledIds] = useState(() => new Set());
+  const [approvedIds, setApprovedIds] = useState(() => new Set());
   if (!drafts.length) return null;
+  async function scheduleTestDraft(draft) {
+    const id = draft._id ?? draft.id;
+    const accountId = googleId(target?.account);
+    const locationId = googleId(target?.location);
+    if (!id || !workspaceId || !connectionId || !accountId || !locationId) return;
+    const scheduledAt = fiveMinutesFromNow();
+    const locationName = target?.location?.title || target?.location?.name || locationId;
+    const preview = String(draft.content || '').trim().slice(0, 240);
+    const confirmed = window.confirm(`Review and schedule this one-time Google Post?\n\nLocation: ${locationName}\nScheduled: ${scheduledAt.toLocaleString()} (in about 5 minutes)\n\nContent:\n${preview}`);
+    if (!confirmed) return;
+    setBusy(id); setError(''); setMessage('');
+    try {
+      const result = await googlePostAutomationApi.schedule(id, {
+        businessId: workspaceId,
+        connectionId,
+        accountId,
+        locationId,
+        scheduledAt: scheduledAt.toISOString(),
+      });
+      setScheduledIds((current) => new Set(current).add(id));
+      setMessage(result.manualAuthorizationRequired
+        ? 'The draft was recorded as a manual operation. Automatic queueing requires Automatic Publishing and valid consent.'
+        : 'The approved test draft was queued for background publication.');
+      onScheduled?.(draft, result);
+    } catch (failure) {
+      setError(apiMessage(failure, 'Unable to schedule this test draft.'));
+    } finally { setBusy(''); }
+  }
+  async function approveTestDraft(draft) {
+    const id = draft._id ?? draft.id;
+    const accountId = googleId(target?.account);
+    const locationId = googleId(target?.location);
+    if (!id || !workspaceId || !connectionId || !accountId || !locationId) return;
+    const locationName = target?.location?.title || target?.location?.name || locationId;
+    const confirmed = window.confirm(`Review and approve this exact Google Post for ${locationName}?\n\n${String(draft.content || '').trim()}`);
+    if (!confirmed) return;
+    setBusy(id); setError(''); setMessage('');
+    try {
+      await googlePostAutomationApi.approveDraft(id, { businessId: workspaceId, connectionId, accountId, locationId });
+      setApprovedIds((current) => new Set(current).add(id));
+      setMessage('Test draft approved. Review it again before scheduling.');
+      onScheduled?.(draft, { approved: true });
+    } catch (failure) {
+      setError(apiMessage(failure, 'Unable to approve this test draft.'));
+    } finally { setBusy(''); }
+  }
   return <div className="table-scroll"><table aria-label="Generated Google Post drafts"><thead><tr><th scope="col">Title</th><th scope="col">Scheduled</th><th scope="col">Status</th><th scope="col">Mode</th></tr></thead><tbody>
-    {drafts.map((draft) => { const id = draft._id ?? draft.id; if (!id) return null; return <tr key={id}><td><Link to={`/posts?post=${id}`}>{draft.title || 'Untitled Google Post'}</Link></td><td>{draft.scheduledAt ? formatZonedDateTime(draft.scheduledAt, draft.scheduledTimezone || 'UTC') : 'Not scheduled'}</td><td><Badge tone={draft.approvalStatus === 'REJECTED' || draft.status === 'REJECTED' ? 'warning' : draft.approvalStatus === 'APPROVED' ? 'success' : 'neutral'}>{draft.approvalStatus === 'APPROVED' ? 'Approved' : draft.approvalStatus === 'REJECTED' || draft.status === 'REJECTED' ? 'Rejected' : draft.status || 'DRAFT'}</Badge></td><td><Badge tone="purple">AI generated</Badge></td></tr>; })}
+    {error && <tr><td colSpan="4"><Notice tone="error">{error}</Notice></td></tr>}
+    {message && <tr><td colSpan="4"><Notice tone="success">{message}</Notice></td></tr>}
+    {drafts.map((draft) => { const id = draft._id ?? draft.id; if (!id) return null; const oneTimeTest = Boolean(draft.generationSlotKey) && !draft.scheduledAt && draft.aiGenerated === true; const approved = draft.approvalStatus === 'APPROVED' || approvedIds.has(id); const alreadyScheduled = scheduledIds.has(id); return <tr key={id}><td><Link to={`/posts?post=${id}`}>{draft.title || 'Untitled Google Post'}</Link></td><td>{draft.scheduledAt ? formatZonedDateTime(draft.scheduledAt, draft.scheduledTimezone || 'UTC') : 'Not scheduled'}</td><td><Badge tone={draft.approvalStatus === 'REJECTED' || draft.status === 'REJECTED' ? 'warning' : approved ? 'success' : 'neutral'}>{approved ? 'Approved' : draft.approvalStatus === 'REJECTED' || draft.status === 'REJECTED' ? 'Rejected' : draft.status || 'DRAFT'}</Badge></td><td><Badge tone="purple">AI generated</Badge>{oneTimeTest && !approved && draft.approvalStatus === 'PENDING' && <button className="button button-secondary button-small" disabled={busy === id} onClick={() => approveTestDraft(draft)}>{busy === id ? 'Approving…' : 'Review & approve'}</button>}{oneTimeTest && approved && <button className="button button-secondary button-small" disabled={busy === id || alreadyScheduled} onClick={() => scheduleTestDraft(draft)}>{busy === id ? 'Scheduling…' : alreadyScheduled ? 'Scheduled' : 'Schedule test in 5 min'}</button>}</td></tr>; })}
   </tbody></table></div>;
 }
 
@@ -94,6 +149,7 @@ export default function PostsPage() {
   const [feedback, setFeedback] = useState('');
   const [serverDraft, setServerDraft] = useState(null);
   const [serverDrafts, setServerDrafts] = useState([]);
+  const [operationRefresh, setOperationRefresh] = useState(0);
   const postId = params.get('post');
   const draft = postId && drafts.find(({ id }) => id === postId);
   const day = params.get('day');
@@ -163,9 +219,9 @@ export default function PostsPage() {
         <div className="directory-state"><PostTargetFields target={target} onChange={(selected) => { updateTarget(selected); setFeedback(''); }} /></div>
         {targetComplete(target) && connection?.connected && <PublishedGooglePosts key={[target.business.id, target.account.id, target.location.id].join('/')} target={target}
           onEdit={(post) => { setEditing(post); setFeedback(''); navigate('/posts?view=google&edit=google'); }} />}
-      </> : <>{!planned && <ServerDraftList drafts={serverDrafts} />}<DraftList key={String(planned)} drafts={visible} planned={planned} /></>}
+      </> : <>{!planned && <ServerDraftList drafts={serverDrafts} target={target} workspaceId={activeWorkspace?.id} connectionId={connectionId} onScheduled={(_draft, result) => { setOperationRefresh((value) => value + 1); setFeedback(result.manualAuthorizationRequired ? 'Test draft scheduled as a manual operation; automatic queueing requires valid Automatic Publishing consent.' : 'Test draft queued for background publication.'); }} />}<DraftList key={String(planned)} drafts={visible} planned={planned} /></>}
     </section>
     {connection?.connected && <GooglePostWeeklyCalendar target={target} connectionId={connectionId} workspaceId={activeWorkspace?.id} onEdit={(draft) => { const id = draft._id ?? draft.id; if (id) navigate(`/posts?post=${id}`); }} />}
-    <OperationHistory target={target} workspaceId={activeWorkspace?.id} connectionId={connectionId} />
+    <OperationHistory key={operationRefresh} target={target} workspaceId={activeWorkspace?.id} connectionId={connectionId} />
   </>;
 }
