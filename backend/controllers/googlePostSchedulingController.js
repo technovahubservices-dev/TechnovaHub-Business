@@ -6,11 +6,12 @@ import { createScheduledAction } from '../services/scheduledActionService.js';
 import { cancelGooglePostOperation, rescheduleGooglePostOperation } from '../services/googlePostReschedulingService.js';
 import { inspectGooglePostScope, resolveGooglePostScope } from '../services/googlePostScope.js';
 import { createHash } from 'node:crypto';
+import { publishGooglePostOperation } from '../services/googlePostPublishingService.js';
 
 const scope = (req) => ({ workspace: req.tenant.businessId, connectionId: req.body?.connectionId || req.query.connectionId, accountId: req.body?.accountId || req.query.accountId, locationId: req.body?.locationId || req.query.locationId });
 const key = (s, d) => createHash('sha256').update(`${s.workspace}:${s.connectionId}:${s.accountId}:${s.locationId}:${d}`).digest('hex');
 
-export function createGooglePostSchedulingController() {
+export function createGooglePostSchedulingController({ connectionService, scheduleAction = createScheduledAction } = {}) {
   return {
     schedule: async (req, res, next) => {
       try {
@@ -24,19 +25,39 @@ export function createGooglePostSchedulingController() {
           resolveGooglePostScope({ workspace: s.workspace, googleConnection: s.connectionId, accountId: s.accountId, locationId: s.locationId }),
         ]);
         if (!draft || !link) return res.status(404).json({ error: 'Draft or linked location not found.' });
-        if (!settings?.automaticPostsEnabled || settings.postMode !== 'AUTOMATIC' || settings.consentStatus !== 'GRANTED' || settings.consentVersion !== 'v1') return res.status(409).json({ error: 'Automatic post scheduling is not enabled.', code: 'automation_disabled' });
+        const consentAcceptedAt = settings?.consentAcceptedAt ? new Date(settings.consentAcceptedAt) : null;
+        const automaticEligible = settings?.automaticPostsEnabled
+          && settings.postMode === 'AUTOMATIC'
+          && settings.consentStatus === 'GRANTED'
+          && settings.consentVersion === 'v1'
+          && consentAcceptedAt && Number.isFinite(consentAcceptedAt.getTime()) && consentAcceptedAt <= new Date()
+          && !settings.consentRevokedAt;
+        const manualSchedule = !automaticEligible;
+        if (manualSchedule && draft.approvalStatus !== 'APPROVED') return res.status(409).json({ error: 'Approve this draft before scheduling it manually.', code: 'draft_not_approved' });
         const idempotencyKey = key(s, draft._id);
         const existing = await GooglePostPublicationOperation.findOne({ idempotencyKey }).lean();
         if (existing) return res.status(200).json({ operation: existing, deduplicated: true });
-        const operation = await GooglePostPublicationOperation.create({ workspace: s.workspace, googleConnection: s.connectionId, accountId: s.accountId, locationId: s.locationId, draft: draft._id, idempotencyKey, scheduledAt: at, status: 'SCHEDULED', version: 1 });
+        const operation = await GooglePostPublicationOperation.create({ workspace: s.workspace, googleConnection: s.connectionId, accountId: s.accountId, locationId: s.locationId, draft: draft._id, idempotencyKey, scheduledAt: at, status: 'SCHEDULED', version: 1, operationType: manualSchedule ? 'MANUAL_CREATE' : 'CREATE' });
+        if (manualSchedule) return res.status(201).json({ operation, manualAuthorizationRequired: true });
         try {
-          const action = await createScheduledAction({ workspace: s.workspace, createdBy: req.user._id, actionType: 'GOOGLE_POST_PUBLICATION', resourceType: 'GooglePostPublicationOperation', resourceId: String(operation._id), operationVersion: operation.version, scheduledAt: at, timezone: settings.timezone });
+          const action = await scheduleAction({ workspace: s.workspace, createdBy: req.user._id, actionType: 'GOOGLE_POST_PUBLICATION', resourceType: 'GooglePostPublicationOperation', resourceId: String(operation._id), operationVersion: operation.version, scheduledAt: at, timezone: settings.timezone });
           const updated = await GooglePostPublicationOperation.findOneAndUpdate({ _id: operation._id, version: operation.version, status: 'SCHEDULED' }, { $set: { status: 'QUEUED', queueJobId: action.queueJobId } }, { new: true }).lean();
           return res.status(201).json({ operation: updated });
         } catch (error) {
           await GooglePostPublicationOperation.updateOne({ _id: operation._id, version: operation.version }, { $set: { status: 'BLOCKED', errorReason: 'queue_enqueue_failed' } }).catch(() => {});
           return next(error);
         }
+      } catch (error) { return next(error); }
+    },
+    publish: async (req, res, next) => {
+      try {
+        const s = scope(req);
+        if (!connectionService) return res.status(503).json({ error: 'Google publishing is unavailable.', code: 'google_not_configured' });
+        const owned = await GooglePostPublicationOperation.findOne({ _id: req.params.id, workspace: s.workspace, googleConnection: s.connectionId, accountId: s.accountId, locationId: s.locationId, operationType: 'MANUAL_CREATE', status: 'SCHEDULED' }).lean();
+        if (!owned) return res.status(404).json({ error: 'Manual scheduled operation not found.' });
+        const operation = await publishGooglePostOperation({ operationId: owned._id, workspaceId: s.workspace, expectedVersion: owned.version, connectionService, allowManual: true });
+        if (operation.status === 'PUBLISHED') return res.json({ operation });
+        return res.status(operation.status === 'BLOCKED' ? 409 : 502).json({ operation, error: operation.reasonCode || 'Manual publication failed.' });
       } catch (error) { return next(error); }
     },
     list: async (req, res, next) => { try { const s = scope(req); const inspection = await inspectGooglePostScope({ workspace: s.workspace, googleConnection: s.connectionId, accountId: s.accountId, locationId: s.locationId }); if (!inspection?.scope) { const messages = { connection_not_found: 'The selected Google connection is not available in this workspace.', connection_location_mismatch: 'The selected Google connection is not linked to this location.', location_not_linked: 'A business owner must link this Google location before viewing automation history.' }; return res.status(403).json({ error: messages[inspection?.reasonCode] || 'A linked Google location is required.', code: inspection?.reasonCode || 'location_scope_required' }); } return res.json({ operations: await GooglePostPublicationOperation.find({ workspace: s.workspace, googleConnection: s.connectionId, accountId: s.accountId, locationId: s.locationId }).sort('-updatedAt').lean() }); } catch (error) { return next(error); } },

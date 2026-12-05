@@ -101,7 +101,7 @@ async function start() {
   app.use('/api/ai-settings', createAISettingsRoutes(jwtConfig));
   app.use('/api/google-post-automation', createGooglePostAutomationRoutes(jwtConfig));
   app.use('/api/google-post-generation', createGooglePostGenerationRoutes(jwtConfig, createGeminiService(aiConfig), googleConfig));
-  app.use('/api/google-post-scheduling', createGooglePostSchedulingRoutes(jwtConfig));
+  app.use('/api/google-post-scheduling', createGooglePostSchedulingRoutes(jwtConfig, googleConfig));
   app.use('/api/google', createGoogleRoutes(jwtConfig, googleConfig));
 
   app.use((_req, res) => {

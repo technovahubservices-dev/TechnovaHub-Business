@@ -31,17 +31,17 @@ export async function discoverEligibleGooglePostWorkspaces({ limit = 50, afterId
   return { workspaces, hasMore: settings.length === pageSize, nextAfterId: settings.at(-1)?._id };
 }
 
-export async function recoverStaleGooglePostOperations({ workspaceId, connectionService, posts, queue, now = new Date(), limit = 50, lockLost = () => false }) {
+export async function recoverStaleGooglePostOperations({ workspaceId, connectionService, posts, queue, now = new Date(), limit = 50, lockLost = () => false, operationModel = GooglePostPublicationOperation }) {
   if (!workspaceId) throw Object.assign(new Error('workspaceId is required for recovery.'), { code: 'recovery_workspace_required' });
   const cutoff = new Date(now.getTime() - STALE_MS);
-  const candidates = await GooglePostPublicationOperation.find({ workspace: workspaceId, $or: [{ status: 'PUBLISHING', updatedAt: { $lt: cutoff } }, { status: 'UNCERTAIN' }, { status: 'RECONCILIATION_PENDING' }] }).sort('updatedAt').limit(limit).lean();
-  const queued = await GooglePostPublicationOperation.find({ workspace: workspaceId, status: { $in: ['QUEUED', 'SCHEDULED'] }, version: { $gte: 1 } }).sort('scheduledAt').limit(limit).lean();
+  const candidates = await operationModel.find({ workspace: workspaceId, operationType: 'CREATE', $or: [{ status: 'PUBLISHING', updatedAt: { $lt: cutoff } }, { status: 'UNCERTAIN' }, { status: 'RECONCILIATION_PENDING' }] }).sort('updatedAt').limit(limit).lean();
+  const queued = await operationModel.find({ workspace: workspaceId, operationType: 'CREATE', status: { $in: ['QUEUED', 'SCHEDULED'] }, version: { $gte: 1 } }).sort('scheduledAt').limit(limit).lean();
   const reconstructed = [];
   for (const operation of queued) {
     if (lockLost()) break;
     const job = await reconstructGooglePostJob({ operation, queue });
     if (job?.state === 'completed') {
-      await GooglePostPublicationOperation.updateOne({ _id: operation._id, workspace: workspaceId, version: operation.version, status: { $in: ['QUEUED', 'SCHEDULED'] } }, { $set: { status: 'RECONCILIATION_PENDING', reconciliationStatus: 'COMPLETED_JOB_UNCONFIRMED' } });
+      await operationModel.updateOne({ _id: operation._id, workspace: workspaceId, version: operation.version, status: { $in: ['QUEUED', 'SCHEDULED'] } }, { $set: { status: 'RECONCILIATION_PENDING', reconciliationStatus: 'COMPLETED_JOB_UNCONFIRMED' } });
       if (queue?.add) {
         const reconcileId = `google-post-reconcile-${operation._id}-${operation.version}`;
         await queue.add('GOOGLE_POST_RECONCILE', { operationId: String(operation._id), workspace: String(workspaceId), operationVersion: Number(operation.version) }, { jobId: reconcileId, attempts: 1 });
@@ -51,7 +51,7 @@ export async function recoverStaleGooglePostOperations({ workspaceId, connection
   const results = [];
   for (const operation of candidates) {
     if (lockLost()) break;
-    if (operation.status === 'PUBLISHING') await GooglePostPublicationOperation.updateOne({ _id: operation._id, workspace: workspaceId, status: 'PUBLISHING', updatedAt: operation.updatedAt }, { $set: { status: 'RECONCILIATION_PENDING', reconciliationStatus: 'STALE_PUBLISHING' } });
+    if (operation.status === 'PUBLISHING') await operationModel.updateOne({ _id: operation._id, workspace: workspaceId, status: 'PUBLISHING', updatedAt: operation.updatedAt }, { $set: { status: 'RECONCILIATION_PENDING', reconciliationStatus: 'STALE_PUBLISHING' } });
     results.push(await reconcileGooglePostOperation({ operationId: operation._id, workspaceId, connectionService, posts, now }));
   }
   return { inspected: candidates.length, reconstructed: reconstructed.length, reconstructedOperationIds: reconstructed, results };
@@ -66,7 +66,7 @@ export function startGooglePostRecoveryScheduler({ intervalMs = 60_000, recover 
 }
 
 export async function reconstructGooglePostJob({ operation, queue, jobName = 'GOOGLE_POST_PUBLICATION' }) {
-  if (!operation || !queue?.add || !['QUEUED', 'SCHEDULED'].includes(operation.status) || !operation._id || !Number.isInteger(Number(operation.version)) || Number(operation.version) < 1) return null;
+  if (!operation || operation.operationType !== 'CREATE' || !queue?.add || !['QUEUED', 'SCHEDULED'].includes(operation.status) || !operation._id || !Number.isInteger(Number(operation.version)) || Number(operation.version) < 1) return null;
   const version = Number(operation.version);
   const jobId = `google-post-${operation._id}-${version}`;
   const existing = await queue.getJob?.(jobId);

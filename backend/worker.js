@@ -33,6 +33,61 @@ dotenv.config({ path: fileURLToPath(new URL('./.env', import.meta.url)), quiet: 
 const redis = redisOptions();
 const queueName = jobQueueName();
 
+// Creates one isolated recovery invocation. The pagination cursor belongs to
+// the invocation, so concurrent scheduler runs cannot share or poison it.
+export function createGooglePostRecoveryRunner({
+  googleConnection,
+  redisClient,
+  discover = discoverEligibleGooglePostWorkspaces,
+  dispatch = dispatchWorkspaceRecovery,
+  acquire = acquireRecoveryLock,
+  renew = renewRecoveryLock,
+  release = releaseRecoveryLock,
+  recover = recoverStaleGooglePostOperations,
+  processId = process.pid,
+} = {}) {
+  return async ({ lockLost = () => false } = {}) => {
+    if (!googleConnection) return { status: 'SKIPPED', reasonCode: 'google_not_configured' };
+    const workspaces = [];
+    let afterId;
+    let incomplete = false;
+    for (;;) {
+      if (lockLost()) break;
+      let discovered;
+      try { discovered = await discover({ limit: 50, afterId }); }
+      catch (error) {
+        console.warn('Google Post workspace discovery failed', { errorName: error?.name, code: error?.code ?? 'workspace_discovery_failed' });
+        incomplete = true;
+        break;
+      }
+      if (discovered.error) {
+        console.warn('Google Post workspace discovery page failed', { errorName: discovered.error.name, code: discovered.error.code, afterId: afterId ? String(afterId) : undefined });
+        incomplete = true;
+        break;
+      }
+      workspaces.push(...discovered.workspaces);
+      if (!discovered.hasMore || !discovered.nextAfterId || String(discovered.nextAfterId) === String(afterId)) break;
+      afterId = discovered.nextAfterId;
+    }
+    return dispatch({
+      workspaces,
+      recoverWorkspace: async (workspace) => {
+        if (lockLost()) return { status: 'SKIPPED', reasonCode: 'recovery_lock_lost' };
+        const token = `${processId}:${workspace}:${Date.now()}`;
+        const key = `technovahub:google-post-recovery:${workspace}`;
+        if (!await acquire(redisClient, key, token)) return { status: 'SKIPPED', reasonCode: 'workspace_recovery_locked' };
+        let workspaceLockLost = false;
+        const heartbeat = setInterval(async () => { try { if (!await renew(redisClient, key, token)) workspaceLockLost = true; } catch { workspaceLockLost = true; } }, 40_000);
+        heartbeat.unref?.();
+        try { return await recover({ workspaceId: workspace, connectionService: googleConnection, lockLost: () => workspaceLockLost }); }
+        finally { clearInterval(heartbeat); await release(redisClient, key, token).catch(() => {}); }
+      },
+      incomplete,
+      nextAfterId: incomplete || lockLost() ? afterId : undefined,
+    });
+  };
+}
+
 if (!redis) {
   console.error('REDIS_URL is required for the worker.');
   process.exitCode = 1;
@@ -60,46 +115,7 @@ if (!redis) {
     const googleConfig = readGoogleConfig();
     const googleConnection = googleConfig ? createGoogleConnectionService(googleConfig) : null;
     const redisClient = await queue.getBackend().client;
-    const recoverAllGooglePostWorkspaces = async ({ lockLost = () => false } = {}) => {
-      if (!googleConnection) return { status: 'SKIPPED', reasonCode: 'google_not_configured' };
-      const workspaces = [];
-      let afterId = recoveryAfterId;
-      let incomplete = false;
-      for (;;) {
-        if (lockLost()) break;
-        let discovered;
-        try { discovered = await discoverEligibleGooglePostWorkspaces({ limit: 50, afterId }); }
-        catch (error) {
-          console.warn('Google Post workspace discovery failed', { errorName: error?.name, code: error?.code ?? 'workspace_discovery_failed' });
-          incomplete = true;
-          break;
-        }
-        if (discovered.error) {
-          console.warn('Google Post workspace discovery page failed', { errorName: discovered.error.name, code: discovered.error.code, afterId: afterId ? String(afterId) : undefined });
-          incomplete = true;
-          break;
-        }
-        workspaces.push(...discovered.workspaces);
-        if (!discovered.hasMore || !discovered.nextAfterId || String(discovered.nextAfterId) === String(afterId)) break;
-        afterId = discovered.nextAfterId;
-        recoveryAfterId = afterId;
-      }
-      recoveryAfterId = incomplete || lockLost() ? afterId : undefined;
-      return dispatchWorkspaceRecovery({
-        workspaces,
-        recoverWorkspace: async (workspace) => {
-          if (lockLost()) return { status: 'SKIPPED', reasonCode: 'recovery_lock_lost' };
-          const token = `${process.pid}:${workspace}:${Date.now()}`;
-          const key = `technovahub:google-post-recovery:${workspace}`;
-          if (!await acquireRecoveryLock(redisClient, key, token)) return { status: 'SKIPPED', reasonCode: 'workspace_recovery_locked' };
-          let workspaceLockLost = false;
-          const heartbeat = setInterval(async () => { try { if (!await renewRecoveryLock(redisClient, key, token)) workspaceLockLost = true; } catch { workspaceLockLost = true; } }, 40_000);
-          heartbeat.unref?.();
-          try { return await recoverStaleGooglePostOperations({ workspaceId: workspace, connectionService: googleConnection, queue, lockLost: () => workspaceLockLost }); }
-          finally { clearInterval(heartbeat); await releaseRecoveryLock(redisClient, key, token).catch(() => {}); }
-        },
-      });
-    };
+    const recoverAllGooglePostWorkspaces = createGooglePostRecoveryRunner({ googleConnection, redisClient, recover: (options) => recoverStaleGooglePostOperations({ ...options, queue }) });
     const postRecoveryScheduler = googleConnection ? startGooglePostRecoveryScheduler({ recover: recoverAllGooglePostWorkspaces, redis: redisClient }) : null;
     const generationService = createGooglePostGenerationService({ gemini: ai, businessContextLoader: createGooglePostProfileContextLoader({ connectionService: googleConnection, profileClient: googleBusinessProfileClient }) });
     const postGenerationScheduler = startGooglePostGenerationScheduler({ run: () => runWeeklyGooglePostGeneration({ gemini: ai, redis: redisClient, generationService }) });
@@ -223,9 +239,13 @@ if (!redis) {
     const shutdown = async () => { postRecoveryScheduler?.stop(); postGenerationScheduler?.stop(); await worker.close(); await closeJobQueue(); await disconnectDatabase(); };
     process.on('SIGTERM', shutdown); process.on('SIGINT', shutdown);
   };
-  run().catch(async (error) => {
-    console.error('Worker startup failed', { name: error.name, code: error.code });
-    process.exitCode = 1;
-    await Promise.allSettled([closeJobQueue(), disconnectDatabase()]);
-  });
+  // Keep importing this module side-effect free for worker-level tests and
+  // diagnostics; the production `node worker.js` entry point still runs it.
+  if (fileURLToPath(import.meta.url) === process.argv[1]) {
+    run().catch(async (error) => {
+      console.error('Worker startup failed', { name: error.name, code: error.code });
+      process.exitCode = 1;
+      await Promise.allSettled([closeJobQueue(), disconnectDatabase()]);
+    });
+  }
 }

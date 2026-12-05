@@ -46,6 +46,7 @@ export async function publishGooglePostOperation({
   enqueueRetry = enqueueGooglePostPublicationRetry,
   enqueueReconciliation = enqueueGooglePostPublicationReconciliation,
   notify = notifySafely,
+  allowManual = false,
   now = new Date(),
 }) {
   if (!mongoose.isObjectIdOrHexString(operationId) || !mongoose.isObjectIdOrHexString(workspaceId)) return { status: 'BLOCKED', reasonCode: 'invalid_operation' };
@@ -70,7 +71,9 @@ export async function publishGooglePostOperation({
     && Number.isFinite(consentAcceptedAt.getTime())
     && consentAcceptedAt <= now
     && !settings.consentRevokedAt;
-  if (!link || !draft || !connection || !settings?.automaticPostsEnabled || settings.postMode !== 'AUTOMATIC' || !validConsent || draft.status === 'REJECTED' || draft.approvalStatus === 'REJECTED') {
+  const automaticEligible = settings?.automaticPostsEnabled && settings.postMode === 'AUTOMATIC' && validConsent;
+  const manualEligible = allowManual === true && op.operationType === 'MANUAL_CREATE' && draft?.approvalStatus === 'APPROVED';
+  if (!link || !draft || !connection || (!automaticEligible && !manualEligible) || draft.status === 'REJECTED' || draft.approvalStatus === 'REJECTED') {
     await GooglePostPublicationOperation.updateOne({ _id: op._id, status: 'PUBLISHING', version: expectedVersion }, { $set: { status: 'BLOCKED', errorReason: 'eligibility_failed' } });
     await synchronizeScheduledAction({ operation: op, status: 'BLOCKED', errorReason: 'eligibility_failed' });
     return { status: 'BLOCKED', reasonCode: 'eligibility_failed' };

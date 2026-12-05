@@ -9,6 +9,10 @@ export async function rescheduleGooglePostOperation({ operationId, workspaceId, 
   if (!before) return { status: 'BLOCKED', reasonCode: 'operation_not_reschedulable' };
   const current = await GooglePostPublicationOperation.findOneAndUpdate({ _id: operationId, workspace: workspaceId, version: before.version, status: { $in: activeStatuses } }, { $inc: { version: 1 }, $set: { scheduledAt: date, status: 'SCHEDULED', queueJobId: null } }, { new: true }).lean();
   if (!current) return { status: 'DUPLICATE', reasonCode: 'reschedule_race' };
+  if (before.operationType === 'MANUAL_CREATE') {
+    await GooglePostPublicationOperation.updateOne({ _id: current._id, version: current.version }, { $set: { errorReason: null } });
+    return { status: 'RESCHEDULED', version: current.version, queueJobId: null, manualAuthorizationRequired: true };
+  }
   const action = await ScheduledAction.findOneAndUpdate({ resourceId: String(operationId), workspace: workspaceId, actionType: 'GOOGLE_POST_PUBLICATION', status: { $in: activeStatuses } }, { $set: { scheduledAt: date, timezone, status: 'SCHEDULED', operationVersion: current.version, queueJobId: null } }, { new: true }).lean();
   if (!action) return { status: 'BLOCKED', reasonCode: 'scheduled_action_missing', version: current.version };
   const q = queue || await getJobQueue();
@@ -28,6 +32,10 @@ export async function rescheduleGooglePostOperation({ operationId, workspaceId, 
 export async function cancelGooglePostOperation({ operationId, workspaceId, queue }) {
   const current = await GooglePostPublicationOperation.findOneAndUpdate({ _id: operationId, workspace: workspaceId, status: { $in: activeStatuses } }, { $inc: { version: 1 }, $set: { status: 'BLOCKED', errorReason: 'cancelled', queueJobId: null } }, { new: true }).lean();
   if (!current) return null;
+  if (current.operationType === 'MANUAL_CREATE') {
+    await ScheduledAction.updateOne({ resourceId: String(operationId), workspace: workspaceId, actionType: 'GOOGLE_POST_PUBLICATION' }, { $set: { status: 'CANCELLED', operationVersion: current.version, queueJobId: null } });
+    return current;
+  }
   const actionBeforeCancel = await ScheduledAction.findOne({ resourceId: String(operationId), workspace: workspaceId, actionType: 'GOOGLE_POST_PUBLICATION', status: { $in: activeStatuses } }).select('queueJobId').lean();
   await ScheduledAction.updateOne({ resourceId: String(operationId), workspace: workspaceId, actionType: 'GOOGLE_POST_PUBLICATION', status: { $in: activeStatuses } }, { $set: { status: 'CANCELLED', operationVersion: current.version, queueJobId: null } });
   const q = queue || await getJobQueue();
