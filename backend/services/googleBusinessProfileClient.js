@@ -33,8 +33,22 @@ export const googleBusinessProfileClient = {
     const api = google.mybusinessbusinessinformation({ version: 'v1', auth: authorization(accessToken) });
     const { data } = await api.locations.get({
       name: `locations/${String(locationId).replace(/^locations\//, '')}`,
-      readMask: 'title,categories,storefrontAddress,serviceArea,profile.description,serviceItems,websiteUri',
+      readMask: 'title,categories,storefrontAddress,serviceArea,profile.description,serviceItems,websiteUri,phoneNumbers',
     }, requestOptions);
     return data;
+  },
+
+  async updateLocation(accessToken, locationId, profile, updateMask) {
+    const api = google.mybusinessbusinessinformation({ version: 'v1', auth: authorization(accessToken) });
+    try {
+      const { data } = await api.locations.patch({
+        name: `locations/${String(locationId).replace(/^locations\//, '')}`,
+        updateMask: updateMask.join(','),
+        requestBody: profile,
+      }, requestOptions);
+      return { data };
+    } catch (error) {
+      return { providerError: error };
+    }
   },
 };

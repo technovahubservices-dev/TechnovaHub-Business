@@ -6,6 +6,7 @@ import { createGoogleDirectoryController } from '../controllers/googleDirectoryC
 import { createGooglePostsController, listPostBusinesses } from '../controllers/googlePostsController.js';
 import { createGoogleReviewsController } from '../controllers/googleReviewsController.js';
 import { createGooglePhotosController } from '../controllers/googlePhotosController.js';
+import { createGoogleProfileController } from '../controllers/googleProfileController.js';
 import { createGoogleAnalyticsController } from '../controllers/googleAnalyticsController.js';
 import { createGoogleReviewSyncController, createGoogleReviewSyncOneController } from '../controllers/googleReviewSyncController.js';
 import { createGoogleReviewSyncHistoryController } from '../controllers/googleReviewSyncHistoryController.js';
@@ -29,6 +30,7 @@ export default function createGoogleRoutes(jwtConfig, googleConfig, googleClient
   const reviewSyncOne = connection && createGoogleReviewSyncOneController(connection, reviewsClient);
   const syncHistory = createGoogleReviewSyncHistoryController();
   const photos = connection && createGooglePhotosController(connection, photosClient);
+  const profile = connection && createGoogleProfileController(connection, profileClient);
   const analytics = connection && createGoogleAnalyticsController(connection, analyticsClient);
   const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 5 * 1024 * 1024, files: 1, fields: 1, parts: 2 } }).single('file');
   const parsePhoto = (req, res, next) => upload(req, res, (error) => error ? res.status(400).json({ error: error.code === 'LIMIT_FILE_SIZE' ? 'Image must be no larger than 5 MB.' : 'Invalid multipart upload.' }) : next());
@@ -68,6 +70,7 @@ export default function createGoogleRoutes(jwtConfig, googleConfig, googleClient
   router.post('/photos', authenticate, reviewsTenant, parsePhoto, photos?.upload ?? disabled);
   router.delete('/photos/:mediaId', authenticate, reviewsTenant, photos?.remove ?? disabled);
   router.patch('/photos/:mediaId', authenticate, reviewsTenant, photos?.update ?? disabled);
+  router.patch(`${location}/profile`, authenticate, owner, profile?.update ?? disabled);
   router.get('/analytics/overview', authenticate, reviewsTenant, analytics?.overview ?? disabled);
   router.get('/analytics/timeseries', authenticate, reviewsTenant, analytics?.timeseries ?? disabled);
   router.get('/analytics/search-keywords', authenticate, reviewsTenant, analytics?.keywords ?? disabled);

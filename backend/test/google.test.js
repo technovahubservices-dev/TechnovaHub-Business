@@ -11,6 +11,7 @@ import GoogleConnection from '../models/GoogleConnection.js';
 import User from '../models/User.js';
 import createGoogleRoutes from '../routes/googleRoutes.js';
 import { googleBusinessProfileClient } from '../services/googleBusinessProfileClient.js';
+import { parseProfileUpdate } from '../controllers/googleProfileController.js';
 import { createGoogleOAuthClient, GOOGLE_SCOPE } from '../services/googleOAuthClient.js';
 import { decryptToken, encryptToken } from '../utils/tokenEncryption.js';
 
@@ -43,7 +44,20 @@ test('Business Profile SDK uses v1 endpoints, authorization headers, and restric
   assert.deepEqual({ ...account.params }, { pageSize: 2, pageToken: 'next-account', fields: 'accounts(name,accountName),nextPageToken' });
   assert.deepEqual({ ...location.params }, { pageSize: 4, pageToken: 'next-location', readMask: 'name,title,storefrontAddress', fields: 'locations(name,title,storefrontAddress),nextPageToken' });
   assert.equal(String(locationDetails.url), 'https://mybusinessbusinessinformation.googleapis.com/v1/locations/456');
-  assert.equal(locationDetails.params.readMask, 'title,categories,storefrontAddress,serviceArea,profile.description,serviceItems,websiteUri');
+  assert.equal(locationDetails.params.readMask, 'title,categories,storefrontAddress,serviceArea,profile.description,serviceItems,websiteUri,phoneNumbers');
+});
+
+test('Business Information profile updates use the supported patch mask and safe validation', async (t) => {
+  const transport = Object.getPrototypeOf(new google.auth.OAuth2().transporter);
+  const request = t.mock.method(transport, 'request', async ({ params, data, url }) => ({ data: { name: 'locations/456', ...(typeof data === 'string' ? JSON.parse(data) : data) }, params, url }));
+  const parsed = parseProfileUpdate({ confirmed: true, description: 'A better description', websiteUri: 'https://example.test', primaryPhone: '+91 1234567890' });
+  assert.deepEqual(parsed.updateMask, ['profile.description', 'websiteUri', 'phoneNumbers.primaryPhone']);
+  assert.equal(parseProfileUpdate({ confirmed: true, websiteUri: 'http://example.test' }).error, 'Website must be a valid HTTPS URL.');
+  assert.match(parseProfileUpdate({ description: 'x' }).error, /Confirm/);
+  const result = await googleBusinessProfileClient.updateLocation('test-access', 'locations/456', parsed.profile, parsed.updateMask);
+  assert.equal(result.data.name, 'locations/456');
+  assert.equal(String(request.mock.calls[0].arguments[0].url), 'https://mybusinessbusinessinformation.googleapis.com/v1/locations/456');
+  assert.equal(request.mock.calls[0].arguments[0].params.updateMask, 'profile.description,websiteUri,phoneNumbers.primaryPhone');
 });
 
 test('Google configuration and authorization URL use the expected callback, scope, offline access and PKCE', () => {
