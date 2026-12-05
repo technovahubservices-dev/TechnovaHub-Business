@@ -76,6 +76,13 @@ test('Google Post automation normalizes resource names and persists target scope
   assert.match(page, /apiMessage\(error, 'Unable to load publishing history\.'/);
 });
 
+test('server-generated drafts never create an undefined editor URL', async () => {
+  const page = await readFile(new URL('../src/pages/PostsPage.jsx', import.meta.url), 'utf8');
+  assert.match(page, /const id = draft\._id \?\? draft\.id/);
+  assert.match(page, /if \(id\) navigate\(`\/posts\?post=\$\{id\}`\)/);
+  assert.doesNotMatch(page, /navigate\(`\/posts\?post=\$\{draft\._id\}`\)/);
+});
+
 test('Posts automation uses the authoritative selected connection ID', async () => {
   const page = await readFile(new URL('../src/pages/PostsPage.jsx', import.meta.url), 'utf8');
   const panel = await readFile(new URL('../src/components/GooglePostAutomationPanel.jsx', import.meta.url), 'utf8');

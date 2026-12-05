@@ -33,7 +33,11 @@ export function createGooglePostSchedulingController({ connectionService, schedu
           && consentAcceptedAt && Number.isFinite(consentAcceptedAt.getTime()) && consentAcceptedAt <= new Date()
           && !settings.consentRevokedAt;
         const manualSchedule = !automaticEligible;
-        if (manualSchedule && draft.approvalStatus !== 'APPROVED') return res.status(409).json({ error: 'Approve this draft before scheduling it manually.', code: 'draft_not_approved' });
+        // Explicit approval is required for this user-triggered one-time
+        // scheduling endpoint in every mode. The recurring background
+        // scheduler uses scheduleGeneratedDraft directly and remains
+        // consent-gated for automatic drafts.
+        if (draft.approvalStatus !== 'APPROVED') return res.status(409).json({ error: 'Approve this draft before scheduling it.', code: 'draft_not_approved' });
         const idempotencyKey = key(s, draft._id);
         const existing = await GooglePostPublicationOperation.findOne({ idempotencyKey }).lean();
         if (existing) return res.status(200).json({ operation: existing, deduplicated: true });

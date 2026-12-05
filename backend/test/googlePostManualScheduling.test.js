@@ -33,8 +33,8 @@ for (const [name, settings] of [
   });
 }
 
-test('manual scheduling in Automatic mode preserves the consent-gated queued path', async (t) => {
-  t.mock.method(ContentDraft, 'findOne', () => ({ lean: async () => ({ _id: draftId, workspace, googleConnection: connection, accountId: 'account-1', locationId: 'location-1', approvalStatus: 'PENDING' }) }));
+test('approved one-time scheduling in Automatic mode preserves the consent-gated queued path', async (t) => {
+  t.mock.method(ContentDraft, 'findOne', () => ({ lean: async () => ({ _id: draftId, workspace, googleConnection: connection, accountId: 'account-1', locationId: 'location-1', approvalStatus: 'APPROVED' }) }));
   t.mock.method(GooglePostAutomationSettings, 'findOne', () => ({ lean: async () => ({ automaticPostsEnabled: true, postMode: 'AUTOMATIC', consentStatus: 'GRANTED', consentVersion: 'v1', consentAcceptedAt: new Date(Date.now() - 1000), timezone: 'UTC' }) }));
   t.mock.method(GoogleConnection, 'findOne', () => ({ select: () => ({ lean: async () => ({ _id: connection, workspace }) }) }));
   t.mock.method(GoogleLocationLink, 'findOne', () => ({ select: () => ({ lean: async () => ({ _id: 'link', googleConnection: connection }) }) }));

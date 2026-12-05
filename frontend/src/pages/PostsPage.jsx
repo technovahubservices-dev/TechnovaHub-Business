@@ -40,7 +40,7 @@ function DraftList({ drafts, planned }) {
 function ServerDraftList({ drafts }) {
   if (!drafts.length) return null;
   return <div className="table-scroll"><table aria-label="Generated Google Post drafts"><thead><tr><th scope="col">Title</th><th scope="col">Scheduled</th><th scope="col">Status</th><th scope="col">Mode</th></tr></thead><tbody>
-    {drafts.map((draft) => <tr key={draft._id}><td><Link to={`/posts?post=${draft._id}`}>{draft.title || 'Untitled Google Post'}</Link></td><td>{draft.scheduledAt ? formatZonedDateTime(draft.scheduledAt, draft.scheduledTimezone || 'UTC') : 'Not scheduled'}</td><td><Badge tone={draft.approvalStatus === 'REJECTED' || draft.status === 'REJECTED' ? 'warning' : draft.approvalStatus === 'APPROVED' ? 'success' : 'neutral'}>{draft.approvalStatus === 'APPROVED' ? 'Approved' : draft.approvalStatus === 'REJECTED' || draft.status === 'REJECTED' ? 'Rejected' : draft.status || 'DRAFT'}</Badge></td><td><Badge tone="purple">AI generated</Badge></td></tr>)}
+    {drafts.map((draft) => { const id = draft._id ?? draft.id; if (!id) return null; return <tr key={id}><td><Link to={`/posts?post=${id}`}>{draft.title || 'Untitled Google Post'}</Link></td><td>{draft.scheduledAt ? formatZonedDateTime(draft.scheduledAt, draft.scheduledTimezone || 'UTC') : 'Not scheduled'}</td><td><Badge tone={draft.approvalStatus === 'REJECTED' || draft.status === 'REJECTED' ? 'warning' : draft.approvalStatus === 'APPROVED' ? 'success' : 'neutral'}>{draft.approvalStatus === 'APPROVED' ? 'Approved' : draft.approvalStatus === 'REJECTED' || draft.status === 'REJECTED' ? 'Rejected' : draft.status || 'DRAFT'}</Badge></td><td><Badge tone="purple">AI generated</Badge></td></tr>; })}
   </tbody></table></div>;
 }
 
@@ -165,7 +165,7 @@ export default function PostsPage() {
           onEdit={(post) => { setEditing(post); setFeedback(''); navigate('/posts?view=google&edit=google'); }} />}
       </> : <>{!planned && <ServerDraftList drafts={serverDrafts} />}<DraftList key={String(planned)} drafts={visible} planned={planned} /></>}
     </section>
-    {connection?.connected && <GooglePostWeeklyCalendar target={target} connectionId={connectionId} workspaceId={activeWorkspace?.id} onEdit={(draft) => navigate(`/posts?post=${draft._id}`)} />}
+    {connection?.connected && <GooglePostWeeklyCalendar target={target} connectionId={connectionId} workspaceId={activeWorkspace?.id} onEdit={(draft) => { const id = draft._id ?? draft.id; if (id) navigate(`/posts?post=${id}`); }} />}
     <OperationHistory target={target} workspaceId={activeWorkspace?.id} connectionId={connectionId} />
   </>;
 }
