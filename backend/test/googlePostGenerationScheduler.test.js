@@ -36,6 +36,49 @@ test('weekly generation scheduler prevents overlapping runs and can be stopped',
   scheduler.stop();
 });
 
+test('NO_DUE_SLOTS replaces a previous SUCCESS and persists as a valid status', async () => {
+  const updates = [];
+  const settings = { workspace: 'workspace-no-slot', googleConnection: 'connection-no-slot', accountId: 'account-no-slot', locationId: 'location-no-slot', postMode: 'SUGGESTIONS_ONLY', timezone: 'UTC', preferredPostingDays: [1], preferredPostingTimes: ['10:00'] };
+  const result = await runWeeklyGooglePostGeneration({
+    now: new Date('2027-01-04T12:00:00.000Z'),
+    settingsModel: {
+      find: () => ({ sort: () => ({ limit: () => ({ lean: async () => [settings] }) }) }),
+      updateOne: async (filter, update) => { updates.push({ filter, update }); return { acknowledged: true }; },
+    },
+    connectionModel: { findOne: () => ({ select: () => ({ lean: async () => ({ _id: settings.googleConnection, user: 'user-no-slot' }) }) }) },
+    linkModel: { findOne: () => ({ select: () => ({ lean: async () => ({ _id: 'link-no-slot' }) }) }) },
+    generationService: { weekly: async () => [] },
+    redis: { set: async () => 'OK', eval: async () => 1 },
+  });
+  assert.equal(result[0].status, 'NO_DUE_SLOTS');
+  assert.equal(updates.at(-1).update.$set.generationStatus.lastResult, 'NO_DUE_SLOTS');
+  assert.notEqual(updates.at(-1).update.$set.generationStatus.lastResult, 'SUCCESS');
+});
+
+test('scheduler logs structured status persistence failures without sensitive data', async () => {
+  const logs = [];
+  const settings = { workspace: 'workspace-status-error', googleConnection: 'connection-status-error', accountId: 'account-status-error', locationId: 'location-status-error', postMode: 'SUGGESTIONS_ONLY', timezone: 'UTC' };
+  await runWeeklyGooglePostGeneration({
+    settingsModel: {
+      find: () => ({ sort: () => ({ limit: () => ({ lean: async () => [settings] }) }) }),
+      updateOne: async () => { throw Object.assign(new Error('validation failed'), { code: 'VALIDATION_ERROR' }); },
+    },
+    connectionModel: { findOne: () => ({ select: () => ({ lean: async () => ({ _id: settings.googleConnection, user: 'user-status-error' }) }) }) },
+    linkModel: { findOne: () => ({ select: () => ({ lean: async () => ({ _id: 'link-status-error' }) }) }) },
+    generationService: { weekly: async () => [] },
+    redis: { set: async () => 'OK', eval: async () => 1 },
+    logger: { info() {}, warn(message, details) { logs.push({ message, details }); } },
+  });
+  const entry = logs.find(({ message }) => message === 'Google Post generation status persistence failed');
+  assert.ok(entry);
+  assert.equal(entry.details.attemptedStatus, 'NO_DUE_SLOTS');
+  assert.equal(entry.details.workspace, settings.workspace);
+  assert.equal(entry.details.connection, settings.googleConnection);
+  assert.equal(entry.details.locationId, settings.locationId);
+  assert.equal(entry.details.code, 'VALIDATION_ERROR');
+  assert.equal(Object.hasOwn(entry.details, 'token'), false);
+});
+
 test('weekly generation scheduler runs immediately after worker startup for missed-run recovery', async () => {
   let calls = 0;
   const scheduler = startGooglePostGenerationScheduler({ intervalMs: 60_000, run: async () => { calls += 1; } });

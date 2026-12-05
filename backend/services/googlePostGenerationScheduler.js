@@ -107,7 +107,17 @@ export async function runWeeklyGooglePostGeneration({ gemini, redis, logger = co
       try {
         await settingsModel.updateOne(targetFilter, { $set: { generationStatus: { ...status, lastRunAt: runAt, nextExpectedRunAt: new Date(runAt.getTime() + 60 * 60 * 1000), updatedAt: new Date() } } });
       } catch (error) {
-        logger.warn?.('Google Post generation status persistence failed', { workspace, reasonCode: 'status_persist_failed', errorName: error?.name, code: error?.code ?? 'status_persist_failed' });
+        logger.warn?.('Google Post generation status persistence failed', {
+          workspace,
+          connection: settings.googleConnection ? String(settings.googleConnection) : undefined,
+          accountId: settings.accountId ? String(settings.accountId) : undefined,
+          locationId: settings.locationId ? String(settings.locationId) : undefined,
+          attemptedStatus: status.lastResult ?? undefined,
+          reasonCode: 'status_persist_failed',
+          errorName: error?.name,
+          code: error?.code ?? 'status_persist_failed',
+          errorMessage: String(error?.message ?? 'status persistence failed').slice(0, 200),
+        });
       }
     };
     if (!workspace || !settings.googleConnection || !settings.accountId || !settings.locationId) { logger.info?.('Google Post weekly generation skipped', { workspace: workspace || undefined, reasonCode: 'target_incomplete' }); continue; }

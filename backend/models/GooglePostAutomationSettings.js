@@ -15,7 +15,7 @@ const schema = new mongoose.Schema({
   generationStatus: {
     lastRunAt: Date,
     lastSuccessAt: Date,
-    lastResult: { type: String, enum: ['SUCCESS', 'SKIPPED', 'FAILED'] },
+    lastResult: { type: String, enum: ['SUCCESS', 'SKIPPED', 'NO_DUE_SLOTS', 'FAILED'] },
     lastError: String,
     nextExpectedRunAt: Date,
     nextGenerationAt: Date,
