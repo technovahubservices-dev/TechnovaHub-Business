@@ -9,7 +9,7 @@ test('Business Information service sync uses serviceItems metadata read and patc
   await googleBusinessProfileClient.serviceItems('access', 'locations/123');
   await googleBusinessProfileClient.updateServiceItems('access', '123', [{ freeFormServiceItem: { categoryId: 'other', label: { displayName: 'Consulting' } } }]);
   const [read, update] = request.mock.calls.map(({ arguments: [options] }) => options);
-  assert.equal(read.params.readMask, 'serviceItems,metadata');
+  assert.equal(read.params.readMask, 'serviceItems,metadata,categories');
   assert.equal(update.params.updateMask, 'serviceItems');
   assert.deepEqual(update.data.serviceItems[0].freeFormServiceItem.label, { displayName: 'Consulting' });
 });

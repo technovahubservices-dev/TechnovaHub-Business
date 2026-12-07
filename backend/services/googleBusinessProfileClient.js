@@ -42,7 +42,7 @@ export const googleBusinessProfileClient = {
     const api = google.mybusinessbusinessinformation({ version: 'v1', auth: authorization(accessToken) });
     const { data } = await api.locations.get({
       name: `locations/${String(locationId).replace(/^locations\//, '')}`,
-      readMask: 'serviceItems,metadata',
+      readMask: 'serviceItems,metadata,categories',
     }, requestOptions);
     return data;
   },

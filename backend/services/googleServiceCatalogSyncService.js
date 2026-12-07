@@ -1,14 +1,26 @@
 const transientStatus = (error) => [408, 429, 500, 502, 503, 504].includes(Number(error?.response?.status));
 const labelOf = (item) => item?.freeFormServiceItem?.label?.displayName || item?.structuredServiceItem?.service?.displayName || '';
 const normalize = (value) => String(value || '').trim().toLocaleLowerCase();
+const providerErrorDetails = (error) => {
+  const response = error?.response;
+  const body = response?.data?.error || response?.data;
+  const status = Number(response?.status || body?.code || 0) || null;
+  const code = body?.status || body?.reason || error?.code || null;
+  const message = body?.message || error?.message || 'Google rejected the service update.';
+  const details = Array.isArray(body?.details) ? body.details.map((detail) => detail?.reason || detail?.fieldViolations?.map((violation) => violation?.description).filter(Boolean).join('; ')).filter(Boolean).join('; ') : '';
+  return { status, code: code ? String(code).slice(0, 80) : null, message: String(message).replace(/\s+/g, ' ').slice(0, 300), details: details.slice(0, 300) };
+};
+const googleCategoryId = (location, existing) => {
+  const primary = location?.categories?.primaryCategory?.name || location?.categories?.primaryCategory?.categoryId;
+  const existingCategory = existing.find((item) => item?.freeFormServiceItem?.categoryId)?.freeFormServiceItem?.categoryId;
+  const value = primary || existingCategory;
+  if (!value) return null;
+  const id = String(value).replace(/^categories\//, '').trim();
+  return /^gcid:[A-Za-z0-9_.:-]+$/.test(id) ? id : null;
+};
 
 export class GoogleServiceSyncError extends Error {
   constructor(code, message, status = 502) { super(message); this.code = code; this.status = status; }
-}
-
-function categoryId(category) {
-  const value = String(category || '').trim();
-  return value || 'other';
 }
 
 export async function syncServiceToGoogleLocation({ service, locationId, connectionService, profileClient, userId, workspaceId, link, logger = console }) {
@@ -22,13 +34,18 @@ export async function syncServiceToGoogleLocation({ service, locationId, connect
     const target = normalize(service.name);
     const found = existing.some((item) => normalize(labelOf(item)) === target);
     if (!found) {
-      const item = { freeFormServiceItem: { categoryId: categoryId(service.category), label: { displayName: service.name } } };
+      const category = googleCategoryId(current, existing);
+      if (!category) {
+        logger.warn?.('Google service synchronization skipped: no valid Google category ID', { operation: 'locations.patch.serviceItems', workspaceId: String(workspaceId), locationId: String(locationId), reason: 'primary_category_unavailable' });
+        return { status: 'FAILED', locationId, locationResource: link.locationResource, error: 'Google primary category could not be resolved to a valid category ID for this location.' };
+      }
+      const item = { isOffered: true, freeFormServiceItem: { categoryId: category, label: { displayName: service.name } } };
       if (service.description) item.freeFormServiceItem.label.description = service.description;
       await profileClient.updateServiceItems(access, locationId, [...existing, item]);
     }
     current = await profileClient.serviceItems(access, locationId);
     const verified = (current?.serviceItems ?? []).some((item) => normalize(labelOf(item)) === target);
-    if (!verified) throw new GoogleServiceSyncError('google_update_unconfirmed', 'Google did not confirm the service list update.');
+    if (!verified) throw new GoogleServiceSyncError('google_update_unconfirmed', 'Google accepted the update but the service was not present in the verification response.');
     return { status: 'SYNCED', locationId, locationResource: link.locationResource, alreadyPresent: found, syncedAt: new Date().toISOString() };
   };
 
@@ -42,6 +59,17 @@ export async function syncServiceToGoogleLocation({ service, locationId, connect
     lastError = result?.providerError;
     if (!transientStatus(lastError) || attempt === 1) break;
   }
-  logger.warn?.('Google service synchronization failed', { workspaceId: String(workspaceId), locationResource: link.locationResource, code: lastError?.response?.status || lastError?.code || 'provider_error' });
-  return { status: 'FAILED', locationId, locationResource: link.locationResource, error: 'Google did not confirm this service synchronization.' };
+  const details = providerErrorDetails(lastError);
+  logger.warn?.('Google service synchronization failed', {
+    operation: 'locations.patch.serviceItems',
+    workspaceId: String(workspaceId),
+    locationId: String(locationId),
+    locationResource: link.locationResource,
+    httpStatus: details.status,
+    googleCode: details.code,
+    googleMessage: details.message,
+    detail: details.details,
+  });
+  const actionable = details.status ? `Google rejected the service update (${details.status}${details.code ? ` ${details.code}` : ''}): ${details.message}${details.details ? ` ${details.details}` : ''}` : `Google service synchronization failed: ${details.message}`;
+  return { status: 'FAILED', locationId, locationResource: link.locationResource, error: actionable.slice(0, 500), errorCode: details.code, httpStatus: details.status };
 }
