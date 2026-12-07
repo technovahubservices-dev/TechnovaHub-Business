@@ -1,4 +1,4 @@
-/* eslint-disable react-hooks/set-state-in-effect, react-hooks/immutability */
+/* eslint-disable react-hooks/set-state-in-effect */
 import { useEffect, useState } from 'react';
 import { CalendarClock, FileText, Pencil, Plus, Trash2 } from 'lucide-react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
@@ -163,15 +163,18 @@ export default function PostsPage() {
     setTarget(restored || { business: null, account: null, location: null });
   }, [activeWorkspace?.id, connectionId]);
   useEffect(() => { if (!postId || draft) { setServerDraft(null); return undefined; } let active = true; googlePostAutomationApi.getDraft(postId, { businessId: activeWorkspace?.id }).then(({ draft: value }) => { if (active) setServerDraft(value); }).catch(() => { if (active) setServerDraft(null); }); return () => { active = false; }; }, [postId, draft, activeWorkspace?.id]);
+  const targetBusinessId = target?.business?.id;
+  const targetAccountId = target?.account?.id;
+  const targetLocationId = target?.location?.id;
   useEffect(() => {
-    if (!activeWorkspace?.id || !connectionId || !targetComplete(target)) { setServerDrafts([]); return undefined; }
+    if (!activeWorkspace?.id || !connectionId || !targetBusinessId || !targetAccountId || !targetLocationId) { setServerDrafts([]); return undefined; }
     let active = true;
     let inFlight = false;
     const loadServerDrafts = async () => {
       if (inFlight) return;
       inFlight = true;
       try {
-        const { drafts: values } = await googlePostAutomationApi.drafts({ businessId: activeWorkspace.id, connectionId, accountId: googleId(target.account), locationId: googleId(target.location) });
+        const { drafts: values } = await googlePostAutomationApi.drafts({ businessId: activeWorkspace.id, connectionId, accountId: googleId({ id: targetAccountId }), locationId: googleId({ id: targetLocationId }) });
         if (active) setServerDrafts(Array.isArray(values) ? values : []);
       } catch {
         if (active) setServerDrafts([]);
@@ -181,7 +184,7 @@ export default function PostsPage() {
     const timer = setInterval(loadServerDrafts, 30_000);
     timer.unref?.();
     return () => { active = false; clearInterval(timer); };
-  }, [activeWorkspace?.id, connectionId, target?.account?.id, target?.location?.id]);
+  }, [activeWorkspace?.id, connectionId, targetBusinessId, targetAccountId, targetLocationId]);
 
   function updateTarget(next) {
     setTarget(next);

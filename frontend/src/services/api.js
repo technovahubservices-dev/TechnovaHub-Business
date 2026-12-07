@@ -123,6 +123,26 @@ export const googlePostAutomationApi = {
   rescheduleOneTimeSchedule: async (id, input) => (await api.post(`/google-post-one-time-schedules/${id}/reschedule`, input)).data,
 };
 
+export const catalogApi = {
+  list: async (kind, signal) => (await api.get('/catalog', { params: kind ? { kind } : {}, signal })).data,
+  create: async (input) => (await api.post('/catalog', input)).data,
+  update: async (id, input) => (await api.patch(`/catalog/${id}`, input)).data,
+  remove: async (id) => api.delete(`/catalog/${id}`),
+};
+export const managementApi = {
+  enquiries: async (signal) => (await api.get('/management/enquiries', { signal })).data,
+  createEnquiry: async (input) => (await api.post('/management/enquiries', input)).data,
+  updateEnquiry: async (id, status) => (await api.patch(`/management/enquiries/${id}`, { status })).data,
+  tasks: async (signal) => (await api.get('/management/tasks', { signal })).data,
+  createTask: async (input) => (await api.post('/management/tasks', input)).data,
+  updateTask: async (id, status) => (await api.patch(`/management/tasks/${id}`, { status })).data,
+};
+export const seoApi = { list: async (signal) => (await api.get('/seo/audits', { signal })).data, run: async (url) => (await api.post('/seo/audits', { url })).data };
+export const reportsApi = { list: async (signal) => (await api.get('/reports', { signal })).data, generate: async (month) => (await api.post('/reports', { month })).data };
+export const attributesApi = { get: async (locationId, signal) => (await api.get('/attributes', { params: { locationId }, signal })).data, update: async (locationId, values) => (await api.patch('/attributes', { locationId, values })).data };
+export const checklistApi = { list: async (signal) => (await api.get('/checklist', { signal })).data, update: async (id, input) => (await api.patch(`/checklist/${id}`, input)).data };
+export const restaurantRetailApi = { menus: async (locationId, signal) => (await api.get('/restaurant-retail/menus', { params: { locationId }, signal })).data, createMenu: async (input) => (await api.post('/restaurant-retail/menus', input)).data, updateMenu: async (id, input) => (await api.patch(`/restaurant-retail/menus/${id}`, input)).data, retail: async (locationId, signal) => (await api.get('/restaurant-retail/retail', { params: { locationId }, signal })).data, updateRetail: async (input) => (await api.patch('/restaurant-retail/retail', input)).data };
+
 export async function countGoogleLocations(params, signal) {
   const locations = new Set();
   const cursors = new Set();

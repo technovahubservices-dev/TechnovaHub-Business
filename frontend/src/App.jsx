@@ -17,6 +17,12 @@ import ReviewsPage from './pages/ReviewsPage';
 import PhotosPage from './pages/PhotosPage';
 import AnalyticsPage from './pages/AnalyticsPage';
 import SettingsPage from './pages/SettingsPage';
+import CatalogPage from './pages/CatalogPage';
+import ManagementPage from './pages/ManagementPage';
+import SeoReportsPage from './pages/SeoReportsPage';
+import AttributesPage from './pages/AttributesPage';
+import ChecklistPage from './pages/ChecklistPage';
+import RestaurantRetailPage from './pages/RestaurantRetailPage';
 import './App.css';
 
 const DashboardPage = lazy(() => import('./pages/DashboardPage'));
@@ -72,6 +78,12 @@ export default function App() {
       <Route path="ai-studio" element={<AiStudioPage />} />
       <Route path="calendar" element={<CalendarPage />} />
       <Route path="settings" element={<SettingsPage />} />
+      <Route path="catalog" element={<CatalogPage />} />
+      <Route path="management" element={<ManagementPage />} />
+      <Route path="seo-reports" element={<SeoReportsPage />} />
+      <Route path="attributes" element={<AttributesPage />} />
+      <Route path="checklist" element={<ChecklistPage />} />
+      <Route path="restaurant-retail" element={<RestaurantRetailPage />} />
       <Route path="*" element={<MissingPage />} />
     </Route>
   </Routes></AuthProvider></BrowserRouter>;

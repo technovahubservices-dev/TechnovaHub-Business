@@ -7,7 +7,7 @@ import { Field, Notice } from './ui';
 
 function complete(target) { return Boolean(target?.business?.id && googleId(target.account) && googleId(target.location)); }
 
-export default function BusinessProfileEditor({ target, setTarget, selectedConnectionId }) {
+export default function BusinessProfileEditor({ target, setTarget, selectedConnectionId, onProfileLoaded }) {
   const scope = JSON.stringify([target?.business?.id, target?.account?.id, target?.location?.id, selectedConnectionId]);
   const [profile, setProfile] = useState(null);
   const [loadedScope, setLoadedScope] = useState('');
@@ -19,12 +19,13 @@ export default function BusinessProfileEditor({ target, setTarget, selectedConne
     googleApi.location(target, selectedConnectionId, controller.signal).then(({ location }) => {
       if (controller.signal.aborted) return;
       setProfile({ scope, location });
+      onProfileLoaded?.(location);
       setLoadedScope(scope);
       setForm({ description: location?.profile?.description ?? '', websiteUri: location?.websiteUri ?? '', primaryPhone: location?.phoneNumbers?.primaryPhone ?? '' });
       setState({ loading: false, saving: false, message: null });
     }).catch((error) => { if (!controller.signal.aborted) { setLoadedScope(scope); setState({ loading: false, saving: false, message: { tone: 'error', text: apiMessage(error, 'Unable to load the selected profile.') } }); } });
     return () => controller.abort();
-  }, [target, selectedConnectionId, scope]);
+  }, [target, selectedConnectionId, scope, onProfileLoaded]);
   async function save(event) {
     event.preventDefault();
     if (!complete(target) || !selectedConnectionId) return;

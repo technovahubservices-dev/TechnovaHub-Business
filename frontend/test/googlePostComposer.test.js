@@ -114,7 +114,7 @@ test('Posts page refreshes scoped server drafts periodically and cleans up the t
   const page = await readFile(new URL('../src/pages/PostsPage.jsx', import.meta.url), 'utf8');
   assert.match(page, /setInterval\(loadServerDrafts, 30_000\)/);
   assert.match(page, /clearInterval\(timer\)/);
-  assert.match(page, /businessId: activeWorkspace\.id, connectionId, accountId: googleId\(target\.account\), locationId: googleId\(target\.location\)/);
+  assert.match(page, /businessId: activeWorkspace\.id, connectionId, accountId: googleId\(\{ id: targetAccountId \}\), locationId: googleId\(\{ id: targetLocationId \}\)/);
   assert.match(page, /if \(inFlight\) return/);
 });
 

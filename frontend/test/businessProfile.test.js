@@ -15,3 +15,16 @@ test('profile API route is location-scoped and uses the selected connection', ()
   assert.match(source, /businesses\/\$\{target\.business\.id\}\/accounts/);
   assert.match(source, /params: \{ connectionId \}/);
 });
+
+test('business profiles page links to the scoped location manager for supported edits', () => {
+  const source = fs.readFileSync(new URL('../src/pages/BusinessProfilesPage.jsx', import.meta.url), 'utf8');
+  assert.match(source, /Open location manager/);
+  assert.match(source, /to="\/locations"/);
+});
+
+test('verified profile facts expose read-only fields returned by the Business Information API', () => {
+  const source = fs.readFileSync(new URL('../src/components/BusinessProfileFacts.jsx', import.meta.url), 'utf8');
+  assert.match(source, /Categories/);
+  assert.match(source, /Service area/);
+  assert.match(source, /Hours, attributes, appointment links/);
+});

@@ -1,0 +1,7 @@
+import { useCallback, useEffect, useState } from 'react';
+import { PageHeading, Notice, Badge } from '../components/ui';
+import { checklistApi } from '../services/api';
+export default function ChecklistPage() { const [data,setData]=useState({items:[],summary:{}}); const [error,setError]=useState('');
+ const load=useCallback(async()=>{try{setData(await checklistApi.list());}catch(e){setError(e.response?.data?.error||'Unable to load checklist.');}},[]); useEffect(()=>{const timer=setTimeout(()=>load(),0);return()=>clearTimeout(timer);},[load]);
+ async function update(item,status){try{await checklistApi.update(item._id,{status});load();}catch(e){setError(e.response?.data?.error||'Unable to update checklist.');}}
+ return <section><PageHeading title="Business readiness checklist" description="Track applicable Google-integrated, internal and manual work." />{error&&<Notice tone="error">{error}</Notice>}<div className="card"><strong>{data.summary.completed||0} of {data.summary.applicable||0} applicable items complete ({data.summary.percentage||0}%)</strong></div><div className="stack-list">{data.items.map(item=><article className="card" key={item._id}><div className="split-row"><div><h3>{item.title}</h3><Badge>{item.classification}</Badge></div><select value={item.status} onChange={e=>update(item,e.target.value)}><option>PENDING</option><option>IN_PROGRESS</option><option>COMPLETED</option><option>DISMISSED</option></select></div></article>)}</div></section>; }
