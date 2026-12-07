@@ -3,6 +3,7 @@ import { ConnectionResolutionError, resolveWorkspaceConnection } from '../servic
 import GoogleConnection from '../models/GoogleConnection.js';
 import WorkspaceMembership from '../models/WorkspaceMembership.js';
 import Business from '../models/Business.js';
+import { hasLinkedGoogleLocation } from '../middleware/tenantMiddleware.js';
 
 const connectionErrors = {
   busy: [409, 'A Google connection operation is in progress. Try again shortly.'],
@@ -82,11 +83,32 @@ export function createGoogleDirectoryController(connection, profile = googleBusi
     };
   }
 
+  async function location(req, res) {
+    if (!isGoogleId(req.params.accountId) || !isGoogleId(req.params.locationId)) return res.status(400).json({ error: 'Choose a valid Google account and location.' });
+    let selected;
+    try { selected = await resolveWorkspaceConnection({ userId: req.user._id, workspaceId: req.tenant?.businessId, connectionId: req.query.connectionId }); }
+    catch (error) { if (error instanceof ConnectionResolutionError) return res.status(error.status).json({ error: error.message, code: error.code }); throw error; }
+    if (!await hasLinkedGoogleLocation(req.tenant?.businessId, req.user._id, req.params.accountId, req.params.locationId)) return res.status(409).json({ error: 'The selected Google location is not linked to this business.', code: 'location_not_linked' });
+    let result;
+    try {
+      const data = await connection.withAccessToken(req.user._id, (access) => profile.location(access, req.params.locationId), { workspace: selected.workspaceId, connectionId: selected.connectionId });
+      if (data?.connectionStatus) return sendConnectionError(res, data.connectionStatus);
+      if (data?.providerError) return upstreamError(res, data.providerError);
+      result = { data };
+    } catch (error) {
+      return upstreamError(res, error);
+    }
+    if (result.connectionStatus) return sendConnectionError(res, result.connectionStatus);
+    if ('providerError' in result) return upstreamError(res, result.providerError);
+    return res.json({ location: result.data, connectionId: selected.connectionId });
+  }
+
   return {
     connections,
     accounts: list('accounts', 20, (account) => ({ id: account.name, name: account.accountName || null })),
     locations: list('locations', 100, (location) => ({
       id: location.name, name: location.title || null, address: addressLabel(location.storefrontAddress),
     })),
+    location,
   };
 }

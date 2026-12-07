@@ -55,6 +55,7 @@ export default function createGoogleRoutes(jwtConfig, googleConfig, googleClient
   router.post(`${location}/relink`, authenticate, owner, posts?.relink ?? disabled);
   router.delete(`${location}/link`, authenticate, owner, posts?.unlink ?? disabled);
   router.get(`${location}/posts`, authenticate, tenant, posts?.list ?? disabled);
+  router.get(location, authenticate, tenant, directory?.location ?? disabled);
   router.post(`${location}/posts`, authenticate, tenant, posts?.create ?? disabled);
   router.patch(`${location}/posts/:postId`, authenticate, tenant, posts?.update ?? disabled);
   router.delete(`${location}/posts/:postId`, authenticate, tenant, posts?.remove ?? disabled);
