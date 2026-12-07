@@ -453,6 +453,19 @@ td:first-child a:hover { text-decoration: underline; }
   .post-weekday-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); }
   .post-automation-options { grid-template-columns: 1fr; }
 }
+.post-operations .badge { border-radius: 999px; }
+.post-operations .detail-text { line-height: 1.45; }
+.post-operations .table-tools .button { min-height: 30px; }
+.post-automation-panel .activity-list { margin-top: 2px; padding: 10px 12px; background: #fbfaff; border: 1px solid #ebe7f5; border-radius: 10px; }
+.post-automation-panel .activity-list .inline-title { padding: 8px 0; border-bottom: 1px solid #eeeaf6; }
+.post-automation-panel .activity-list .inline-title:last-child { border-bottom: 0; }
+@media (max-width: 520px) {
+  .post-automation-heading .badge { align-self: flex-start; }
+  .post-scheduler-heading { align-items: flex-start; flex-direction: column; }
+  .post-scheduler-grid { grid-template-columns: 1fr 1fr; }
+  .post-operations .table-top { align-items: flex-start; flex-direction: column; }
+  .post-operations .table-top .badge { align-self: flex-start; }
+}
 @media (max-width: 520px) {
   .post-automation-heading { align-items: flex-start; flex-direction: column; gap: 9px; }
   .post-automation-fields { grid-template-columns: 1fr; gap: 12px; }
@@ -478,4 +491,51 @@ td:first-child a:hover { text-decoration: underline; }
   .post-time-display { grid-column: 1 / 5; grid-row: 2; padding-top: 2px; }
   .post-time-remove { grid-column: 5; grid-row: 1; }
   .post-time-remove { width: 30px; min-width: 30px; }
+}
+
+/* Posts workspace refinement: stronger hierarchy without changing behavior. */
+.post-automation-panel {
+  position: relative;
+  gap: 20px;
+  padding: clamp(18px, 2.4vw, 28px);
+  background: linear-gradient(145deg, #fff 0%, #fcfbff 100%);
+  border-color: #e5e0f5;
+  box-shadow: 0 10px 28px #49328a0b;
+}
+.post-automation-heading { padding-bottom: 18px; border-bottom-color: #e8e4f3; }
+.post-automation-heading h2 { font-size: clamp(18px, 2vw, 22px); letter-spacing: -.035em; }
+.post-automation-heading .badge { min-height: 27px; padding-inline: 11px; border-radius: 999px; }
+.post-scheduler-card { padding: 16px 18px; background: #f8f7fc; border-color: #e6e1f2; }
+.post-scheduler-heading { padding-bottom: 3px; }
+.post-scheduler-grid > div { padding: 11px 10px 0 0; border-top-color: #e6e2ef; }
+.post-scheduler-grid dd { font-variant-numeric: tabular-nums; }
+.post-automation-form { padding-top: 2px; }
+.post-automation-form + .post-automation-form { padding-top: 21px; border-top: 1px solid #e8e4f1; }
+.post-automation-form + .post-automation-form .section-intro { display: grid; gap: 4px; }
+.post-automation-form + .post-automation-form h3 { color: var(--ink); font-size: 15px; letter-spacing: -.015em; }
+.post-automation-form + .post-automation-form .section-intro p { color: var(--muted); font-size: 12px; line-height: 1.55; }
+.post-automation-fields .field { gap: 6px; }
+.post-automation-fields input:focus, .post-automation-fields select:focus, .post-categories-field input:focus { border-color: #a994ed; box-shadow: 0 0 0 3px #7652d51a; outline: 0; }
+.post-weekday-option { transition: border-color .18s, background .18s, transform .18s; }
+.post-weekday-option:hover { border-color: #b9a9ed; background: #f8f5ff; transform: translateY(-1px); }
+.post-checkbox-row { min-height: 65px; align-items: center; transition: border-color .18s, background .18s; }
+.post-checkbox-row:hover { border-color: #c8baf0; background: #f8f6ff; }
+.post-automation-actions { padding-top: 4px; }
+.post-automation-actions .button-primary { min-width: 132px; }
+.post-operations { overflow: hidden; border-color: #e5e0f0; box-shadow: 0 8px 24px #49328a08; }
+.post-operations .table-top { padding-inline: clamp(16px, 2.4vw, 26px); padding-bottom: 12px; }
+.post-operations .table-top h2 { font-size: 17px; letter-spacing: -.025em; }
+.post-operations > .detail-text, .post-operations > .notice, .post-operations > p[role="status"] { margin-inline: clamp(16px, 2.4vw, 26px); }
+.post-operations .table-scroll { margin-top: 12px; border-top: 1px solid var(--line); }
+.post-operations table th { background: #faf9fd; }
+.post-operations table td, .post-operations table th { padding: 12px 14px; }
+.post-operations table tbody tr:hover { background: #fcfbff; }
+.post-tabs { margin-top: 4px; padding-inline: 2px; border-bottom-color: #e6e2ef; }
+.post-tabs a { padding: 10px 13px; font-weight: 700; }
+.post-tabs a[aria-current="page"] { color: var(--purple-dark); border-bottom: 2px solid var(--purple); }
+.post-automation-panel + .table-card { margin-top: 4px; }
+@media (max-width: 760px) {
+  .post-automation-panel { padding: 17px; }
+  .post-scheduler-grid > div { padding-right: 4px; }
+  .post-operations .table-top { padding-inline: 16px; }
 }
