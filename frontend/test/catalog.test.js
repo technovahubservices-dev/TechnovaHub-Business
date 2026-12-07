@@ -7,4 +7,8 @@ test('catalog UI clearly labels internal data and exposes product/service action
   assert.match(source, /not automatically published to Google/);
   assert.match(source, /catalogApi\.create/);
   assert.match(source, /catalogApi\.remove/);
+  assert.match(source, /catalogApi\.googleLocations/);
+  assert.match(source, /catalogApi\.syncGoogle/);
+  assert.match(source, /Sync to Google/);
+  assert.match(source, /selectedLocations/);
 });

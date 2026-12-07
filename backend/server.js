@@ -104,7 +104,7 @@ async function start() {
   app.use('/api/auth', createAuthRoutes(jwtConfig));
   app.use('/api/workspaces', createWorkspaceRoutes(jwtConfig));
   app.use('/api/content', createContentRoutes(jwtConfig));
-  app.use('/api/catalog', createBusinessCatalogRoutes(jwtConfig));
+  app.use('/api/catalog', createBusinessCatalogRoutes(jwtConfig, googleConfig));
   app.use('/api/management', createManagementRoutes(jwtConfig));
   app.use('/api/seo', createSeoRoutes(jwtConfig));
   app.use('/api/reports', createReportRoutes(jwtConfig));

@@ -552,6 +552,10 @@ td:first-child a:hover { text-decoration: underline; }
 .workspace .button-secondary[aria-pressed="true"] { color: var(--purple-dark); background: #f0ebff; border-color: #d8cafa; box-shadow: inset 0 0 0 1px #e4dbff; }
 .workspace .page-heading h1 { letter-spacing: -.04em; }
 .workspace .page-heading p { max-width: 720px; }
+.google-service-sync { display: grid; gap: 14px; padding: 18px 21px; }
+.google-location-list { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 9px; }
+.google-location-list .post-checkbox { min-height: 42px; padding: 9px 11px; background: #faf9fd; border: 1px solid #e7e3f2; border-radius: 9px; }
+.sync-results { display: flex; flex-wrap: wrap; gap: 7px; }
 @media (max-width: 760px) {
   .post-automation-panel { padding: 17px; }
   .post-scheduler-grid > div { padding-right: 4px; }

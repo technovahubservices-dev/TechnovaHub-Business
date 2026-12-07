@@ -1,5 +1,10 @@
 import mongoose from 'mongoose';
 import BusinessCatalogItem from '../models/BusinessCatalogItem.js';
+import GoogleLocationLink from '../models/GoogleLocationLink.js';
+import { resolveWorkspaceConnection, ConnectionResolutionError } from '../services/googleConnectionResolver.js';
+import { hasLocationAccess } from '../services/workspaceAuthorization.js';
+import { syncServiceToGoogleLocation } from '../services/googleServiceCatalogSyncService.js';
+import { googleBusinessProfileClient } from '../services/googleBusinessProfileClient.js';
 
 const kinds = new Set(['PRODUCT', 'SERVICE']);
 const validId = (value) => mongoose.isObjectIdOrHexString(value);
@@ -25,7 +30,9 @@ function input(body, partial = false) {
   return output;
 }
 
-export function createBusinessCatalogController(model = BusinessCatalogItem) {
+export function createBusinessCatalogController(model = BusinessCatalogItem, dependencies = {}) {
+  const profileClient = dependencies.profileClient || googleBusinessProfileClient;
+  const connectionService = dependencies.connectionService;
   const workspace = (req) => req.workspace.workspace._id;
   return {
     list: async (req, res) => {
@@ -51,6 +58,34 @@ export function createBusinessCatalogController(model = BusinessCatalogItem) {
       if (!validId(req.params.id)) return res.status(400).json({ error: 'Invalid catalogue item ID.' });
       const result = await model.deleteOne({ _id: req.params.id, workspace: workspace(req) });
       return result.deletedCount ? res.status(204).end() : res.status(404).json({ error: 'Catalogue item not found.' });
+    },
+    googleLocations: async (req, res) => {
+      const links = await GoogleLocationLink.find({ workspace: workspace(req), status: 'linked' }).select('googleConnection accountResource locationResource displayName address').lean();
+      return res.json({ locations: links.map((link) => ({ connectionId: String(link.googleConnection), accountId: link.accountResource.replace(/^accounts\//, ''), locationId: link.locationResource.split('/').pop(), locationResource: link.locationResource, name: link.displayName || link.locationResource, address: link.address || null })).filter((location) => hasLocationAccess(req.workspace, location.locationId)) });
+    },
+    syncGoogle: async (req, res) => {
+      if (!mongoose.isObjectIdOrHexString(req.params.id)) return res.status(400).json({ error: 'Invalid catalogue item ID.' });
+      const item = await model.findOne({ _id: req.params.id, workspace: workspace(req), kind: 'SERVICE' }).lean();
+      if (!item) return res.status(404).json({ error: 'Internal service not found.' });
+      const locations = Array.isArray(req.body?.locations) ? req.body.locations : [];
+      if (!locations.length || locations.length > 20) return res.status(400).json({ error: 'Select one or more connected Google locations.' });
+      const results = [];
+      if (!connectionService) return res.json({ itemId: String(item._id), results: locations.map((selected) => ({ status: 'NOT_CONNECTED', locationId: String(selected?.locationId || ''), error: 'google_not_configured' })) });
+      for (const selected of locations) {
+        const locationId = String(selected?.locationId || '');
+        const connectionId = String(selected?.connectionId || '');
+        const link = await GoogleLocationLink.findOne({ workspace: workspace(req), googleConnection: connectionId, locationResource: `accounts/${String(selected?.accountId || '')}/locations/${locationId}`, status: 'linked' }).lean();
+        if (!link) { results.push({ status: 'NOT_CONNECTED', locationId }); continue; }
+        if (!hasLocationAccess(req.workspace, locationId)) return res.status(403).json({ error: 'You do not have access to one of the selected Google locations.', code: 'location_access_denied' });
+        let selectedConnection;
+        try { selectedConnection = await resolveWorkspaceConnection({ userId: req.user._id, workspaceId: workspace(req), connectionId }); }
+        catch (error) { if (error instanceof ConnectionResolutionError) { results.push({ status: 'NOT_CONNECTED', locationId, error: error.code }); continue; } throw error; }
+        const sync = await syncServiceToGoogleLocation({ service: item, locationId, connectionService: connectionService || dependencies.connection, profileClient, userId: req.user._id, workspaceId: workspace(req), link: { ...link, googleConnection: selectedConnection.connectionId }, logger: dependencies.logger });
+        results.push(sync);
+        await model.updateOne({ _id: item._id, workspace: workspace(req) }, { $pull: { googleSync: { locationResource: link.locationResource } } });
+        await model.updateOne({ _id: item._id, workspace: workspace(req) }, { $push: { googleSync: { locationResource: link.locationResource, status: sync.status, syncedAt: sync.status === 'SYNCED' ? new Date() : undefined, error: sync.error } } });
+      }
+      return res.json({ itemId: String(item._id), results });
     },
   };
 }

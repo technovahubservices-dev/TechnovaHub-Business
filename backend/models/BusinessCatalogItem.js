@@ -12,6 +12,12 @@ const schema = new mongoose.Schema({
   bookingUrl: { type: String, trim: true, maxlength: 2048, default: '' },
   active: { type: Boolean, default: true },
   source: { type: String, enum: ['INTERNAL'], default: 'INTERNAL' },
+  googleSync: [{
+    locationResource: { type: String, required: true },
+    status: { type: String, enum: ['SYNCED', 'FAILED', 'NOT_ELIGIBLE', 'NOT_CONNECTED'], required: true },
+    syncedAt: Date,
+    error: { type: String, maxlength: 500 },
+  }],
   createdBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true },
   updatedBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true },
 }, { timestamps: true });

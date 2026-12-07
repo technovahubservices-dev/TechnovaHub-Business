@@ -125,9 +125,11 @@ export const googlePostAutomationApi = {
 
 export const catalogApi = {
   list: async (kind, signal) => (await api.get('/catalog', { params: kind ? { kind } : {}, signal })).data,
+  googleLocations: async (signal) => (await api.get('/catalog/google-locations', { signal })).data,
   create: async (input) => (await api.post('/catalog', input)).data,
   update: async (id, input) => (await api.patch(`/catalog/${id}`, input)).data,
   remove: async (id) => api.delete(`/catalog/${id}`),
+  syncGoogle: async (id, locations) => (await api.post(`/catalog/${id}/sync-google`, { locations })).data,
 };
 export const managementApi = {
   enquiries: async (signal) => (await api.get('/management/enquiries', { signal })).data,
