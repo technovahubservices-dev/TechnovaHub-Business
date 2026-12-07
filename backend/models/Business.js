@@ -5,7 +5,7 @@ export const MAX_BUSINESS_NAME_LENGTH = 120;
 
 const memberSchema = new mongoose.Schema({
   user: { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true },
-  role: { type: String, enum: [USER_ROLES.TEAM_MEMBER], default: USER_ROLES.TEAM_MEMBER, required: true },
+  role: { type: String, enum: [USER_ROLES.TEAM_MEMBER, USER_ROLES.ADMINISTRATOR, USER_ROLES.MANAGER, USER_ROLES.STAFF], default: USER_ROLES.TEAM_MEMBER, required: true },
 }, { _id: false });
 
 const googlePostTargetSchema = new mongoose.Schema({

@@ -5,7 +5,8 @@ export const MEMBERSHIP_STATUS = Object.freeze({ ACTIVE: 'active', INVITED: 'inv
 const schema = new mongoose.Schema({
   workspace: { type: mongoose.Schema.Types.ObjectId, ref: 'Business', required: true },
   user: { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true },
-  role: { type: String, enum: [USER_ROLES.BUSINESS_OWNER, USER_ROLES.TEAM_MEMBER], required: true },
+  role: { type: String, enum: [USER_ROLES.BUSINESS_OWNER, USER_ROLES.TEAM_MEMBER, USER_ROLES.ADMINISTRATOR, USER_ROLES.MANAGER, USER_ROLES.STAFF], required: true },
+  locationIds: { type: [String], default: [] },
   status: { type: String, enum: Object.values(MEMBERSHIP_STATUS), default: MEMBERSHIP_STATUS.ACTIVE, required: true },
   invitedBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User' },
   joinedAt: { type: Date, default: Date.now },

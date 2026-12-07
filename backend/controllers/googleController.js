@@ -1,4 +1,5 @@
 import { STATE_TTL_MS } from '../services/googleConnectionService.js';
+import { recordAudit } from '../services/auditService.js';
 
 export function createGoogleController(config, service) {
   const cookieName = config.secureCookie ? '__Host-technovahub-google' : 'technovahub-google';
@@ -41,6 +42,7 @@ export function createGoogleController(config, service) {
     if (result === 'revocation_failed') {
       return res.status(502).json({ error: 'Google could not revoke the connection. Try disconnecting again.' });
     }
+    void recordAudit({ workspace: req.user.activeWorkspace, actor: req.user._id, action: 'google.connection_disassociated', resourceType: 'google_connection', resourceId: req.query.connectionId || 'active' }).catch(() => {});
     return res.clearCookie(cookieName, cookieOptions).status(204).end();
   }
 

@@ -5,6 +5,9 @@ export const USER_ROLES = Object.freeze({
   SUPER_ADMIN: 'super_admin',
   BUSINESS_OWNER: 'business_owner',
   TEAM_MEMBER: 'team_member',
+  ADMINISTRATOR: 'administrator',
+  MANAGER: 'manager',
+  STAFF: 'staff',
 });
 export const PASSWORD_ROUNDS = 12;
 export const MAX_USER_NAME_LENGTH = 100;

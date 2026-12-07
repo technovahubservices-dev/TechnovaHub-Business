@@ -11,6 +11,7 @@ export default function createWorkspaceRoutes(jwtConfig) {
   router.post('/:workspaceId/activate', auth, requireWorkspaceAccess(), controller.activate);
   router.get('/:workspaceId/members', auth, requireWorkspaceAccess(), controller.members);
   router.post('/:workspaceId/invitations', auth, requireWorkspaceAccess({ ownerOnly: true }), controller.invite);
+  router.patch('/:workspaceId/members/:userId', auth, requireWorkspaceAccess({ ownerOnly: true }), controller.changeRole);
   router.delete('/:workspaceId/members/:userId', auth, requireWorkspaceAccess({ ownerOnly: true }), controller.removeMember);
   return router;
 }
