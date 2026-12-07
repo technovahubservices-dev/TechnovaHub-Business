@@ -75,3 +75,15 @@ test('a post-generation persistence error does not hide an already-created opera
   assert.equal(result[0].status, 'QUEUED');
   assert.equal(scheduleStatus, 'GENERATING');
 });
+
+test('retryable Gemini generation keeps a one-time schedule recoverable', async () => {
+  const schedule = { _id: 'schedule-gemini-retry', ...scope, publicationAt: new Date(Date.now() + 2 * 60 * 60 * 1000), generationAt: new Date(Date.now() - 1000), timezone: 'UTC', category: 'STANDARD', idempotencyKey: 'gemini-retry', version: 1, status: 'SCHEDULED' };
+  let persistedStatus;
+  const scheduleModel = {
+    find: () => ({ sort: () => ({ limit: () => ({ lean: async () => [schedule] }) }) }),
+    findOneAndUpdate: (_filter, update) => { persistedStatus = update.$set.status; return { lean: async () => ({ ...schedule, status: persistedStatus }) }; },
+    updateOne: async (_filter, update) => { persistedStatus = update.$set.status; return { matchedCount: 1 }; },
+  };
+  await assert.rejects(() => runOneTimeGooglePostScheduleRecovery({ scheduleId: schedule._id, scheduleModel, settingsModel: model(settings), connectionModel: model({ user: 'user' }), generationService: { generate: async () => { throw Object.assign(new Error('temporary Gemini failure'), { code: 'gemini_unavailable', deferred: true }); } }, operationModel: { findOne: () => ({ lean: async () => null }) }, draftModel: { updateOne: async () => ({ matchedCount: 1 }) } }), { code: 'gemini_unavailable' });
+  assert.equal(persistedStatus, 'SCHEDULED');
+});

@@ -77,6 +77,7 @@ export async function runOneTimeGooglePostScheduleRecovery({ scheduleId, expecte
           ? 'DRAFT_READY'
           : 'FAILED';
       const reasonCode = error?.code || 'generation_failed';
+      const retryableGeneration = Boolean(error?.deferred) || ['gemini_unavailable', 'gemini_timeout', 'gemini_rate_limited', 'gemini_busy'].includes(reasonCode);
       console.error('Google Post one-time generation failed', {
         workspace: String(claimed.workspace),
         connection: String(claimed.googleConnection),
@@ -85,10 +86,14 @@ export async function runOneTimeGooglePostScheduleRecovery({ scheduleId, expecte
         stage: persistedOperation ? 'schedule_state_recovery' : 'generation_or_queue',
         errorName: error?.name || 'Error',
         code: reasonCode,
+        providerStatus: error?.diagnostics?.httpStatus,
+        providerCode: error?.diagnostics?.providerCode,
         stackLocation: String(error?.stack || '').split('\n')[1]?.trim()?.slice(0, 240),
       });
-      await scheduleModel.updateOne({ _id: claimed._id, status: 'GENERATING', version: claimed.version }, { $set: { status: recoveredStatus, errorReason: recoveredStatus === 'FAILED' ? reasonCode : null, ...(persistedDraft?._id ? { draft: persistedDraft._id } : {}), ...(persistedOperation?._id ? { operation: persistedOperation._id } : {}) } }).catch(() => {});
-      results.push({ id: claimed._id, status: recoveredStatus, reasonCode });
+      const retryStatus = retryableGeneration && !persistedOperation && !persistedDraft ? 'SCHEDULED' : recoveredStatus;
+      await scheduleModel.updateOne({ _id: claimed._id, status: 'GENERATING', version: claimed.version }, { $set: { status: retryStatus, errorReason: retryStatus === 'FAILED' ? reasonCode : reasonCode, ...(persistedDraft?._id ? { draft: persistedDraft._id } : {}), ...(persistedOperation?._id ? { operation: persistedOperation._id } : {}) } }).catch(() => {});
+      if (retryableGeneration && scheduleId) throw error;
+      results.push({ id: claimed._id, status: retryStatus, reasonCode });
     }
   }
   return results;

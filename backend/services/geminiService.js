@@ -9,11 +9,12 @@ export class GeminiTimeoutError extends Error {}
 export class GeminiResponseError extends Error {}
 export class GeminiUnavailableError extends Error {}
 export class GeminiCooldownError extends Error {
-  constructor(code, nextRetryAt, deferred = true) {
+  constructor(code, nextRetryAt, deferred = true, diagnostics = undefined) {
     super(code);
     this.code = code;
     this.nextRetryAt = nextRetryAt;
     this.deferred = deferred;
+    this.diagnostics = diagnostics;
   }
 }
 export const GEMINI_API_VERSION = 'v1beta';

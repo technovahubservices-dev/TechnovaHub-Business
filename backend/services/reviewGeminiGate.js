@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { createGeminiService, geminiFailure, GeminiCooldownError } from './geminiService.js';
+import { createGeminiService, geminiDiagnostics, geminiFailure, GeminiCooldownError } from './geminiService.js';
 
 // The cooldown and lease cover every review worker using the same Gemini credential.
 const acquire = `
@@ -49,7 +49,7 @@ export function createReviewGemini(config, redis, {
       const retryCode = decision?.retryable ? decision.code : '';
       const requestedDelay = Math.max(0, Math.ceil(failure?.retryDelayMs || 0));
       const delay = await evalGate(finish, 3, ...keys, token, retryCode, requestedDelay, baseDelayMs, maxDelayMs);
-      if (retryCode) throw new GeminiCooldownError(retryCode, new Date(Date.now() + (delay || baseDelayMs)), false);
+      if (retryCode) throw new GeminiCooldownError(retryCode, new Date(Date.now() + (delay || baseDelayMs)), false, geminiDiagnostics(failure, { model: config.model }));
       if (failure) throw failure;
       return result;
     },
