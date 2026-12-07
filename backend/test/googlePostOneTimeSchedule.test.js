@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createOneTimeGooglePostSchedule, parseOneTimePublicationAt, runOneTimeGooglePostScheduleRecovery } from '../services/googlePostOneTimeScheduleService.js';
+import { createGooglePostOneTimeScheduleController } from '../controllers/googlePostOneTimeScheduleController.js';
 
 const scope = { workspace: '507f1f77bcf86cd799439801', googleConnection: '507f1f77bcf86cd799439802', accountId: 'acct', locationId: 'loc' };
 const settings = { automaticPostsEnabled: true, postMode: 'AUTOMATIC', consentStatus: 'GRANTED', consentVersion: 'v1', consentAcceptedAt: new Date(Date.now() - 1000) };
@@ -48,4 +49,13 @@ test('queue failure leaves a recoverable one-time schedule instead of falsely co
   const result = await runOneTimeGooglePostScheduleRecovery({ scheduleModel, settingsModel: model(settings), connectionModel: model({ user: 'user' }), generationService: { generate: async () => ({ _id: 'draft-queue-failure', scheduledAt: schedule.publicationAt, topicType: 'STANDARD', approvalStatus: 'PENDING' }) }, operationModel, draftModel: { updateOne: async () => ({ matchedCount: 1 }) }, scheduleAction: async () => { throw Object.assign(new Error('queue unavailable'), { code: 'queue_unavailable' }); } });
   assert.equal(result[0].status, 'DRAFT_READY');
   assert.equal(persistedStatus, 'DRAFT_READY');
+});
+
+test('one-time scheduling preserves actionable validation errors instead of generic Bad Request', async () => {
+  const controller = createGooglePostOneTimeScheduleController({ inspectScope: async () => ({ scope: true }), createSchedule: async () => { throw Object.assign(new Error('Publication time must be at least 15 minutes in the future.'), { status: 400, code: 'insufficient_generation_lead_time' }); } });
+  const response = { statusCode: 0, body: null, status(code) { this.statusCode = code; return this; }, json(body) { this.body = body; return this; } };
+  await controller.create({ tenant: { businessId: scope.workspace }, body: { connectionId: scope.googleConnection, accountId: scope.accountId, locationId: scope.locationId, localDate: '2027-01-09', localTime: '12:00', timezone: 'Asia/Kolkata', category: 'STANDARD' }, user: { _id: 'user' } }, response, () => { throw new Error('unexpected next()'); });
+  assert.equal(response.statusCode, 400);
+  assert.equal(response.body.code, 'insufficient_generation_lead_time');
+  assert.match(response.body.error, /15 minutes/);
 });
