@@ -14,6 +14,7 @@ const schema = new mongoose.Schema({
   draft: { type: mongoose.Schema.Types.ObjectId, ref: 'ContentDraft' },
   operation: { type: mongoose.Schema.Types.ObjectId, ref: 'GooglePostPublicationOperation' },
   googlePostId: { type: String },
+  generationJobId: { type: String },
   version: { type: Number, default: 1 },
   idempotencyKey: { type: String, required: true, unique: true },
   errorReason: String,

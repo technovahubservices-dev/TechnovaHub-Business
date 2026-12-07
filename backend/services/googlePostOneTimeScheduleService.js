@@ -8,6 +8,7 @@ import GooglePostPublicationOperation from '../models/GooglePostPublicationOpera
 import { scheduleGeneratedDraft } from './googlePostGenerationScheduler.js';
 import { localWallTimeToUtc } from './postTimezone.js';
 import { createScheduledAction } from './scheduledActionService.js';
+import { enqueueGooglePostOneTimeGeneration } from './jobQueue.js';
 
 const keyFor = ({ workspace, googleConnection, accountId, locationId, publicationAt, category, instructions }) => createHash('sha256').update(JSON.stringify({ workspace: String(workspace), googleConnection: String(googleConnection), accountId: String(accountId), locationId: String(locationId), publicationAt: new Date(publicationAt).toISOString(), category, instructions: instructions || '' })).digest('hex');
 const validAutomatic = (settings, now) => settings?.automaticPostsEnabled === true && settings.postMode === 'AUTOMATIC' && settings.consentStatus === 'GRANTED' && settings.consentVersion === 'v1' && settings.consentAcceptedAt && new Date(settings.consentAcceptedAt) <= now && !settings.consentRevokedAt;
@@ -19,20 +20,25 @@ export function parseOneTimePublicationAt({ scheduledAt, localDate, localTime, t
   return value;
 }
 
-export async function createOneTimeGooglePostSchedule({ workspace, googleConnection, accountId, locationId, publicationAt, timezone, category = 'STANDARD', instructions, createdBy, scheduleModel = GooglePostOneTimeSchedule, settingsModel = GooglePostAutomationSettings, connectionModel = GoogleConnection, linkModel = GoogleLocationLink, now = new Date() }) {
-  if (publicationAt <= now) throw Object.assign(new Error('Publication time must be in the future.'), { code: 'invalid_schedule', status: 400 });
+export async function createOneTimeGooglePostSchedule({ workspace, googleConnection, accountId, locationId, publicationAt, timezone, category = 'STANDARD', instructions, createdBy, scheduleModel = GooglePostOneTimeSchedule, settingsModel = GooglePostAutomationSettings, connectionModel = GoogleConnection, linkModel = GoogleLocationLink, enqueueGeneration = enqueueGooglePostOneTimeGeneration, now = new Date() }) {
+  if (publicationAt <= new Date(now.getTime() + 15 * 60 * 1000)) throw Object.assign(new Error('Publication time must be at least 15 minutes in the future.'), { code: 'insufficient_generation_lead_time', status: 400 });
   const settings = await settingsModel.findOne({ workspace, googleConnection, accountId, locationId }).lean();
   if (!validAutomatic(settings, now)) throw Object.assign(new Error('Automatic Publishing with valid consent is required.'), { code: 'automatic_consent_required', status: 409 });
   const connection = await connectionModel.findOne({ _id: googleConnection, credentials: { $exists: true }, reconnectRequired: { $ne: true }, disconnectPending: { $ne: true } }).select('_id user').lean();
   const link = await linkModel.findOne({ workspace, googleConnection, accountResource: `accounts/${accountId}`, locationResource: `accounts/${accountId}/locations/${locationId}`, status: 'linked' }).select('_id').lean();
   if (!connection || !link) throw Object.assign(new Error('The selected Google location is not linked.'), { code: 'location_not_linked', status: 403 });
-  const generationAt = new Date(publicationAt.getTime() - 24 * 60 * 60 * 1000);
-  if (generationAt <= now) throw Object.assign(new Error('The publication time must be at least 24 hours in the future.'), { code: 'insufficient_generation_lead_time', status: 400 });
+  const generationAt = new Date(now);
   const idempotencyKey = keyFor({ workspace, googleConnection, accountId, locationId, publicationAt, category, instructions });
   const existing = await scheduleModel.findOne({ idempotencyKey }).lean();
   if (existing) return { schedule: existing, deduplicated: true };
   try {
     const schedule = await scheduleModel.create({ workspace, googleConnection, accountId, locationId, publicationAt, generationAt, timezone, category, instructions: instructions?.trim() || undefined, idempotencyKey, createdBy, status: 'SCHEDULED' });
+    try {
+      const generationJob = await enqueueGeneration({ scheduleId: schedule._id, workspace, version: schedule.version ?? 1 });
+      if (generationJob?.id && typeof scheduleModel.updateOne === 'function') await scheduleModel.updateOne({ _id: schedule._id, status: 'SCHEDULED', version: schedule.version }, { $set: { generationJobId: generationJob.id } });
+    } catch (error) {
+      if (typeof scheduleModel.updateOne === 'function') await scheduleModel.updateOne({ _id: schedule._id, status: 'SCHEDULED', version: schedule.version }, { $set: { errorReason: 'generation_enqueue_failed' } }).catch(() => {});
+    }
     return { schedule, deduplicated: false };
   } catch (error) {
     if (error?.code === 11000) return { schedule: await scheduleModel.findOne({ idempotencyKey }).lean(), deduplicated: true };
@@ -40,8 +46,9 @@ export async function createOneTimeGooglePostSchedule({ workspace, googleConnect
   }
 }
 
-export async function runOneTimeGooglePostScheduleRecovery({ now = new Date(), limit = 50, scheduleModel = GooglePostOneTimeSchedule, settingsModel = GooglePostAutomationSettings, connectionModel = GoogleConnection, generationService, scheduleAction = createScheduledAction, operationModel = GooglePostPublicationOperation, draftModel = ContentDraft }) {
-  const due = await scheduleModel.find({ status: { $in: ['SCHEDULED', 'DRAFT_READY'] }, generationAt: { $lte: now }, publicationAt: { $gt: now } }).sort({ generationAt: 1 }).limit(limit).lean();
+export async function runOneTimeGooglePostScheduleRecovery({ scheduleId, expectedVersion, now = new Date(), limit = 50, scheduleModel = GooglePostOneTimeSchedule, settingsModel = GooglePostAutomationSettings, connectionModel = GoogleConnection, generationService, scheduleAction = createScheduledAction, operationModel = GooglePostPublicationOperation, draftModel = ContentDraft }) {
+  const filter = scheduleId ? { _id: scheduleId, status: { $in: ['SCHEDULED', 'DRAFT_READY'] }, publicationAt: { $gt: now }, ...(expectedVersion ? { version: Number(expectedVersion) } : {}) } : { status: { $in: ['SCHEDULED', 'DRAFT_READY'] }, generationAt: { $lte: now }, publicationAt: { $gt: now } };
+  const due = await scheduleModel.find(filter).sort({ generationAt: 1 }).limit(limit).lean();
   const results = [];
   for (const candidate of due) {
     const claimed = await scheduleModel.findOneAndUpdate({ _id: candidate._id, status: candidate.status, version: candidate.version }, { $set: { status: 'GENERATING' } }, { new: true }).lean();

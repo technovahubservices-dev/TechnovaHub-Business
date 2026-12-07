@@ -14,11 +14,14 @@ test('one-time schedule parses timezone-local publication time and enforces a fu
 
 test('one-time schedule validates consent and location, then deduplicates by stable identity', async () => {
   let created = 0;
+  let generationJob;
   const scheduleModel = { findOne: () => ({ lean: async () => null }), create: async (input) => { created += 1; return { _id: 'schedule-1', ...input }; } };
-  const common = { ...scope, publicationAt: new Date(Date.now() + 48 * 60 * 60 * 1000), timezone: 'Asia/Kolkata', createdBy: 'user', settingsModel: model(settings), connectionModel: model({ _id: scope.googleConnection, user: 'user' }), linkModel: model({ _id: 'link' }), scheduleModel };
+  const common = { ...scope, publicationAt: new Date(Date.now() + 20 * 60 * 1000), timezone: 'Asia/Kolkata', createdBy: 'user', settingsModel: model(settings), connectionModel: model({ _id: scope.googleConnection, user: 'user' }), linkModel: model({ _id: 'link' }), scheduleModel, enqueueGeneration: async (input) => { generationJob = input; return { id: 'generation-job-1' }; } };
   const first = await createOneTimeGooglePostSchedule(common);
   assert.equal(first.deduplicated, false);
   assert.equal(created, 1);
+  assert.equal(generationJob.scheduleId, 'schedule-1');
+  assert.equal(generationJob.version, 1);
   await assert.rejects(() => createOneTimeGooglePostSchedule({ ...common, settingsModel: model({ ...settings, consentRevokedAt: new Date() }) }), { code: 'automatic_consent_required' });
 });
 

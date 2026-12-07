@@ -237,6 +237,9 @@ if (!redis) {
       }
       if (job.name === 'AUTOMATIC_REVIEW_PUBLISH_SHADOW') return { status: 'DISABLED', reasonCode: 'shadow_not_implemented' };
       if (job.name === 'GOOGLE_POST_RECONCILE') return reconcileGooglePostOperation({ operationId: job.data.operationId, workspaceId: job.data.workspace, connectionService: googleConnection });
+      if (job.name === 'GOOGLE_POST_ONE_TIME_GENERATION') {
+        return runOneTimeGooglePostScheduleRecovery({ scheduleId: job.data.scheduleId, expectedVersion: job.data.version, generationService });
+      }
       if (job.name === 'GOOGLE_POST_PUBLICATION' && job.data?.operationId) {
         return executeGooglePostPublicationJob({ job, connectionService: googleConnection });
       }
