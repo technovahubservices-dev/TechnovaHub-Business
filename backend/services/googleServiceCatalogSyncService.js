@@ -11,12 +11,25 @@ const providerErrorDetails = (error) => {
   return { status, code: code ? String(code).slice(0, 80) : null, message: String(message).replace(/\s+/g, ' ').slice(0, 300), details: details.slice(0, 300) };
 };
 const googleCategoryId = (location, existing) => {
-  const primary = location?.categories?.primaryCategory?.name || location?.categories?.primaryCategory?.categoryId;
-  const existingCategory = existing.find((item) => item?.freeFormServiceItem?.categoryId)?.freeFormServiceItem?.categoryId;
+  const primary = location?.categories?.primaryCategory?.name || location?.categories?.primaryCategory?.category;
+  const existingCategory = existing.find((item) => item?.freeFormServiceItem?.category)?.freeFormServiceItem?.category;
   const value = primary || existingCategory;
   if (!value) return null;
   const id = String(value).replace(/^categories\//, '').trim();
   return /^gcid:[A-Za-z0-9_.:-]+$/.test(id) ? id : null;
+};
+const serializeServiceItem = (item) => {
+  if (!item || typeof item !== 'object') return item;
+  const result = { ...item };
+  delete result.isOffered;
+  if (item.freeFormServiceItem) {
+    const freeForm = { ...item.freeFormServiceItem };
+    const category = freeForm.category || freeForm.categoryId;
+    delete freeForm.categoryId;
+    if (category) freeForm.category = category;
+    result.freeFormServiceItem = freeForm;
+  }
+  return result;
 };
 
 export class GoogleServiceSyncError extends Error {
@@ -39,9 +52,9 @@ export async function syncServiceToGoogleLocation({ service, locationId, connect
         logger.warn?.('Google service synchronization skipped: no valid Google category ID', { operation: 'locations.patch.serviceItems', workspaceId: String(workspaceId), locationId: String(locationId), reason: 'primary_category_unavailable' });
         return { status: 'FAILED', locationId, locationResource: link.locationResource, error: 'Google primary category could not be resolved to a valid category ID for this location.' };
       }
-      const item = { isOffered: true, freeFormServiceItem: { categoryId: category, label: { displayName: service.name } } };
+      const item = { freeFormServiceItem: { category, label: { displayName: service.name } } };
       if (service.description) item.freeFormServiceItem.label.description = service.description;
-      await profileClient.updateServiceItems(access, locationId, [...existing, item]);
+      await profileClient.updateServiceItems(access, locationId, [...existing.map(serializeServiceItem), item]);
     }
     current = await profileClient.serviceItems(access, locationId);
     const verified = (current?.serviceItems ?? []).some((item) => normalize(labelOf(item)) === target);

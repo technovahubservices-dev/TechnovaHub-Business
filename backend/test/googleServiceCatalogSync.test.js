@@ -10,14 +10,16 @@ test('sync preserves existing services, writes once, and verifies the saved list
   const calls = [];
   const lists = [
     { metadata: { canModifyServiceList: true }, categories: { primaryCategory: { name: 'categories/gcid:software_company' } }, serviceItems: [{ freeFormServiceItem: { label: { displayName: 'Existing service' } } }] },
-    { metadata: { canModifyServiceList: true }, categories: { primaryCategory: { name: 'categories/gcid:software_company' } }, serviceItems: [{ freeFormServiceItem: { label: { displayName: 'Existing service' } } }, { freeFormServiceItem: { categoryId: 'gcid:software_company', label: { displayName: service.name } } }] },
+    { metadata: { canModifyServiceList: true }, categories: { primaryCategory: { name: 'categories/gcid:software_company' } }, serviceItems: [{ freeFormServiceItem: { label: { displayName: 'Existing service' } } }, { freeFormServiceItem: { category: 'gcid:software_company', label: { displayName: service.name } } }] },
   ];
   const result = await syncServiceToGoogleLocation({ service, locationId: 'location-1', userId: 'user-1', workspaceId: 'workspace-1', link, connectionService, profileClient: { serviceItems: async () => lists.shift(), updateServiceItems: async (_token, _id, items) => { calls.push(items); } } });
   assert.equal(result.status, 'SYNCED');
   assert.equal(calls.length, 1);
   assert.equal(calls[0].length, 2);
   assert.equal(calls[0][0].freeFormServiceItem.label.displayName, 'Existing service');
-  assert.equal(calls[0][1].freeFormServiceItem.categoryId, 'gcid:software_company');
+  assert.equal(calls[0][1].freeFormServiceItem.category, 'gcid:software_company');
+  assert.equal(calls[0][1].isOffered, undefined);
+  assert.equal(calls[0][1].freeFormServiceItem.categoryId, undefined);
 });
 
 test('duplicate service is not written but is confirmed by a second read', async () => {
@@ -61,10 +63,22 @@ test('invalid internal category is never sent as a Google category ID', async ()
 });
 
 test('provider validation errors are surfaced and sanitized', async () => {
-  const error = Object.assign(new Error('request failed'), { response: { status: 400, data: { error: { status: 'INVALID_ARGUMENT', message: 'Invalid categoryId', details: [{ fieldViolations: [{ description: 'bad category' }] }] } } } });
+  const error = Object.assign(new Error('request failed'), { response: { status: 400, data: { error: { status: 'INVALID_ARGUMENT', message: 'Unknown name "isOffered" at location.service_items[0]; Unknown name "categoryId" at location.service_items[0].free_form_service_item' } } } });
   const result = await syncServiceToGoogleLocation({ service, locationId: 'location-1', userId: 'user-1', workspaceId: 'workspace-1', link, connectionService, logger: { warn() {} }, profileClient: { serviceItems: async () => ({ metadata: { canModifyServiceList: true }, categories: { primaryCategory: { name: 'categories/gcid:software_company' } }, serviceItems: [] }), updateServiceItems: async () => { throw error; } } });
   assert.equal(result.status, 'FAILED');
   assert.match(result.error, /400 INVALID_ARGUMENT/);
-  assert.match(result.error, /Invalid categoryId/);
+  assert.match(result.error, /Unknown name.*isOffered/);
+  assert.match(result.error, /categoryId/);
   assert.doesNotMatch(result.error, /access_token|refresh_token/);
+});
+
+test('v1 payload removes unsupported legacy fields from preserved services', async () => {
+  let payload;
+  let reads = 0;
+  const result = await syncServiceToGoogleLocation({ service, locationId: 'location-1', userId: 'user-1', workspaceId: 'workspace-1', link, connectionService, profileClient: { serviceItems: async () => { reads += 1; return reads === 1 ? { metadata: { canModifyServiceList: true }, categories: { primaryCategory: { name: 'categories/gcid:software_company' } }, serviceItems: [{ isOffered: true, freeFormServiceItem: { categoryId: 'gcid:software_company', label: { displayName: 'Existing' } } }] } : { metadata: { canModifyServiceList: true }, serviceItems: [{ freeFormServiceItem: { category: 'gcid:software_company', label: { displayName: service.name } } }] }; }, updateServiceItems: async (_token, _id, items) => { payload = items; } } });
+  assert.equal(result.status, 'SYNCED');
+  assert.deepEqual(payload, [
+    { freeFormServiceItem: { category: 'gcid:software_company', label: { displayName: 'Existing' } } },
+    { freeFormServiceItem: { category: 'gcid:software_company', label: { displayName: service.name, description: service.description } } },
+  ]);
 });
