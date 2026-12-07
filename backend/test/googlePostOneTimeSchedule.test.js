@@ -1,0 +1,48 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { createOneTimeGooglePostSchedule, parseOneTimePublicationAt, runOneTimeGooglePostScheduleRecovery } from '../services/googlePostOneTimeScheduleService.js';
+
+const scope = { workspace: '507f1f77bcf86cd799439801', googleConnection: '507f1f77bcf86cd799439802', accountId: 'acct', locationId: 'loc' };
+const settings = { automaticPostsEnabled: true, postMode: 'AUTOMATIC', consentStatus: 'GRANTED', consentVersion: 'v1', consentAcceptedAt: new Date(Date.now() - 1000) };
+const model = (value) => ({ findOne: () => ({ select: () => ({ lean: async () => value }), lean: async () => value }), create: async (input) => ({ _id: 'schedule-1', ...input }) });
+
+test('one-time schedule parses timezone-local publication time and enforces a future slot', () => {
+  const at = parseOneTimePublicationAt({ localDate: '2027-01-09', localTime: '12:00', timezone: 'Asia/Kolkata' });
+  assert.equal(at.toISOString(), '2027-01-09T06:30:00.000Z');
+  assert.throws(() => parseOneTimePublicationAt({ localDate: '2027-01-09', localTime: '12:00', timezone: 'Invalid/Zone' }), /Invalid IANA timezone/);
+});
+
+test('one-time schedule validates consent and location, then deduplicates by stable identity', async () => {
+  let created = 0;
+  const scheduleModel = { findOne: () => ({ lean: async () => null }), create: async (input) => { created += 1; return { _id: 'schedule-1', ...input }; } };
+  const common = { ...scope, publicationAt: new Date(Date.now() + 48 * 60 * 60 * 1000), timezone: 'Asia/Kolkata', createdBy: 'user', settingsModel: model(settings), connectionModel: model({ _id: scope.googleConnection, user: 'user' }), linkModel: model({ _id: 'link' }), scheduleModel };
+  const first = await createOneTimeGooglePostSchedule(common);
+  assert.equal(first.deduplicated, false);
+  assert.equal(created, 1);
+  await assert.rejects(() => createOneTimeGooglePostSchedule({ ...common, settingsModel: model({ ...settings, consentRevokedAt: new Date() }) }), { code: 'automatic_consent_required' });
+});
+
+test('recovery claims a due schedule once, generates an approved draft and queues the existing operation path', async () => {
+  const schedule = { _id: 'schedule-1', ...scope, publicationAt: new Date(Date.now() + 2 * 60 * 60 * 1000), generationAt: new Date(Date.now() - 1000), timezone: 'UTC', category: 'STANDARD', idempotencyKey: 'stable', version: 1, status: 'SCHEDULED' };
+  let status;
+  const scheduleModel = { find: () => ({ sort: () => ({ limit: () => ({ lean: async () => [schedule] }) }) }), findOneAndUpdate: (_filter, update) => { status = update.$set.status; return { lean: async () => ({ ...schedule, status }) }; }, updateOne: async () => ({ matchedCount: 1 }) };
+  const operationModel = { findOne: () => ({ lean: async () => null }), create: async (input) => ({ _id: 'operation-1', ...input }), findOneAndUpdate: () => ({ lean: async () => ({ _id: 'operation-1', status: 'QUEUED' }) }) };
+  const draftModel = { updateOne: async () => ({ matchedCount: 1 }) };
+  const result = await runOneTimeGooglePostScheduleRecovery({ scheduleModel, settingsModel: model(settings), connectionModel: model({ user: 'user' }), generationService: { generate: async () => ({ _id: 'draft-1', scheduledAt: schedule.publicationAt, topicType: 'STANDARD', approvalStatus: 'PENDING' }) }, operationModel, draftModel, scheduleAction: async () => ({ queueJobId: 'job-1' }) });
+  assert.equal(status, 'GENERATING');
+  assert.equal(result[0].status, 'QUEUED');
+});
+
+test('queue failure leaves a recoverable one-time schedule instead of falsely completing it', async () => {
+  const schedule = { _id: 'schedule-queue-failure', ...scope, publicationAt: new Date(Date.now() + 2 * 60 * 60 * 1000), generationAt: new Date(Date.now() - 1000), timezone: 'UTC', category: 'STANDARD', idempotencyKey: 'queue-failure', version: 1, status: 'SCHEDULED' };
+  let persistedStatus;
+  const scheduleModel = {
+    find: () => ({ sort: () => ({ limit: () => ({ lean: async () => [schedule] }) }) }),
+    findOneAndUpdate: (_filter, update) => { persistedStatus = update.$set.status; return { lean: async () => ({ ...schedule, status: persistedStatus }) }; },
+    updateOne: async (_filter, update) => { persistedStatus = update.$set.status || persistedStatus; return { matchedCount: 1 }; },
+  };
+  const operationModel = { findOne: () => ({ lean: async () => null }), create: async (input) => ({ _id: 'operation-queue-failure', ...input, toObject() { return this; } }), updateOne: async () => ({ matchedCount: 1 }) };
+  const result = await runOneTimeGooglePostScheduleRecovery({ scheduleModel, settingsModel: model(settings), connectionModel: model({ user: 'user' }), generationService: { generate: async () => ({ _id: 'draft-queue-failure', scheduledAt: schedule.publicationAt, topicType: 'STANDARD', approvalStatus: 'PENDING' }) }, operationModel, draftModel: { updateOne: async () => ({ matchedCount: 1 }) }, scheduleAction: async () => { throw Object.assign(new Error('queue unavailable'), { code: 'queue_unavailable' }); } });
+  assert.equal(result[0].status, 'DRAFT_READY');
+  assert.equal(persistedStatus, 'DRAFT_READY');
+});

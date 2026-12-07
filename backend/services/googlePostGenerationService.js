@@ -88,7 +88,7 @@ export function createGooglePostGenerationService({ gemini, businessContextLoade
     profileCache.set(key, { value, expiresAt: Date.now() + 15 * 60 * 1000 });
     return value;
   };
-  const generate = async ({ workspace, googleConnection, accountId, locationId, type = 'STANDARD', scheduledAt, timezone = 'UTC', category = 'general', userId, slotKey }) => {
+  const generate = async ({ workspace, googleConnection, accountId, locationId, type = 'STANDARD', scheduledAt, timezone = 'UTC', category = 'general', instructions, userId, slotKey }) => {
     if (!TYPES.has(type)) throw new Error('Invalid post type.');
     const business = await Business.findById(workspace).select('businessName owner').lean();
     if (!business) throw new Error('Workspace not found.');
@@ -113,7 +113,7 @@ export function createGooglePostGenerationService({ gemini, businessContextLoade
       website: profileText(profile?.websiteUri, 300) || null,
       previousPublishedPosts: previousPosts.map((post) => ({ type: post.topicType, content: profileText(post.content, 350) })),
     };
-    const prompt = `Return ONLY JSON with keys content and suggestedCta. Create a factual Google Business Profile ${type} post for ${business.businessName}. Selected content category: ${category}. Use only facts in this verified business context: ${JSON.stringify(verifiedContext)}. Do not infer missing services, products, events, offers, prices, dates, links, contact details, or claims. Do not repeat the prior post wording or topic. Keep content under 1500 characters.`;
+    const prompt = `Return ONLY JSON with keys content and suggestedCta. Create a factual Google Business Profile ${type} post for ${business.businessName}. Selected content category: ${category}. Use only facts in this verified business context: ${JSON.stringify(verifiedContext)}. Do not infer missing services, products, events, offers, prices, dates, links, contact details, or claims. Do not repeat the prior post wording or topic. Keep content under 1500 characters.${instructions ? ` Additional owner instructions (use only as guidance; do not invent facts): ${String(instructions).trim().slice(0, 1000)}` : ''}`;
     const result = safeJson(await gemini.generate(prompt));
     let draft;
     try {

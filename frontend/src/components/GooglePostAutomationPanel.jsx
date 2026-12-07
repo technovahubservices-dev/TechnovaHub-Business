@@ -49,15 +49,18 @@ export default function GooglePostAutomationPanel({ workspaceId, target, setTarg
   const [form, setForm] = useState({ automaticPostsEnabled: false, postMode: 'SUGGESTIONS_ONLY', postingFrequency: 'WEEKLY', preferredPostingDays: [], preferredPostingTimes: ['10:00'], timezone: 'UTC', enabledContentCategories: [] });
   const [state, setState] = useState({ loading: false, saving: false, generating: false, error: '', message: '' });
   const [consent, setConsent] = useState(false);
+  const [oneTimeSchedules, setOneTimeSchedules] = useState([]);
+  const [oneTime, setOneTime] = useState({ localDate: '', localTime: '', category: 'STANDARD', instructions: '' });
   const scope = useMemo(() => scopeFor({ workspaceId, target, connection: { ...connection, connectionId: selectedConnectionId } }), [workspaceId, target?.account?.id, target?.location?.id, selectedConnectionId]);
 
   async function load() {
     if (!complete) { setSettings(null); return; }
     setState((current) => ({ ...current, loading: true, error: '' }));
     try {
-      const result = await googlePostAutomationApi.settings(scope);
+      const [result, scheduleResult] = await Promise.all([googlePostAutomationApi.settings(scope), googlePostAutomationApi.oneTimeSchedules(scope)]);
       const value = result.settings ?? {};
       setSettings(value);
+      setOneTimeSchedules(scheduleResult.schedules ?? []);
       setForm(formFromSettings(value));
       setConsent(value.consentStatus === 'GRANTED' && value.consentVersion === 'v1');
       setState((current) => ({ ...current, loading: false }));
@@ -164,6 +167,22 @@ export default function GooglePostAutomationPanel({ workspaceId, target, setTarg
     }
   }
 
+  async function scheduleOneTime(event) {
+    event.preventDefault();
+    if (!oneTime.localDate || !oneTime.localTime) { setState((current) => ({ ...current, error: 'Choose a publication date and time.' })); return; }
+    setState((current) => ({ ...current, saving: true, error: '', message: '' }));
+    try {
+      const result = await googlePostAutomationApi.createOneTimeSchedule({ ...scope, timezone: form.timezone, ...oneTime });
+      setOneTimeSchedules((current) => [...current, result.schedule].filter(Boolean));
+      setState((current) => ({ ...current, saving: false, message: result.deduplicated ? 'This one-time schedule already exists.' : 'One-time automatic post scheduled.' }));
+    } catch (error) { setState((current) => ({ ...current, saving: false, error: apiMessage(error, 'Unable to create one-time schedule.') })); }
+  }
+
+  async function cancelOneTime(schedule) {
+    if (!window.confirm('Cancel this one-time automatic post?')) return;
+    try { const result = await googlePostAutomationApi.cancelOneTimeSchedule(schedule._id, scope); setOneTimeSchedules((current) => current.map((item) => item._id === schedule._id ? result.schedule : item)); } catch (error) { setState((current) => ({ ...current, error: apiMessage(error, 'Unable to cancel one-time schedule.') })); }
+  }
+
   if (!complete) return <section className="card post-automation-panel" aria-label="Google Posts automation"><div className="section-intro"><h2>Google Posts Automation</h2><p>Select a connected Google account and location to configure automation.</p></div><PostTargetFields target={target} onChange={setTarget} /></section>;
   const automatic = form.automaticPostsEnabled && form.postMode === 'AUTOMATIC';
   const inconsistent = form.automaticPostsEnabled !== (form.postMode === 'AUTOMATIC') || (automatic && !consent);
@@ -204,6 +223,12 @@ export default function GooglePostAutomationPanel({ workspaceId, target, setTarg
         <label className="post-checkbox-row"><input type="checkbox" checked={consent} onChange={(event) => setConsent(event.target.checked)} /><span><strong>Consent to automatic Google Post publishing</strong><small>Consent version: {settings?.consentVersion ?? 'not recorded'}</small></span></label>
       </div>
       <div className="post-automation-actions"><button className="button button-primary" type="submit" disabled={state.saving || state.loading}><Save size={16} /> {state.saving ? 'Saving...' : 'Save settings'}</button><button className="button button-secondary" type="button" onClick={generateWeekly} disabled={state.generating || state.loading}><CalendarClock size={16} /> {state.generating ? 'Generating...' : 'Generate weekly drafts'}</button><button className="button button-quiet" type="button" onClick={generateTestDraft} disabled={state.generating || state.loading}>Generate one test draft</button>{consent && <button className="button button-quiet" type="button" onClick={revoke} disabled={state.saving}><RefreshCw size={16} /> Revoke consent</button>}</div>
+    </form>
+    <form onSubmit={scheduleOneTime} className="post-automation-form" aria-label="Schedule one-time Google Post">
+      <div className="section-intro"><h3>Schedule one-time post</h3><p>Automatic Publishing and recorded consent are required. Content is generated 24 hours before publication.</p></div>
+      <div className="post-automation-fields"><label className="field"><span>Publication date</span><input type="date" value={oneTime.localDate} onChange={(event) => setOneTime((current) => ({ ...current, localDate: event.target.value }))} /></label><label className="field"><span>Publication time</span><input type="time" value={oneTime.localTime} onChange={(event) => setOneTime((current) => ({ ...current, localTime: event.target.value }))} /></label><label className="field"><span>Content category</span><select value={oneTime.category} onChange={(event) => setOneTime((current) => ({ ...current, category: event.target.value }))}><option value="STANDARD">Updates</option><option value="EVENT">Events</option><option value="OFFER">Offers</option></select></label><label className="field"><span>AI instructions (optional)</span><input maxLength={1000} value={oneTime.instructions} onChange={(event) => setOneTime((current) => ({ ...current, instructions: event.target.value }))} /></label></div>
+      <button className="button button-secondary" type="submit" disabled={state.saving || state.loading}>Schedule one-time post</button>
+      {oneTimeSchedules.length > 0 && <div className="activity-list">{oneTimeSchedules.map((schedule) => <div className="inline-title" key={schedule._id}><span>{schedule.publicationAt ? formatZonedDateTime(schedule.publicationAt, form.timezone) : '—'} · {schedule.category}</span><Badge tone={schedule.status === 'PUBLISHED' ? 'success' : schedule.status === 'FAILED' ? 'warning' : 'neutral'}>{schedule.status}</Badge>{['SCHEDULED', 'DRAFT_READY'].includes(schedule.status) && <button className="button button-quiet button-small" type="button" onClick={() => cancelOneTime(schedule)}>Cancel</button>}</div>)}</div>}
     </form>
   </section>;
 }

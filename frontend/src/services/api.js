@@ -101,6 +101,7 @@ export const googleApi = {
   connections: async (signal) => (await api.get('/google/connections', { signal })).data,
   accounts: async (params, signal) => (await api.get('/google/accounts', { params, signal, timeout: 30_000 })).data,
   locations: async (params, signal) => (await api.get('/google/locations', { params, signal, timeout: 30_000 })).data,
+  location: async (target, connectionId, signal) => (await api.get(`/google/businesses/${target.business.id}/accounts/${target.account.id}/locations/${target.location.id}`, { params: { connectionId }, signal })).data,
 };
 export const googlePostAutomationApi = {
   drafts: async (params = {}, signal) => (await api.get('/google-post-generation/drafts', { params, signal })).data,
@@ -116,6 +117,10 @@ export const googlePostAutomationApi = {
   schedule: async (draftId, input) => (await api.post(`/google-post-scheduling/drafts/${draftId}/schedule`, input)).data,
   cancel: async (operationId, input) => (await api.post(`/google-post-scheduling/operations/${operationId}/cancel`, input)).data,
   reschedule: async (operationId, input) => (await api.post(`/google-post-scheduling/operations/${operationId}/reschedule`, input)).data,
+  oneTimeSchedules: async (params = {}) => (await api.get('/google-post-one-time-schedules', { params })).data,
+  createOneTimeSchedule: async (input) => (await api.post('/google-post-one-time-schedules', input)).data,
+  cancelOneTimeSchedule: async (id, input) => (await api.post(`/google-post-one-time-schedules/${id}/cancel`, input)).data,
+  rescheduleOneTimeSchedule: async (id, input) => (await api.post(`/google-post-one-time-schedules/${id}/reschedule`, input)).data,
 };
 
 export async function countGoogleLocations(params, signal) {

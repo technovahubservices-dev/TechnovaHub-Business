@@ -28,10 +28,32 @@ import GooglePostPublicationOperation from './models/GooglePostPublicationOperat
 import { recoverStaleGooglePostOperations, startGooglePostRecoveryScheduler, discoverEligibleGooglePostWorkspaces, dispatchWorkspaceRecovery, acquireRecoveryLock, renewRecoveryLock, releaseRecoveryLock } from './services/googlePostRecoveryService.js';
 import { reconcileGooglePostOperation } from './services/googlePostReconciliationService.js';
 import { runWeeklyGooglePostGeneration, startGooglePostGenerationScheduler } from './services/googlePostGenerationScheduler.js';
+import { runOneTimeGooglePostScheduleRecovery, startOneTimeGooglePostScheduleScheduler } from './services/googlePostOneTimeScheduleService.js';
 
 dotenv.config({ path: fileURLToPath(new URL('./.env', import.meta.url)), quiet: true });
 const redis = redisOptions();
 const queueName = jobQueueName();
+
+export async function configureReviewPollingSafely({ configure = configureReviewPolling, logger = console } = {}) {
+  try {
+    return await configure();
+  } catch (error) {
+    logger.warn?.('Review polling scheduler initialization failed; continuing worker startup', {
+      errorName: error?.name,
+      code: error?.code ?? 'review_polling_scheduler_failed',
+      message: String(error?.message ?? 'Review polling scheduler unavailable').slice(0, 200),
+    });
+    return null;
+  }
+}
+
+export function initializeGooglePostSchedulers({ googleConnection, redisClient, recover, generate, recoveryScheduler = startGooglePostRecoveryScheduler, generationScheduler = startGooglePostGenerationScheduler, logger = console } = {}) {
+  const recovery = googleConnection ? recoveryScheduler({ recover, redis: redisClient }) : null;
+  if (recovery) logger.info?.('Google Post recovery scheduler initialized', { intervalMs: 60_000 });
+  const generation = generationScheduler({ run: generate });
+  logger.info?.('Google Post generation scheduler initialized', { intervalMs: 60 * 60 * 1000 });
+  return { recovery, generation };
+}
 
 // Creates one isolated recovery invocation. The pagination cursor belongs to
 // the invocation, so concurrent scheduler runs cannot share or poison it.
@@ -104,7 +126,7 @@ if (!redis) {
     const reviewAiConfig = readAiConfig();
     const ai = createReviewGemini(reviewAiConfig, await queue.getBackend().client);
     console.info('Review suggestion worker configuration', { model: reviewAiConfig.model, geminiKeyConfigured: Boolean(reviewAiConfig.apiKey) });
-    await configureReviewPolling();
+    await configureReviewPollingSafely();
     try {
       const scheduler = await getReviewPollingSchedulerMetadata();
       if (scheduler) console.info('Review polling scheduler metadata', scheduler);
@@ -116,9 +138,16 @@ if (!redis) {
     const googleConnection = googleConfig ? createGoogleConnectionService(googleConfig) : null;
     const redisClient = await queue.getBackend().client;
     const recoverAllGooglePostWorkspaces = createGooglePostRecoveryRunner({ googleConnection, redisClient, recover: (options) => recoverStaleGooglePostOperations({ ...options, queue }) });
-    const postRecoveryScheduler = googleConnection ? startGooglePostRecoveryScheduler({ recover: recoverAllGooglePostWorkspaces, redis: redisClient }) : null;
     const generationService = createGooglePostGenerationService({ gemini: ai, businessContextLoader: createGooglePostProfileContextLoader({ connectionService: googleConnection, profileClient: googleBusinessProfileClient }) });
-    const postGenerationScheduler = startGooglePostGenerationScheduler({ run: () => runWeeklyGooglePostGeneration({ gemini: ai, redis: redisClient, generationService }) });
+    const postSchedulers = initializeGooglePostSchedulers({
+      googleConnection,
+      redisClient,
+      recover: recoverAllGooglePostWorkspaces,
+      generate: () => runWeeklyGooglePostGeneration({ gemini: ai, redis: redisClient, generationService }),
+    });
+    const postRecoveryScheduler = postSchedulers.recovery;
+    const postGenerationScheduler = postSchedulers.generation;
+    const oneTimePostScheduler = startOneTimeGooglePostScheduleScheduler({ run: () => runOneTimeGooglePostScheduleRecovery({ generationService, scheduleAction: undefined }) });
     const worker = new Worker(queueName, async (job, token) => {
       if (job.name === 'REVIEW_PROCESSING' || job.name === REVIEW_DRAFT_BACKFILL) {
         return processReviewDraftJob(job, token, { ai });
@@ -218,6 +247,7 @@ if (!redis) {
       await ScheduledAction.updateOne({ _id: action._id }, { status: 'COMPLETED', completedAt: new Date(), $inc: { attempts: 1 } });
       return { status: 'COMPLETED' };
     }, { connection: redis });
+    console.info('GOOGLE_POST_PUBLICATION processor registered', { queue: queueName });
     worker.on('failed', async (job, error) => {
       const safeMessage = String(error?.message ?? 'job failed').replace(/https?:\/\/[^\s]+/gi, '[endpoint]').replace(/bearer\s+[^\s]+/gi, 'Bearer [redacted]').slice(0, 240);
       console.error('Background job failed', { source: 'current_job_failure', jobId: job?.id, name: job?.name, failureStage: job?.name === 'REVIEW_POLLING' ? 'discover_and_enqueue' : 'job_processor', errorName: error?.name, errorMessage: safeMessage, code: error?.code ?? 'job_failed' });
@@ -236,7 +266,7 @@ if (!redis) {
     worker.on('error', (error) => console.error('BullMQ worker error', { name: error.name, code: error.code ?? 'worker_error' }));
     await worker.waitUntilReady();
     console.info('BullMQ worker ready', { queue: queueName });
-    const shutdown = async () => { postRecoveryScheduler?.stop(); postGenerationScheduler?.stop(); await worker.close(); await closeJobQueue(); await disconnectDatabase(); };
+    const shutdown = async () => { postRecoveryScheduler?.stop(); postGenerationScheduler?.stop(); oneTimePostScheduler?.stop(); await worker.close(); await closeJobQueue(); await disconnectDatabase(); };
     process.on('SIGTERM', shutdown); process.on('SIGINT', shutdown);
   };
   // Keep importing this module side-effect free for worker-level tests and

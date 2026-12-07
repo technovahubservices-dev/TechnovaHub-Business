@@ -36,7 +36,7 @@ export function calculateGooglePostScheduleStatus(settings, now = new Date(), le
   }
 }
 
-export async function scheduleGeneratedDraft({ draft, settings, workspace, userId, operationModel = GooglePostPublicationOperation, scheduleAction = createScheduledAction, draftModel = ContentDraft }) {
+export async function scheduleGeneratedDraft({ draft, settings, workspace, userId, oneTimeSchedule, operationModel = GooglePostPublicationOperation, scheduleAction = createScheduledAction, draftModel = ContentDraft }) {
   const scope = { workspace, googleConnection: settings.googleConnection, accountId: settings.accountId, locationId: settings.locationId };
   const existing = await operationModel.findOne({ workspace, draft: draft._id }).lean();
   if (existing) return { operation: existing, created: false, deduplicated: true };
@@ -45,6 +45,7 @@ export async function scheduleGeneratedDraft({ draft, settings, workspace, userI
     operation = await operationModel.create({
       ...scope,
       draft: draft._id,
+      ...(oneTimeSchedule ? { oneTimeSchedule } : {}),
       idempotencyKey: operationKey({ ...scope, scheduledAt: draft.scheduledAt, topicType: draft.topicType }),
       scheduledAt: draft.scheduledAt,
       status: 'SCHEDULED',
