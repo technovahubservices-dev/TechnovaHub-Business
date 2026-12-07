@@ -1,0 +1,2 @@
+import mongoose from 'mongoose';
+const schema = new mongoose.Schema({workspace:{type:mongoose.Schema.Types.ObjectId,ref:'Business',required:true,index:true},locationId:{type:String,required:true},pickup:{type:Boolean,default:false},delivery:{type:Boolean,default:false},shoppingUrl:{type:String,default:''},storeNotes:{type:String,maxlength:2000,default:''},updatedBy:{type:mongoose.Schema.Types.ObjectId,ref:'User',required:true}},{timestamps:true});schema.index({workspace:1,locationId:1},{unique:true});export default mongoose.model('RetailProfile',schema);

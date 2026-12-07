@@ -1,0 +1,4 @@
+import mongoose from 'mongoose';
+const schema = new mongoose.Schema({ workspace:{type:mongoose.Schema.Types.ObjectId,ref:'Business',required:true,index:true}, name:{type:String,required:true,trim:true,maxlength:120}, email:{type:String,trim:true,lowercase:true,maxlength:254}, phone:{type:String,trim:true,maxlength:40}, message:{type:String,required:true,trim:true,maxlength:4000}, status:{type:String,enum:['NEW','IN_PROGRESS','RESOLVED','CLOSED'],default:'NEW'}, assignedTo:{type:mongoose.Schema.Types.ObjectId,ref:'User',default:null}, followUpAt:{type:Date,default:null}, history:[{status:String,note:String,at:Date,by:{type:mongoose.Schema.Types.ObjectId,ref:'User'}}], createdBy:{type:mongoose.Schema.Types.ObjectId,ref:'User',required:true}, updatedBy:{type:mongoose.Schema.Types.ObjectId,ref:'User',required:true}},{timestamps:true});
+schema.index({workspace:1,status:1,updatedAt:-1});
+export default mongoose.model('CustomerEnquiry',schema);

@@ -29,6 +29,8 @@ import { recoverStaleGooglePostOperations, startGooglePostRecoveryScheduler, dis
 import { reconcileGooglePostOperation } from './services/googlePostReconciliationService.js';
 import { runWeeklyGooglePostGeneration, startGooglePostGenerationScheduler } from './services/googlePostGenerationScheduler.js';
 import { runOneTimeGooglePostScheduleRecovery, startOneTimeGooglePostScheduleScheduler } from './services/googlePostOneTimeScheduleService.js';
+import { validateMediaSigningSecret } from './services/mediaStorage.js';
+import { startManagementTaskScheduler } from './services/managementTaskScheduler.js';
 
 dotenv.config({ path: fileURLToPath(new URL('./.env', import.meta.url)), quiet: true });
 const redis = redisOptions();
@@ -119,6 +121,7 @@ if (!redis) {
 } else {
   const run = async () => {
     console.info('Worker starting', { queue: queueName, redisConfigured: true });
+    validateMediaSigningSecret();
     await connectDatabase(process.env.MONGODB_URI);
     await ensureGooglePostGenerationIndexes();
     await Promise.all([ReviewProcessingClaim.init(), ReviewReplyDraft.init()]);
@@ -148,6 +151,8 @@ if (!redis) {
     const postRecoveryScheduler = postSchedulers.recovery;
     const postGenerationScheduler = postSchedulers.generation;
     const oneTimePostScheduler = startOneTimeGooglePostScheduleScheduler({ run: () => runOneTimeGooglePostScheduleRecovery({ generationService, scheduleAction: undefined }) });
+    const managementTaskScheduler = startManagementTaskScheduler({ timeZone: process.env.MANAGEMENT_TASK_TIMEZONE || 'UTC' });
+    console.info('Management task scheduler initialized', { intervalMs: 60 * 60 * 1000 });
     const worker = new Worker(queueName, async (job, token) => {
       if (job.name === 'REVIEW_PROCESSING' || job.name === REVIEW_DRAFT_BACKFILL) {
         return processReviewDraftJob(job, token, { ai });
@@ -269,7 +274,7 @@ if (!redis) {
     worker.on('error', (error) => console.error('BullMQ worker error', { name: error.name, code: error.code ?? 'worker_error' }));
     await worker.waitUntilReady();
     console.info('BullMQ worker ready', { queue: queueName });
-    const shutdown = async () => { postRecoveryScheduler?.stop(); postGenerationScheduler?.stop(); oneTimePostScheduler?.stop(); await worker.close(); await closeJobQueue(); await disconnectDatabase(); };
+    const shutdown = async () => { postRecoveryScheduler?.stop(); postGenerationScheduler?.stop(); oneTimePostScheduler?.stop(); managementTaskScheduler?.stop(); await worker.close(); await closeJobQueue(); await disconnectDatabase(); };
     process.on('SIGTERM', shutdown); process.on('SIGINT', shutdown);
   };
   // Keep importing this module side-effect free for worker-level tests and

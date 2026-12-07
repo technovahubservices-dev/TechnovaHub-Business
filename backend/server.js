@@ -20,6 +20,13 @@ import createAiRoutes from './routes/aiRoutes.js';
 import healthRoutes from './routes/healthRoutes.js';
 import createWorkspaceRoutes from './routes/workspaceRoutes.js';
 import createContentRoutes from './routes/contentRoutes.js';
+import createBusinessCatalogRoutes from './routes/businessCatalogRoutes.js';
+import createManagementRoutes from './routes/managementRoutes.js';
+import createSeoRoutes from './routes/seoRoutes.js';
+import createReportRoutes from './routes/reportRoutes.js';
+import createAttributesRoutes from './routes/attributesRoutes.js';
+import createChecklistRoutes from './routes/checklistRoutes.js';
+import createRestaurantRetailRoutes from './routes/restaurantRetailRoutes.js';
 import createMediaRoutes from './routes/mediaRoutes.js';
 import createNotificationRoutes from './routes/notificationRoutes.js';
 import createReviewReplyRoutes from './routes/reviewReplyRoutes.js';
@@ -29,6 +36,7 @@ import createGooglePostGenerationRoutes from './routes/googlePostGenerationRoute
 import createGooglePostSchedulingRoutes from './routes/googlePostSchedulingRoutes.js';
 import createGooglePostOneTimeScheduleRoutes from './routes/googlePostOneTimeScheduleRoutes.js';
 import { ensureGooglePostGenerationIndexes } from './services/googlePostGenerationService.js';
+import { validateMediaSigningSecret } from './services/mediaStorage.js';
 
 function readConfig() {
   const { error } = dotenv.config({
@@ -65,6 +73,7 @@ let shuttingDown = false;
 
 async function start() {
   const { mongoUri, port, clientOrigin, jwtConfig, googleConfig, aiConfig } = readConfig();
+  validateMediaSigningSecret();
 
   app.use(helmet());
   // Render terminates TLS and forwards one client request through its proxy.
@@ -95,6 +104,13 @@ async function start() {
   app.use('/api/auth', createAuthRoutes(jwtConfig));
   app.use('/api/workspaces', createWorkspaceRoutes(jwtConfig));
   app.use('/api/content', createContentRoutes(jwtConfig));
+  app.use('/api/catalog', createBusinessCatalogRoutes(jwtConfig));
+  app.use('/api/management', createManagementRoutes(jwtConfig));
+  app.use('/api/seo', createSeoRoutes(jwtConfig));
+  app.use('/api/reports', createReportRoutes(jwtConfig));
+  app.use('/api/attributes', createAttributesRoutes(jwtConfig));
+  app.use('/api/checklist', createChecklistRoutes(jwtConfig));
+  app.use('/api/restaurant-retail', createRestaurantRetailRoutes(jwtConfig));
   app.use('/api/media', createMediaRoutes(jwtConfig));
   app.use('/api/notifications', createNotificationRoutes(jwtConfig));
   app.use('/api/review-replies', createReviewReplyRoutes(jwtConfig, googleConfig));

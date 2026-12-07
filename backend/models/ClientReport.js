@@ -1,0 +1,2 @@
+import mongoose from 'mongoose';
+const schema=new mongoose.Schema({workspace:{type:mongoose.Schema.Types.ObjectId,ref:'Business',required:true,index:true},month:{type:String,required:true},metrics:{type:mongoose.Schema.Types.Mixed,required:true},availableMetrics:[String],createdBy:{type:mongoose.Schema.Types.ObjectId,ref:'User',required:true}},{timestamps:true});schema.index({workspace:1,month:1},{unique:true});export default mongoose.model('ClientReport',schema);
