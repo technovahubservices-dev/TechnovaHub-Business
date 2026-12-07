@@ -59,3 +59,19 @@ test('one-time scheduling preserves actionable validation errors instead of gene
   assert.equal(response.body.code, 'insufficient_generation_lead_time');
   assert.match(response.body.error, /15 minutes/);
 });
+
+test('a post-generation persistence error does not hide an already-created operation', async () => {
+  const schedule = { _id: 'schedule-persist-error', ...scope, publicationAt: new Date(Date.now() + 2 * 60 * 60 * 1000), generationAt: new Date(Date.now() - 1000), timezone: 'UTC', category: 'STANDARD', idempotencyKey: 'persist-error', version: 1, status: 'SCHEDULED' };
+  let scheduleStatus;
+  const scheduleModel = {
+    find: () => ({ sort: () => ({ limit: () => ({ lean: async () => [schedule] }) }) }),
+    findOneAndUpdate: (_filter, update) => { scheduleStatus = update.$set.status; return { lean: async () => ({ ...schedule, status: scheduleStatus }) }; },
+    updateOne: async (_filter, update) => { if (update.$set?.operation) throw new Error('schedule persistence race'); scheduleStatus = update.$set.status || scheduleStatus; return { matchedCount: 1 }; },
+  };
+  const operation = { _id: 'operation-persist-error', status: 'QUEUED' };
+  let operationLookup = 0;
+  const operationModel = { findOne: () => ({ lean: async () => (++operationLookup === 1 ? null : operation) }), create: async (input) => ({ _id: operation._id, ...input, toObject() { return this; } }), findOneAndUpdate: () => ({ lean: async () => operation }), updateOne: async () => ({ matchedCount: 1 }) };
+  const result = await runOneTimeGooglePostScheduleRecovery({ scheduleModel, settingsModel: model(settings), connectionModel: model({ user: 'user' }), generationService: { generate: async () => ({ _id: 'draft-persist-error', scheduledAt: schedule.publicationAt, topicType: 'STANDARD', approvalStatus: 'PENDING' }) }, operationModel, draftModel: { updateOne: async () => ({ matchedCount: 1 }) }, scheduleAction: async () => ({ queueJobId: 'job-persist-error' }) });
+  assert.equal(result[0].status, 'QUEUED');
+  assert.equal(scheduleStatus, 'GENERATING');
+});

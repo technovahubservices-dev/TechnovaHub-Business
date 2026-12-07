@@ -63,8 +63,32 @@ export async function runOneTimeGooglePostScheduleRecovery({ scheduleId, expecte
       await scheduleModel.updateOne({ _id: claimed._id, status: 'GENERATING', version: claimed.version }, { $set: { status: queued.queued ? 'QUEUED' : 'DRAFT_READY', draft: draft._id, operation: queued.operation?._id } });
       results.push({ id: claimed._id, status: queued.queued ? 'QUEUED' : 'DRAFT_READY' });
     } catch (error) {
-      await scheduleModel.updateOne({ _id: claimed._id, status: 'GENERATING', version: claimed.version }, { $set: { status: 'FAILED', errorReason: error?.code || 'generation_failed' } });
-      results.push({ id: claimed._id, status: 'FAILED', reasonCode: error?.code || 'generation_failed' });
+      const persistedOperation = typeof operationModel.findOne === 'function'
+        ? await operationModel.findOne({ workspace: claimed.workspace, oneTimeSchedule: claimed._id }).lean().catch(() => null)
+        : null;
+      const persistedDraft = typeof draftModel.findOne === 'function'
+        ? await draftModel.findOne({ _id: { $exists: true }, workspace: claimed.workspace, googleConnection: claimed.googleConnection, accountId: claimed.accountId, locationId: claimed.locationId, generationSlotKey: `one-time:${claimed.idempotencyKey}` }).lean().catch(() => null)
+        : null;
+      const recoveredStatus = persistedOperation?.status === 'QUEUED'
+        ? 'QUEUED'
+        : persistedOperation?.status === 'SCHEDULED'
+          ? 'DRAFT_READY'
+        : persistedDraft
+          ? 'DRAFT_READY'
+          : 'FAILED';
+      const reasonCode = error?.code || 'generation_failed';
+      console.error('Google Post one-time generation failed', {
+        workspace: String(claimed.workspace),
+        connection: String(claimed.googleConnection),
+        location: String(claimed.locationId),
+        scheduleId: String(claimed._id),
+        stage: persistedOperation ? 'schedule_state_recovery' : 'generation_or_queue',
+        errorName: error?.name || 'Error',
+        code: reasonCode,
+        stackLocation: String(error?.stack || '').split('\n')[1]?.trim()?.slice(0, 240),
+      });
+      await scheduleModel.updateOne({ _id: claimed._id, status: 'GENERATING', version: claimed.version }, { $set: { status: recoveredStatus, errorReason: recoveredStatus === 'FAILED' ? reasonCode : null, ...(persistedDraft?._id ? { draft: persistedDraft._id } : {}), ...(persistedOperation?._id ? { operation: persistedOperation._id } : {}) } }).catch(() => {});
+      results.push({ id: claimed._id, status: recoveredStatus, reasonCode });
     }
   }
   return results;
