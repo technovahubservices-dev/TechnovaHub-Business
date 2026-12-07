@@ -1,6 +1,14 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { configureReviewPollingSafely, initializeGooglePostSchedulers } from '../worker.js';
+import { configureReviewPollingSafely, formatStartupError, initializeGooglePostSchedulers } from '../worker.js';
+
+test('worker startup diagnostics expose a sanitized message and stack location', () => {
+  const diagnostics = formatStartupError(Object.assign(new Error('MEDIA_SIGNING_SECRET is missing; token=private-value'), { code: 'secret_invalid' }));
+  assert.equal(diagnostics.code, 'secret_invalid');
+  assert.match(diagnostics.message, /MEDIA_SIGNING_SECRET/);
+  assert.doesNotMatch(diagnostics.message, /private-value/);
+  assert.match(diagnostics.stackLocation, /^at /);
+});
 
 test('review polling registration failure does not abort worker startup', async () => {
   const warnings = [];

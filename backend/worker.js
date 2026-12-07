@@ -49,6 +49,17 @@ export async function configureReviewPollingSafely({ configure = configureReview
   }
 }
 
+export function formatStartupError(error) {
+  const sanitize = (value) => String(value ?? '').replace(/(?:mongodb(?:\+srv)?|redis(?:s)?):\/\/[^\s]+/gi, '[connection-redacted]').replace(/(?:bearer\s+|(?:api[_-]?key|token|secret|password)[=:]?)[^\s]+/gi, '[redacted]').slice(0, 240);
+  const stackLocation = String(error?.stack ?? '').split('\n').find((line) => /^\s*at\s/.test(line))?.trim();
+  return {
+    name: error?.name ?? 'Error',
+    code: error?.code ?? 'worker_startup_failed',
+    message: sanitize(error?.message ?? 'Worker startup failed.'),
+    ...(stackLocation ? { stackLocation: sanitize(stackLocation) } : {}),
+  };
+}
+
 export function initializeGooglePostSchedulers({ googleConnection, redisClient, recover, generate, recoveryScheduler = startGooglePostRecoveryScheduler, generationScheduler = startGooglePostGenerationScheduler, logger = console } = {}) {
   const recovery = googleConnection ? recoveryScheduler({ recover, redis: redisClient }) : null;
   if (recovery) logger.info?.('Google Post recovery scheduler initialized', { intervalMs: 60_000 });
@@ -281,7 +292,7 @@ if (!redis) {
   // diagnostics; the production `node worker.js` entry point still runs it.
   if (fileURLToPath(import.meta.url) === process.argv[1]) {
     run().catch(async (error) => {
-      console.error('Worker startup failed', { name: error.name, code: error.code });
+      console.error('Worker startup failed', formatStartupError(error));
       process.exitCode = 1;
       await Promise.allSettled([closeJobQueue(), disconnectDatabase()]);
     });
