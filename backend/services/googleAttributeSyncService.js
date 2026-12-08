@@ -20,6 +20,11 @@ const metadataFor = (metadata, key) => {
 const valuesFor = (item) => Array.isArray(item?.values) ? item.values : [];
 const normalizeValue = (value) => JSON.stringify(value === undefined ? null : value);
 
+export function normalizeAttributeMetadata(response) {
+  const values = Array.isArray(response) ? response : response?.attributeMetadata || response?.attributes || response?.items || [];
+  return values.filter((item) => item && typeof item === 'object' && (item.attributeId || item.name));
+}
+
 function toGoogleAttribute(metadata, value) {
   const name = metadataName(metadata);
   const type = String(metadata?.valueType || '').toUpperCase();

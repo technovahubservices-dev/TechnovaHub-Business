@@ -1,10 +1,19 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { syncGoogleAttributes, toGoogleAttribute } from '../services/googleAttributeSyncService.js';
+import { normalizeAttributeMetadata, syncGoogleAttributes, toGoogleAttribute } from '../services/googleAttributeSyncService.js';
 
 const link = { workspace: 'workspace-1', googleConnection: 'connection-1', locationResource: 'accounts/account-1/locations/location-1', status: 'linked' };
 const metadata = [{ attributeId: 'attributes/has_wheelchair_accessible_seating', valueType: 'BOOL', displayName: 'Wheelchair access' }, { attributeId: 'attributes/wi_fi', valueType: 'REPEATED_ENUM', displayName: 'Wi-Fi', valueMetadata: [{ value: 'free_wi_fi', displayName: 'Free Wi-Fi' }] }];
 const connection = { withAccessToken: async (_user, operation) => ({ data: await operation('access-token') }) };
+
+test('metadata normalization accepts the documented and safe response shapes', () => {
+  const entries = [{ attributeId: 'attributes/parking', valueType: 'BOOL' }];
+  assert.deepEqual(normalizeAttributeMetadata({ attributeMetadata: entries }), entries);
+  assert.deepEqual(normalizeAttributeMetadata(entries), entries);
+  assert.deepEqual(normalizeAttributeMetadata({ attributes: entries }), entries);
+  assert.deepEqual(normalizeAttributeMetadata({ attributeMetadata: [{ valueType: 'BOOL' }, null] }), []);
+  assert.deepEqual(normalizeAttributeMetadata({}), []);
+});
 
 test('attribute values use Google metadata value types and update masks', async () => {
   const calls = [];

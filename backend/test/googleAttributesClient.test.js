@@ -12,6 +12,7 @@ test('attributes client uses official v1 metadata, get, update and Google-update
   await googleBusinessProfileClient.googleUpdatedAttributes('token', '123');
   const calls = request.mock.calls.map(({ arguments: [options] }) => options);
   assert.equal(calls[0].params.parent, 'locations/123');
+  assert.equal(calls[0].params.pageSize, 200);
   assert.equal(calls[1].url, 'https://mybusinessbusinessinformation.googleapis.com/v1/locations/123/attributes');
   assert.equal(calls[2].params.attributeMask, 'attributes/wifi');
   assert.deepEqual(calls[2].data, { name: 'locations/123/attributes', attributes: [{ name: 'attributes/wifi', values: [true] }] });

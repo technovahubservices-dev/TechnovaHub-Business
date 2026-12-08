@@ -2,11 +2,20 @@ import BusinessAttributes from '../models/BusinessAttributes.js';
 import GoogleLocationLink from '../models/GoogleLocationLink.js';
 import { resolveWorkspaceConnection, ConnectionResolutionError } from '../services/googleConnectionResolver.js';
 import { hasLocationAccess } from '../services/workspaceAuthorization.js';
-import { syncGoogleAttributes } from '../services/googleAttributeSyncService.js';
+import { normalizeAttributeMetadata, syncGoogleAttributes } from '../services/googleAttributeSyncService.js';
 import { googleBusinessProfileClient } from '../services/googleBusinessProfileClient.js';
 
 const internalKeys = new Set(['accessibility', 'wheelchairAccess', 'parking', 'wifi', 'paymentMethods', 'delivery', 'takeaway', 'dineIn', 'outdoorSeating']);
 const workspace = (req) => req.workspace.workspace._id;
+const providerDetails = (error) => {
+  const body = error?.response?.data?.error || error?.response?.data;
+  return {
+    status: Number(error?.response?.status || body?.code || 0) || null,
+    code: body?.status || body?.reason || body?.code || error?.code || null,
+    message: String(body?.message || error?.message || 'Google attribute metadata request failed.')
+      .replace(/https?:\/\/[^\s]+/gi, '[endpoint]').replace(/bearer\s+[^\s]+/gi, 'Bearer [redacted]').replace(/\s+/g, ' ').slice(0, 300),
+  };
+};
 const validValues = (values) => values && typeof values === 'object' && !Array.isArray(values) && Object.entries(values).length <= 100 && Object.entries(values).every(([key, value]) => {
   if (!(internalKeys.has(key) || /^attributes\/[A-Za-z0-9_.:-]+$/.test(key))) return false;
   if (typeof value === 'boolean') return true;
@@ -17,6 +26,7 @@ const validValues = (values) => values && typeof values === 'object' && !Array.i
 export function createBusinessAttributesController(model = BusinessAttributes, dependencies = {}) {
   const profileClient = dependencies.profileClient || googleBusinessProfileClient;
   const connectionService = dependencies.connectionService;
+  const logger = dependencies.logger || console;
   const links = async (req) => GoogleLocationLink.find({ workspace: workspace(req), status: 'linked' }).select('googleConnection accountResource locationResource displayName address').lean();
   const selectedLink = async (req, selected) => {
     const locationId = String(selected?.locationId || '');
@@ -35,21 +45,36 @@ export function createBusinessAttributesController(model = BusinessAttributes, d
       return res.json({ attributes: item });
     },
     googleLocations: async (req, res) => {
-      const result = (await links(req)).map((link) => ({ connectionId: String(link.googleConnection), accountId: link.accountResource.replace(/^accounts\//, ''), locationId: link.locationResource.split('/').pop(), locationResource: link.locationResource, name: link.displayName || link.locationResource, address: link.address || null })).filter((location) => hasLocationAccess(req.workspace, location.locationId));
+      const linked = await links(req);
+      const result = linked.map((link) => ({ connectionId: String(link.googleConnection), accountId: link.accountResource.replace(/^accounts\//, ''), locationId: link.locationResource.split('/').pop(), locationResource: link.locationResource, name: link.displayName || link.locationResource, address: link.address || null })).filter((location) => hasLocationAccess(req.workspace, location.locationId));
+      logger.info?.('Google attribute locations resolved', { workspaceId: String(workspace(req)), linkedCount: linked.length, authorizedCount: result.length });
       return res.json({ locations: result });
     },
     google: async (req, res) => {
       const locationId = String(req.query.locationId || '');
       if (!locationId || !hasLocationAccess(req.workspace, locationId)) return res.status(403).json({ error: 'You do not have access to this Google location.', code: 'location_access_denied' });
       const link = (await links(req)).find((entry) => entry.locationResource.endsWith(`/locations/${locationId}`));
-      if (!link || !connectionService) return res.status(200).json({ status: 'NOT_CONNECTED', metadata: [], attributes: [] });
+      if (!link || !connectionService) {
+        logger.warn?.('Google attribute metadata request skipped', { locationId, reason: !link ? 'location_not_linked' : 'connection_unavailable' });
+        return res.status(200).json({ status: 'NOT_CONNECTED', metadata: [], attributes: [] });
+      }
       let selected;
       try { selected = await resolveWorkspaceConnection({ userId: req.user._id, workspaceId: workspace(req), connectionId: String(link.googleConnection) }); }
       catch (error) { if (error instanceof ConnectionResolutionError) return res.status(200).json({ status: 'NOT_CONNECTED', metadata: [], attributes: [] }); throw error; }
+      const locationResource = link.locationResource;
+      const metadataRequest = { endpoint: 'https://mybusinessbusinessinformation.googleapis.com/v1/attributes', params: { parent: `locations/${locationId}`, pageSize: 200 } };
+      logger.info?.('Google attribute metadata request', { locationResource, endpoint: metadataRequest.endpoint, params: metadataRequest.params });
       const result = await connectionService.withAccessToken(req.user._id, async (token) => ({ metadata: await profileClient.attributeMetadata(token, locationId), attributes: await profileClient.getAttributes(token, locationId) }), { workspace: selected.workspaceId, connectionId: selected.connectionId });
       if (result?.connectionStatus) return res.status(200).json({ status: 'NOT_CONNECTED', metadata: [], attributes: [] });
-      if (result?.providerError) return res.status(502).json({ error: 'Unable to load Google attribute metadata.' });
-      return res.json({ status: 'NOT_SYNCED', metadata: result.data?.metadata?.attributeMetadata || [], attributes: result.data?.attributes?.attributes || [] });
+      if (result?.providerError) {
+        const details = providerDetails(result.providerError);
+        logger.warn?.('Google attribute metadata request failed', { locationResource, endpoint: metadataRequest.endpoint, params: metadataRequest.params, httpStatus: details.status, googleCode: details.code, googleMessage: details.message });
+        return res.status(502).json({ error: `Unable to load Google attribute metadata${details.status ? ` (${details.status}${details.code ? ` ${details.code}` : ''})` : ''}: ${details.message}`, code: 'google_attribute_metadata_failed' });
+      }
+      const metadata = normalizeAttributeMetadata(result.data?.metadata);
+      const attributes = Array.isArray(result.data?.attributes) ? result.data.attributes : result.data?.attributes?.attributes || [];
+      logger.info?.('Google attribute metadata response', { locationResource, endpoint: metadataRequest.endpoint, httpStatus: 200, returned: Array.isArray(result.data?.metadata?.attributeMetadata) ? result.data.metadata.attributeMetadata.length : Array.isArray(result.data?.metadata) ? result.data.metadata.length : 0, retained: metadata.length });
+      return res.json({ status: metadata.length ? 'NOT_SYNCED' : 'EMPTY', metadata, attributes });
     },
     syncGoogle: async (req, res) => {
       const locations = Array.isArray(req.body?.locations) ? req.body.locations : [];

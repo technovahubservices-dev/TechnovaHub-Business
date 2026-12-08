@@ -22,8 +22,11 @@ export default function AttributesSyncPage() {
   const [savedGoogleValues, setSavedGoogleValues] = useState({});
   const [syncResults, setSyncResults] = useState([]);
   const [loading, setLoading] = useState(false);
+  const [metadataError, setMetadataError] = useState('');
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState('');
+  const [locationsLoading, setLocationsLoading] = useState(true);
+  const [locationsError, setLocationsError] = useState('');
 
   const loadInternal = useCallback(async () => {
     try { const data = await attributesApi.get(locationId); setInternalValues(data.attributes?.values || {}); }
@@ -31,22 +34,27 @@ export default function AttributesSyncPage() {
   }, [locationId]);
 
   const loadGoogle = useCallback(async () => {
-    if (!locationId) { setMetadata([]); setGoogleValues({}); setSavedGoogleValues({}); return; }
+    if (!locationId) { setMetadata([]); setGoogleValues({}); setSavedGoogleValues({}); setMetadataError(''); return; }
     setLoading(true);
+    setMetadataError('');
     try {
       const data = await attributesApi.google(locationId);
-      setMetadata(data.metadata || []);
-      const nextValues = normalizeGoogleAttributes(data.attributes || [], data.metadata || []);
+      const nextMetadata = data.metadata || [];
+      setMetadata(nextMetadata);
+      const nextValues = normalizeGoogleAttributes(data.attributes || [], nextMetadata);
       setGoogleValues(nextValues); setSavedGoogleValues(nextValues);
-    } catch (error) { setMessage(error.response?.data?.error || 'Unable to load Google attribute metadata.'); }
+      if (data.status === 'EMPTY') setMessage('Google returned no supported attribute metadata for this location.');
+      else if (data.status === 'NOT_CONNECTED') setMessage('This location is not connected to Google.');
+    } catch (error) { const text = error.response?.data?.error || 'Unable to load Google attribute metadata.'; setMetadataError(text); setMessage(text); }
     finally { setLoading(false); }
   }, [locationId]);
 
   useEffect(() => {
     attributesApi.googleLocations().then((data) => {
-      const next = data.locations || []; setLocations(next);
+      const next = data.locations || []; setLocations(next); setLocationsError('');
       if (next[0]) { setLocationId(next[0].locationId); setSelected(next[0]); }
-    }).catch(() => setLocations([]));
+    }).catch((error) => { setLocations([]); setLocationsError(error.response?.data?.error || 'Unable to load connected Google locations.'); })
+      .finally(() => setLocationsLoading(false));
   }, []);
   useEffect(() => { const timer = setTimeout(() => { loadInternal(); loadGoogle(); }, 0); return () => clearTimeout(timer); }, [loadInternal, loadGoogle]);
 
@@ -94,8 +102,8 @@ export default function AttributesSyncPage() {
   return <section className="attributes-page">
     <PageHeading title="Business attributes" description="Save internal amenities separately, or explicitly synchronize only attributes Google reports as supported." />
     {message && <Notice>{message}</Notice>}
-    <section className="card form-card attributes-location-card"><div><h2>Connected Google location</h2><p className="detail-text">Choose the location whose supported Google attributes you want to review.</p></div><select aria-label="Connected Google location" value={locationId} onChange={changeLocation}><option value="">Choose a location</option>{locations.map((location) => <option key={location.locationResource} value={location.locationId}>{location.name}</option>)}</select></section>
+    <section className="card form-card attributes-location-card"><div><h2>Connected Google location</h2><p className="detail-text">Choose the location whose supported Google attributes you want to review.</p></div>{locationsLoading ? <p role="status">Loading connected locations...</p> : locationsError ? <p className="detail-text">{locationsError}</p> : <select aria-label="Connected Google location" value={locationId} onChange={changeLocation}><option value="">Choose a location</option>{locations.map((location) => <option key={location.locationResource} value={location.locationId}>{location.name}</option>)}</select>}</section>
     <form className="card form-card attributes-card" onSubmit={saveInternal}><div className="attributes-card-heading"><div><h2>Internal attributes</h2><p className="detail-text">Workspace values saved here remain internal and never trigger a Google update.</p></div><span className="badge badge-neutral">Internal only</span></div><div className="attributes-grid">{INTERNAL_FIELDS.map(([key, label]) => <label key={key} className="attribute-checkbox"><input type="checkbox" checked={Boolean(internalValues[key])} onChange={(event) => setInternalValues((current) => ({ ...current, [key]: event.target.checked }))} />{label}</label>)}</div><button className="button button-secondary" disabled={busy}>{busy ? 'Saving...' : 'Save internally'}</button></form>
-    <section className="card form-card attributes-card"><div className="attributes-card-heading"><div><h2>Google-supported attributes</h2><p className="detail-text">These fields come from Google metadata for the selected location. Only changed supported values can be synchronized.</p></div><span className="badge badge-info">Google metadata</span></div>{loading ? <p role="status">Loading Google metadata...</p> : visibleMetadata.length ? <div className="google-attributes-grid">{visibleMetadata.map(renderField)}</div> : <p className="detail-text">No Google attribute metadata is available for this location.</p>}<div className="attributes-actions"><button className="button button-primary" type="button" onClick={syncGoogle} disabled={busy || !locationId || !hasGoogleChanges}>{busy ? 'Synchronizing...' : 'Sync to Google'}</button>{syncResults.map((result) => <span className={`badge ${result.status === 'SYNCED' ? 'badge-success' : result.status === 'FAILED' ? 'badge-danger' : 'badge-warning'}`} key={`${result.locationId}-${result.status}`}>{result.locationId}: {result.status}{result.error ? ` — ${result.error}` : ''}</span>)}</div></section>
+    <section className="card form-card attributes-card"><div className="attributes-card-heading"><div><h2>Google-supported attributes</h2><p className="detail-text">These fields come from Google metadata for the selected location. Only changed supported values can be synchronized.</p></div><span className="badge badge-info">Google metadata</span></div>{loading ? <p role="status">Loading Google metadata...</p> : metadataError ? <p className="detail-text">{metadataError}</p> : visibleMetadata.length ? <div className="google-attributes-grid">{visibleMetadata.map(renderField)}</div> : <p className="detail-text">Google returned no supported attribute metadata for this location.</p>}<div className="attributes-actions"><button className="button button-primary" type="button" onClick={syncGoogle} disabled={busy || !locationId || !hasGoogleChanges}>{busy ? 'Synchronizing...' : 'Sync to Google'}</button>{syncResults.map((result) => <span className={`badge ${result.status === 'SYNCED' ? 'badge-success' : result.status === 'FAILED' ? 'badge-danger' : 'badge-warning'}`} key={`${result.locationId}-${result.status}`}>{result.locationId}: {result.status}{result.error ? ` — ${result.error}` : ''}</span>)}</div></section>
   </section>;
 }
