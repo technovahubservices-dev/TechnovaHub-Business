@@ -57,6 +57,41 @@ export const googleBusinessProfileClient = {
     return data;
   },
 
+  async attributeMetadata(accessToken, locationId) {
+    const api = google.mybusinessbusinessinformation({ version: 'v1', auth: authorization(accessToken) });
+    const { data } = await api.attributes.list({
+      parent: `locations/${String(locationId).replace(/^locations\//, '')}`,
+      pageSize: 200,
+    }, requestOptions);
+    return data;
+  },
+
+  async getAttributes(accessToken, locationId) {
+    const api = google.mybusinessbusinessinformation({ version: 'v1', auth: authorization(accessToken) });
+    const { data } = await api.locations.getAttributes({
+      name: `locations/${String(locationId).replace(/^locations\//, '')}/attributes`,
+    }, requestOptions);
+    return data;
+  },
+
+  async updateAttributes(accessToken, locationId, attributes, attributeMask) {
+    const api = google.mybusinessbusinessinformation({ version: 'v1', auth: authorization(accessToken) });
+    const { data } = await api.locations.updateAttributes({
+      name: `locations/${String(locationId).replace(/^locations\//, '')}/attributes`,
+      attributeMask: attributeMask.join(','),
+      requestBody: { name: `locations/${String(locationId).replace(/^locations\//, '')}/attributes`, attributes },
+    }, requestOptions);
+    return data;
+  },
+
+  async googleUpdatedAttributes(accessToken, locationId) {
+    const api = google.mybusinessbusinessinformation({ version: 'v1', auth: authorization(accessToken) });
+    const { data } = await api.locations.attributes.getGoogleUpdated({
+      name: `locations/${String(locationId).replace(/^locations\//, '')}/attributes`,
+    }, requestOptions);
+    return data;
+  },
+
   async updateLocation(accessToken, locationId, profile, updateMask) {
     const api = google.mybusinessbusinessinformation({ version: 'v1', auth: authorization(accessToken) });
     try {
