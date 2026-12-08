@@ -52,19 +52,19 @@ test('category discovery preserves provider errors', async (t) => {
 });
 
 test('matching retries transient Google 5xx responses and succeeds within the bound', async () => {
-  let calls = 0; const delays = [];
-  const result = await withTransientRetries(async () => { calls += 1; if (calls < 3) throw Object.assign(new Error('temporary provider failure'), { response: { status: 500 } }); return { googleLocations: [] }; }, { sleep: async (delay) => delays.push(delay) });
-  assert.deepEqual(result, { googleLocations: [] }); assert.equal(calls, 3); assert.deepEqual(delays, [100, 200]);
+  let calls = 0; const delays = []; const attempts = []; const retries = []; const failures = [];
+  const result = await withTransientRetries(async () => { calls += 1; if (calls < 3) throw Object.assign(new Error('temporary provider failure'), { response: { status: 500, data: { error: { status: 'INTERNAL' } } } }); return { googleLocations: [] }; }, { sleep: async (delay) => delays.push(delay), onAttempt: (details) => attempts.push(details), onRetry: (details) => retries.push(details), onFinalFailure: (details) => failures.push(details) });
+  assert.deepEqual(result, { googleLocations: [] }); assert.equal(calls, 3); assert.deepEqual(delays, [100, 200]); assert.deepEqual(attempts.map((item) => [item.attempt, item.maxAttempts, item.httpStatus, item.retryDecision]), [[1, 3, 500, 'retry'], [2, 3, 500, 'retry'], [3, 3, 200, 'success']]); assert.deepEqual(retries.map((item) => item.delayMs), [100, 200]); assert.equal(failures.length, 0);
 });
 
 test('matching stops after bounded transient retries and preserves persistent 5xx failure', async () => {
-  let calls = 0;
-  await assert.rejects(() => withTransientRetries(async () => { calls += 1; throw Object.assign(new Error('internal'), { response: { status: 500 } }); }, { sleep: async () => {} }), /internal/);
-  assert.equal(calls, 3);
+  let calls = 0; const attempts = []; const failures = [];
+  await assert.rejects(() => withTransientRetries(async () => { calls += 1; throw Object.assign(new Error('internal'), { response: { status: 500, data: { error: { status: 'INTERNAL' } } } }); }, { sleep: async () => {}, onAttempt: (details) => attempts.push(details), onFinalFailure: (details) => failures.push(details) }), /internal/);
+  assert.equal(calls, 3); assert.deepEqual(attempts.map((item) => item.retryDecision), ['retry', 'retry', 'final_failure']); assert.deepEqual(failures.map((item) => [item.attempt, item.maxAttempts, item.httpStatus, item.googleCode]), [[3, 3, 500, 'INTERNAL']]);
 });
 
 test('matching does not retry non-transient provider failures', async () => {
-  let calls = 0;
-  await assert.rejects(() => withTransientRetries(async () => { calls += 1; throw Object.assign(new Error('forbidden'), { response: { status: 403 } }); }, { sleep: async () => {} }), /forbidden/);
-  assert.equal(calls, 1);
+  let calls = 0; const attempts = []; const retries = []; const failures = [];
+  await assert.rejects(() => withTransientRetries(async () => { calls += 1; throw Object.assign(new Error('forbidden'), { response: { status: 403, data: { error: { status: 'PERMISSION_DENIED' } } } }); }, { sleep: async () => {}, onAttempt: (details) => attempts.push(details), onRetry: (details) => retries.push(details), onFinalFailure: (details) => failures.push(details) }), /forbidden/);
+  assert.equal(calls, 1); assert.deepEqual(attempts.map((item) => [item.httpStatus, item.googleCode, item.retryDecision]), [[403, 'PERMISSION_DENIED', 'no_retry']]); assert.equal(retries.length, 0); assert.deepEqual(failures.map((item) => [item.httpStatus, item.googleCode]), [[403, 'PERMISSION_DENIED']]);
 });

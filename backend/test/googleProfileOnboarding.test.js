@@ -81,6 +81,15 @@ test('logs a sanitized matching request shape without business text or credentia
   assert.doesNotMatch(JSON.stringify(diagnostics), /Example Cafe|1 Main Street|token/);
 });
 
+test('forwards sanitized attempt diagnostics with the onboarding correlation ID', async () => {
+  const model = fixtureModel(); const events = [];
+  const result = await createGoogleProfileOnboarding({ input, workspaceId: 'w1', userId: 'u1', connectionId: 'c1', accountResource: 'accounts/a1', model, connectionService, profileClient: { searchGoogleLocations: async (_token, _request, options) => { options.onAttempt({ attempt: 1, maxAttempts: 3, httpStatus: 500, googleCode: 'INTERNAL', elapsedMs: 12, retryDecision: 'retry' }); options.onRetry({ attempt: 1, nextAttempt: 2, maxAttempts: 3, httpStatus: 500, googleCode: 'INTERNAL', delayMs: 100 }); options.onAttempt({ attempt: 2, maxAttempts: 3, httpStatus: 200, googleCode: null, elapsedMs: 8, retryDecision: 'success' }); return { googleLocations: [{ location: { name: 'locations/existing' } }] }; } }, logger: { info: (message, data) => events.push({ message, data }), warn: () => {} }, requestId: 'req-attempts' });
+  assert.equal(result.status, 'MATCH_FOUND');
+  assert.deepEqual(events.filter((event) => event.message !== 'Google profile matching request').map((event) => event.message), ['Google profile matching attempt', 'Google profile matching retry scheduled', 'Google profile matching attempt']);
+  assert.ok(events.every((event) => event.data.requestId === 'req-attempts'));
+  assert.doesNotMatch(JSON.stringify(events), /Example Cafe|1 Main Street|https:\/\/example\.test|token/);
+});
+
 test('preserves matching provider status and code for common Google failures', async () => {
   for (const [status, code] of [[400, 'INVALID_ARGUMENT'], [401, 'UNAUTHENTICATED'], [403, 'PERMISSION_DENIED'], [429, 'RESOURCE_EXHAUSTED'], [500, 'INTERNAL']]) {
     const model = fixtureModel();

@@ -5,15 +5,36 @@ const transientServerError = (error) => {
   const status = Number(error?.response?.status);
   return Number.isInteger(status) && status >= 500 && status <= 599;
 };
+const providerStatus = (error) => Number(error?.response?.status) || null;
+const providerCode = (error) => {
+  const body = error?.response?.data?.error || error?.response?.data;
+  return body?.status || body?.reason || body?.code || error?.code || null;
+};
 const wait = (milliseconds) => new Promise((resolve) => setTimeout(resolve, milliseconds));
-export async function withTransientRetries(operation, { maxRetries = 2, sleep = wait } = {}) {
+const notify = (callback, payload) => { try { callback?.(payload); } catch { /* diagnostics must never affect matching */ } };
+export async function withTransientRetries(operation, { maxRetries = 2, sleep = wait, onAttempt, onRetry, onFinalFailure } = {}) {
+  const maxAttempts = maxRetries + 1;
   let attempt = 0;
   while (true) {
+    const attemptNumber = attempt + 1;
+    const startedAt = Date.now();
     try {
-      return await operation();
+      const result = await operation();
+      notify(onAttempt, { attempt: attemptNumber, maxAttempts, httpStatus: 200, googleCode: null, elapsedMs: Date.now() - startedAt, retryDecision: 'success' });
+      return result;
     } catch (error) {
-      if (!transientServerError(error) || attempt >= maxRetries) throw error;
-      await sleep(Math.min(1_000, 100 * (2 ** attempt)));
+      const httpStatus = providerStatus(error);
+      const googleCode = providerCode(error);
+      const canRetry = transientServerError(error) && attempt < maxRetries;
+      const retryDecision = canRetry ? 'retry' : (transientServerError(error) ? 'final_failure' : 'no_retry');
+      notify(onAttempt, { attempt: attemptNumber, maxAttempts, httpStatus, googleCode, elapsedMs: Date.now() - startedAt, retryDecision });
+      if (!canRetry) {
+        notify(onFinalFailure, { attempt: attemptNumber, maxAttempts, httpStatus, googleCode });
+        throw error;
+      }
+      const delayMs = Math.min(1_000, 100 * (2 ** attempt));
+      notify(onRetry, { attempt: attemptNumber, nextAttempt: attemptNumber + 1, maxAttempts, httpStatus, googleCode, delayMs });
+      await sleep(delayMs);
       attempt += 1;
     }
   }
@@ -70,12 +91,12 @@ export const googleBusinessProfileClient = {
     return { ...last, categories, nextPageToken: null };
   },
 
-  async searchGoogleLocations(accessToken, requestBody, { maxRetries = 2, sleep = wait } = {}) {
+  async searchGoogleLocations(accessToken, requestBody, options = {}) {
     // The current Business Information API exposes matching on the stable v1
     // surface. The request body must contain exactly one search union member
     // (`location` or `query`) and may include pageSize (maximum 10).
     const api = google.mybusinessbusinessinformation({ version: 'v1', auth: authorization(accessToken) });
-    return withTransientRetries(async () => (await api.googleLocations.search({ requestBody }, requestOptions)).data, { maxRetries, sleep });
+    return withTransientRetries(async () => (await api.googleLocations.search({ requestBody }, requestOptions)).data, options);
   },
 
   async createLocation(accessToken, accountResource, location, { validateOnly = false, requestId } = {}) {
