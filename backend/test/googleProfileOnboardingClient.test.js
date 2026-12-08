@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { google } from 'googleapis';
-import { googleBusinessProfileClient } from '../services/googleBusinessProfileClient.js';
+import { googleBusinessProfileClient, withTransientRetries } from '../services/googleBusinessProfileClient.js';
 
 test('onboarding client uses official matching, validation/create and verification endpoints', async (t) => {
   const transport = Object.getPrototypeOf(new google.auth.OAuth2().transporter);
@@ -49,4 +49,22 @@ test('category discovery preserves provider errors', async (t) => {
   const transport = Object.getPrototypeOf(new google.auth.OAuth2().transporter);
   t.mock.method(transport, 'request', async () => { throw Object.assign(new Error('quota'), { response: { status: 429 } }); });
   await assert.rejects(() => googleBusinessProfileClient.categories('token', { regionCode: 'IN' }));
+});
+
+test('matching retries transient Google 5xx responses and succeeds within the bound', async () => {
+  let calls = 0; const delays = [];
+  const result = await withTransientRetries(async () => { calls += 1; if (calls < 3) throw Object.assign(new Error('temporary provider failure'), { response: { status: 500 } }); return { googleLocations: [] }; }, { sleep: async (delay) => delays.push(delay) });
+  assert.deepEqual(result, { googleLocations: [] }); assert.equal(calls, 3); assert.deepEqual(delays, [100, 200]);
+});
+
+test('matching stops after bounded transient retries and preserves persistent 5xx failure', async () => {
+  let calls = 0;
+  await assert.rejects(() => withTransientRetries(async () => { calls += 1; throw Object.assign(new Error('internal'), { response: { status: 500 } }); }, { sleep: async () => {} }), /internal/);
+  assert.equal(calls, 3);
+});
+
+test('matching does not retry non-transient provider failures', async () => {
+  let calls = 0;
+  await assert.rejects(() => withTransientRetries(async () => { calls += 1; throw Object.assign(new Error('forbidden'), { response: { status: 403 } }); }, { sleep: async () => {} }), /forbidden/);
+  assert.equal(calls, 1);
 });

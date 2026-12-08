@@ -1,6 +1,23 @@
 import { google } from 'googleapis';
 
 const requestOptions = { timeout: 7_000, retry: false };
+const transientServerError = (error) => {
+  const status = Number(error?.response?.status);
+  return Number.isInteger(status) && status >= 500 && status <= 599;
+};
+const wait = (milliseconds) => new Promise((resolve) => setTimeout(resolve, milliseconds));
+export async function withTransientRetries(operation, { maxRetries = 2, sleep = wait } = {}) {
+  let attempt = 0;
+  while (true) {
+    try {
+      return await operation();
+    } catch (error) {
+      if (!transientServerError(error) || attempt >= maxRetries) throw error;
+      await sleep(Math.min(1_000, 100 * (2 ** attempt)));
+      attempt += 1;
+    }
+  }
+}
 
 export function authorization(accessToken) {
   const auth = new google.auth.OAuth2();
@@ -53,13 +70,12 @@ export const googleBusinessProfileClient = {
     return { ...last, categories, nextPageToken: null };
   },
 
-  async searchGoogleLocations(accessToken, requestBody) {
+  async searchGoogleLocations(accessToken, requestBody, { maxRetries = 2, sleep = wait } = {}) {
     // The current Business Information API exposes matching on the stable v1
     // surface. The request body must contain exactly one search union member
     // (`location` or `query`) and may include pageSize (maximum 10).
     const api = google.mybusinessbusinessinformation({ version: 'v1', auth: authorization(accessToken) });
-    const { data } = await api.googleLocations.search({ requestBody }, requestOptions);
-    return data;
+    return withTransientRetries(async () => (await api.googleLocations.search({ requestBody }, requestOptions)).data, { maxRetries, sleep });
   },
 
   async createLocation(accessToken, accountResource, location, { validateOnly = false, requestId } = {}) {

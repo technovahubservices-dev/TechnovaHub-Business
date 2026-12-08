@@ -71,6 +71,16 @@ test('persists sanitized provider failures without exposing credentials', async 
   assert.equal(result.status, 'FAILED'); assert.equal(result.errorCode, 'PERMISSION_DENIED'); assert.equal(result.errorStage, 'matching'); assert.equal(warnings[0].stage, 'matching'); assert.match(warnings[0].endpoint, /v1\/googleLocations:search$/); assert.equal(warnings[0].googleMessage, 'Business API not enabled'); assert.doesNotMatch(JSON.stringify(warnings), /secret-token/);
 });
 
+test('logs a sanitized matching request shape without business text or credentials', async () => {
+  const model = fixtureModel(); const diagnostics = [];
+  const result = await createGoogleProfileOnboarding({ input, workspaceId: 'w1', userId: 'u1', connectionId: 'c1', accountResource: 'accounts/a1', model, connectionService, profileClient: { searchGoogleLocations: async () => ({ googleLocations: [{ location: { name: 'locations/existing' } }] }) }, logger: { info: (_message, data) => diagnostics.push(data) }, requestId: 'req-shape' });
+  assert.equal(result.status, 'MATCH_FOUND');
+  assert.deepEqual(diagnostics[0].request.locationKeys, ['categories', 'languageCode', 'storefrontAddress', 'title', 'websiteUri'].sort());
+  assert.equal(diagnostics[0].request.titleLength, input.businessName.length);
+  assert.equal(diagnostics[0].request.categoryResourceNames[0], 'categories/cafe');
+  assert.doesNotMatch(JSON.stringify(diagnostics), /Example Cafe|1 Main Street|token/);
+});
+
 test('preserves matching provider status and code for common Google failures', async () => {
   for (const [status, code] of [[400, 'INVALID_ARGUMENT'], [401, 'UNAUTHENTICATED'], [403, 'PERMISSION_DENIED'], [429, 'RESOURCE_EXHAUSTED'], [500, 'INTERNAL']]) {
     const model = fixtureModel();

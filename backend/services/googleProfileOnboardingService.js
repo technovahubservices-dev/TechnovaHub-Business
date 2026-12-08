@@ -2,6 +2,17 @@ import { randomUUID } from 'node:crypto';
 
 const allowedTypes = new Set(['STOREFRONT', 'SERVICE_AREA', 'HYBRID']);
 const clean = (value, max = 500) => typeof value === 'string' ? value.trim().slice(0, max) : '';
+const matchingRequestSummary = (location, pageSize) => ({
+  pageSize,
+  locationKeys: Object.keys(location || {}).sort(),
+  titleLength: typeof location?.title === 'string' ? location.title.length : 0,
+  categoryResourceNames: [location?.categories?.primaryCategory?.name, ...(location?.categories?.additionalCategories || []).map((item) => item?.name)].filter(Boolean),
+  addressKeys: Object.keys(location?.storefrontAddress || {}).sort(),
+  hasServiceArea: Boolean(location?.serviceArea),
+  hasPhone: Boolean(location?.phoneNumbers?.primaryPhone),
+  hasWebsite: Boolean(location?.websiteUri),
+  hasProfileDescription: Boolean(location?.profile?.description),
+});
 const safeError = (error) => {
   const body = error?.response?.data?.error || error?.response?.data;
   const endpoint = error?.config?.url || error?.response?.config?.url || error?.request?.res?.responseUrl;
@@ -50,7 +61,9 @@ export async function createGoogleProfileOnboarding({ input, workspaceId, userId
     // googleLocations.search accepts pageSize and exactly one search union
     // (location or query). Account ownership is enforced by the OAuth token
     // and must not be sent as an unknown request-body field.
-    const matches = await profileClient.searchGoogleLocations(accessToken, { location: validation.value, pageSize: 10 });
+    const matchingRequest = { location: validation.value, pageSize: 10 };
+    logger.info?.('Google profile matching request', { workspaceId: String(workspaceId), requestId: String(requestId), stage: 'matching', operation: 'googleLocations.search', endpoint: 'https://mybusinessbusinessinformation.googleapis.com/v1/googleLocations:search', accountResource, request: matchingRequestSummary(matchingRequest.location, matchingRequest.pageSize) });
+    const matches = await profileClient.searchGoogleLocations(accessToken, matchingRequest);
     const possibleMatches = matches?.googleLocations || matches?.locations || [];
     if (possibleMatches.length) return { matches: possibleMatches, status: 'MATCH_FOUND' };
     stage = validateOnly ? 'creation_validation' : 'creation';
