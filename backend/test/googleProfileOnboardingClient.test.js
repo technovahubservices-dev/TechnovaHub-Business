@@ -35,6 +35,19 @@ test('onboarding client uses official matching, validation/create and verificati
   assert.equal(calls[6].url, 'https://mybusinessverifications.googleapis.com/v1/locations/123/verifications/v1:complete');
 });
 
+test('diagnostic matching comparison supports structured location and text query without fallback', async (t) => {
+  const transport = Object.getPrototypeOf(new google.auth.OAuth2().transporter);
+  const request = t.mock.method(transport, 'request', async ({ data }) => ({ data: { googleLocations: [], received: data } }));
+  const structured = await googleBusinessProfileClient.searchGoogleLocations('token', {
+    pageSize: 10,
+    location: { title: 'Cafe', languageCode: 'en', categories: { primaryCategory: { name: 'categories/cafe' } }, storefrontAddress: { regionCode: 'IN', addressLines: ['1 Main Street'] } },
+  });
+  const query = await googleBusinessProfileClient.searchGoogleLocations('token', { pageSize: 10, query: 'Cafe, India' });
+  assert.deepEqual(request.mock.calls[0].arguments[0].data, { pageSize: 10, location: { title: 'Cafe', languageCode: 'en', categories: { primaryCategory: { name: 'categories/cafe' } }, storefrontAddress: { regionCode: 'IN', addressLines: ['1 Main Street'] } } });
+  assert.deepEqual(request.mock.calls[1].arguments[0].data, { pageSize: 10, query: 'Cafe, India' });
+  assert.deepEqual(structured.googleLocations, []); assert.deepEqual(query.googleLocations, []);
+});
+
 test('category discovery follows every page, preserves region parameters, and removes duplicate IDs', async (t) => {
   const transport = Object.getPrototypeOf(new google.auth.OAuth2().transporter);
   const request = t.mock.method(transport, 'request', async ({ params }) => ({ data: params.pageToken ? { categories: [{ name: 'categories/Bakery', displayName: 'Bakery' }, { name: 'categories/Auto', displayName: 'Auto duplicate' }] } : { categories: [{ name: 'categories/Auto', displayName: 'Auto' }, { name: 'categories/Beauty', displayName: 'Beauty' }], nextPageToken: 'page-2' } }));

@@ -13,11 +13,18 @@ const matchingRequestSummary = (location, pageSize) => ({
   hasWebsite: Boolean(location?.websiteUri),
   hasProfileDescription: Boolean(location?.profile?.description),
 });
+const sanitizeErrorDetails = (details) => (Array.isArray(details) ? details.slice(0, 8).map((detail) => ({
+  type: typeof detail?.['@type'] === 'string' ? detail['@type'].slice(0, 160) : undefined,
+  reason: typeof detail?.reason === 'string' ? detail.reason.slice(0, 160) : undefined,
+  domain: typeof detail?.domain === 'string' ? detail.domain.slice(0, 160) : undefined,
+  fieldPaths: Array.isArray(detail?.fieldViolations) ? detail.fieldViolations.slice(0, 8).map((item) => typeof item?.field === 'string' ? item.field.slice(0, 160) : null).filter(Boolean) : undefined,
+  metadataKeys: detail?.metadata && typeof detail.metadata === 'object' ? Object.keys(detail.metadata).slice(0, 16).sort() : undefined,
+})).filter((detail) => detail.type || detail.reason || detail.domain || detail.fieldPaths?.length || detail.metadataKeys?.length) : []);
 const safeError = (error) => {
   const body = error?.response?.data?.error || error?.response?.data;
   const endpoint = error?.config?.url || error?.response?.config?.url || error?.request?.res?.responseUrl;
   const providerMessage = typeof body === 'string' ? body : body?.message;
-  return { status: Number(error?.response?.status || body?.code || 0) || null, code: body?.status || body?.reason || body?.code || error?.code || 'provider_error', message: String(providerMessage || error?.message || 'Google Business Profile request failed.').replace(/https?:\/\/[^\s]+/gi, '[endpoint]').replace(/bearer\s+[^\s]+/gi, 'Bearer [redacted]').replace(/\s+/g, ' ').slice(0, 300), endpoint: typeof endpoint === 'string' ? endpoint.replace(/[?#].*$/, '').replace(/https?:\/\/[^\s]+/gi, '[endpoint]').slice(0, 240) : undefined };
+  return { status: Number(error?.response?.status || body?.code || 0) || null, code: body?.status || body?.reason || body?.code || error?.code || 'provider_error', message: String(providerMessage || error?.message || 'Google Business Profile request failed.').replace(/https?:\/\/[^\s]+/gi, '[endpoint]').replace(/bearer\s+[^\s]+/gi, 'Bearer [redacted]').replace(/\s+/g, ' ').slice(0, 300), endpoint: typeof endpoint === 'string' ? endpoint.replace(/[?#].*$/, '').replace(/https?:\/\/[^\s]+/gi, '[endpoint]').slice(0, 240) : undefined, details: sanitizeErrorDetails(body?.details) };
 };
 
 export function validateBusinessInfo(input = {}) {
@@ -91,7 +98,7 @@ export async function createGoogleProfileOnboarding({ input, workspaceId, userId
     const details = safeError(error);
     const operation = stage === 'matching' ? 'googleLocations.search' : 'accounts.locations.create';
     const endpoint = details.endpoint || (stage === 'matching' ? 'https://mybusinessbusinessinformation.googleapis.com/v1/googleLocations:search' : 'https://mybusinessbusinessinformation.googleapis.com/v1/{account}/locations');
-    logger.warn?.('Google profile onboarding failed', { workspaceId: String(workspaceId), requestId: String(requestId), accountResource, stage, operation, endpoint, httpStatus: details.status, googleCode: details.code, googleMessage: details.message });
+    logger.warn?.('Google profile onboarding failed', { workspaceId: String(workspaceId), requestId: String(requestId), accountResource, stage, operation, endpoint, httpStatus: details.status, googleCode: details.code, googleMessage: details.message, googleDetails: details.details });
     return model.findOneAndUpdate({ _id: row._id }, { $set: { status: 'FAILED', errorCode: details.code, errorMessage: details.message, errorStage: stage } }, { new: true }).lean();
   }
 }

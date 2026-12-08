@@ -71,6 +71,18 @@ test('persists sanitized provider failures without exposing credentials', async 
   assert.equal(result.status, 'FAILED'); assert.equal(result.errorCode, 'PERMISSION_DENIED'); assert.equal(result.errorStage, 'matching'); assert.equal(warnings[0].stage, 'matching'); assert.match(warnings[0].endpoint, /v1\/googleLocations:search$/); assert.equal(warnings[0].googleMessage, 'Business API not enabled'); assert.doesNotMatch(JSON.stringify(warnings), /secret-token/);
 });
 
+test('captures only safe structured provider error details', async () => {
+  const model = fixtureModel(); const warnings = [];
+  const error = Object.assign(new Error('provider'), { response: { status: 400, data: { error: { status: 'INVALID_ARGUMENT', message: 'Invalid matching request', details: [{ '@type': 'type.googleapis.com/google.rpc.BadRequest', fieldViolations: [{ field: 'location.serviceArea.businessType', description: 'invalid' }] }, { '@type': 'type.googleapis.com/google.rpc.ErrorInfo', reason: 'INVALID_ARGUMENT', domain: 'googleapis.com', metadata: { account: 'accounts/private', token: 'secret' } }] } } } });
+  const result = await createGoogleProfileOnboarding({ input, workspaceId: 'w1', userId: 'u1', connectionId: 'c1', accountResource: 'accounts/a1', model, connectionService, profileClient: { searchGoogleLocations: async () => { throw error; } }, logger: { warn: (_message, data) => warnings.push(data) }, requestId: 'req-details' });
+  assert.equal(result.status, 'FAILED');
+  assert.deepEqual(warnings[0].googleDetails, [
+    { type: 'type.googleapis.com/google.rpc.BadRequest', reason: undefined, domain: undefined, fieldPaths: ['location.serviceArea.businessType'], metadataKeys: undefined },
+    { type: 'type.googleapis.com/google.rpc.ErrorInfo', reason: 'INVALID_ARGUMENT', domain: 'googleapis.com', fieldPaths: undefined, metadataKeys: ['account', 'token'] },
+  ]);
+  assert.doesNotMatch(JSON.stringify(warnings), /accounts\/private|secret/);
+});
+
 test('logs a sanitized matching request shape without business text or credentials', async () => {
   const model = fixtureModel(); const diagnostics = [];
   const result = await createGoogleProfileOnboarding({ input, workspaceId: 'w1', userId: 'u1', connectionId: 'c1', accountResource: 'accounts/a1', model, connectionService, profileClient: { searchGoogleLocations: async () => ({ googleLocations: [{ location: { name: 'locations/existing' } }] }) }, logger: { info: (_message, data) => diagnostics.push(data) }, requestId: 'req-shape' });
