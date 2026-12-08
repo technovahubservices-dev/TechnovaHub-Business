@@ -25,6 +25,21 @@ export function normalizeAttributeMetadata(response) {
   return values.filter((item) => item && typeof item === 'object' && (item.attributeId || item.name));
 }
 
+export function attributeMetadataShape(response) {
+  const candidates = [
+    ['attributeMetadata', response?.attributeMetadata],
+    ['attributes', response?.attributes],
+    ['items', response?.items],
+    ['root', response],
+  ];
+  const detected = candidates.find(([, value]) => Array.isArray(value));
+  return {
+    topLevelKeys: response && typeof response === 'object' && !Array.isArray(response) ? Object.keys(response).slice(0, 20) : [],
+    metadataPath: detected?.[0] || null,
+    rawMetadataCount: detected ? detected[1].length : 0,
+  };
+}
+
 function toGoogleAttribute(metadata, value) {
   const name = metadataName(metadata);
   const type = String(metadata?.valueType || '').toUpperCase();

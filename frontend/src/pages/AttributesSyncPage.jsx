@@ -23,6 +23,7 @@ export default function AttributesSyncPage() {
   const [syncResults, setSyncResults] = useState([]);
   const [loading, setLoading] = useState(false);
   const [metadataError, setMetadataError] = useState('');
+  const [metadataDiagnostics, setMetadataDiagnostics] = useState(null);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState('');
   const [locationsLoading, setLocationsLoading] = useState(true);
@@ -34,18 +35,20 @@ export default function AttributesSyncPage() {
   }, [locationId]);
 
   const loadGoogle = useCallback(async () => {
-    if (!locationId) { setMetadata([]); setGoogleValues({}); setSavedGoogleValues({}); setMetadataError(''); return; }
+    if (!locationId) { setMetadata([]); setGoogleValues({}); setSavedGoogleValues({}); setMetadataError(''); setMetadataDiagnostics(null); return; }
     setLoading(true);
     setMetadataError('');
+    setMetadataDiagnostics(null);
     try {
       const data = await attributesApi.google(locationId);
       const nextMetadata = data.metadata || [];
+      setMetadataDiagnostics(data.diagnostics || null);
       setMetadata(nextMetadata);
       const nextValues = normalizeGoogleAttributes(data.attributes || [], nextMetadata);
       setGoogleValues(nextValues); setSavedGoogleValues(nextValues);
       if (data.status === 'EMPTY') setMessage('Google returned no supported attribute metadata for this location.');
       else if (data.status === 'NOT_CONNECTED') setMessage('This location is not connected to Google.');
-    } catch (error) { const text = error.response?.data?.error || 'Unable to load Google attribute metadata.'; setMetadataError(text); setMessage(text); }
+    } catch (error) { const text = error.response?.data?.error || 'Unable to load Google attribute metadata.'; setMetadataDiagnostics(error.response?.data?.diagnostics || null); setMetadataError(text); setMessage(text); }
     finally { setLoading(false); }
   }, [locationId]);
 
@@ -84,6 +87,7 @@ export default function AttributesSyncPage() {
     setLocationId(event.target.value);
     setSelected(next || null);
     setMetadata([]);
+    setMetadataDiagnostics(null);
     setGoogleValues({});
     setSavedGoogleValues({});
     setSyncResults([]);
@@ -104,6 +108,6 @@ export default function AttributesSyncPage() {
     {message && <Notice>{message}</Notice>}
     <section className="card form-card attributes-location-card"><div><h2>Connected Google location</h2><p className="detail-text">Choose the location whose supported Google attributes you want to review.</p></div>{locationsLoading ? <p role="status">Loading connected locations...</p> : locationsError ? <p className="detail-text">{locationsError}</p> : <select aria-label="Connected Google location" value={locationId} onChange={changeLocation}><option value="">Choose a location</option>{locations.map((location) => <option key={location.locationResource} value={location.locationId}>{location.name}</option>)}</select>}</section>
     <form className="card form-card attributes-card" onSubmit={saveInternal}><div className="attributes-card-heading"><div><h2>Internal attributes</h2><p className="detail-text">Workspace values saved here remain internal and never trigger a Google update.</p></div><span className="badge badge-neutral">Internal only</span></div><div className="attributes-grid">{INTERNAL_FIELDS.map(([key, label]) => <label key={key} className="attribute-checkbox"><input type="checkbox" checked={Boolean(internalValues[key])} onChange={(event) => setInternalValues((current) => ({ ...current, [key]: event.target.checked }))} />{label}</label>)}</div><button className="button button-secondary" disabled={busy}>{busy ? 'Saving...' : 'Save internally'}</button></form>
-    <section className="card form-card attributes-card"><div className="attributes-card-heading"><div><h2>Google-supported attributes</h2><p className="detail-text">These fields come from Google metadata for the selected location. Only changed supported values can be synchronized.</p></div><span className="badge badge-info">Google metadata</span></div>{loading ? <p role="status">Loading Google metadata...</p> : metadataError ? <p className="detail-text">{metadataError}</p> : visibleMetadata.length ? <div className="google-attributes-grid">{visibleMetadata.map(renderField)}</div> : <p className="detail-text">Google returned no supported attribute metadata for this location.</p>}<div className="attributes-actions"><button className="button button-primary" type="button" onClick={syncGoogle} disabled={busy || !locationId || !hasGoogleChanges}>{busy ? 'Synchronizing...' : 'Sync to Google'}</button>{syncResults.map((result) => <span className={`badge ${result.status === 'SYNCED' ? 'badge-success' : result.status === 'FAILED' ? 'badge-danger' : 'badge-warning'}`} key={`${result.locationId}-${result.status}`}>{result.locationId}: {result.status}{result.error ? ` — ${result.error}` : ''}</span>)}</div></section>
+    <section className="card form-card attributes-card"><div className="attributes-card-heading"><div><h2>Google-supported attributes</h2><p className="detail-text">These fields come from Google metadata for the selected location. Only changed supported values can be synchronized.</p></div><span className="badge badge-info">Google metadata</span></div>{loading ? <p role="status">Loading Google metadata...</p> : metadataError ? <p className="detail-text">{metadataError}</p> : visibleMetadata.length ? <div className="google-attributes-grid">{visibleMetadata.map(renderField)}</div> : <p className="detail-text">Google returned no supported attribute metadata for this location.</p>}{metadataDiagnostics && <details className="detail-text"><summary>Metadata diagnostics</summary><div>Location: {metadataDiagnostics.locationResource || 'Unavailable'}</div><div>HTTP status: {metadataDiagnostics.httpStatus ?? 'Unavailable'}</div><div>Response keys: {(metadataDiagnostics.topLevelKeys || []).join(', ') || 'None'}</div><div>Detected path: {metadataDiagnostics.metadataPath || 'None'}</div><div>Raw items: {metadataDiagnostics.rawMetadataCount ?? 0}</div><div>Normalized items: {metadataDiagnostics.normalizedMetadataCount ?? 0}</div><div>Supported items: {metadataDiagnostics.retainedSupportedAttributeCount ?? 0}</div>{metadataDiagnostics.googleCode && <div>Google code: {metadataDiagnostics.googleCode}</div>}</details>}<div className="attributes-actions"><button className="button button-primary" type="button" onClick={syncGoogle} disabled={busy || !locationId || !hasGoogleChanges}>{busy ? 'Synchronizing...' : 'Sync to Google'}</button>{syncResults.map((result) => <span className={`badge ${result.status === 'SYNCED' ? 'badge-success' : result.status === 'FAILED' ? 'badge-danger' : 'badge-warning'}`} key={`${result.locationId}-${result.status}`}>{result.locationId}: {result.status}{result.error ? ` — ${result.error}` : ''}</span>)}</div></section>
   </section>;
 }

@@ -2,7 +2,7 @@ import BusinessAttributes from '../models/BusinessAttributes.js';
 import GoogleLocationLink from '../models/GoogleLocationLink.js';
 import { resolveWorkspaceConnection, ConnectionResolutionError } from '../services/googleConnectionResolver.js';
 import { hasLocationAccess } from '../services/workspaceAuthorization.js';
-import { normalizeAttributeMetadata, syncGoogleAttributes } from '../services/googleAttributeSyncService.js';
+import { attributeMetadataShape, normalizeAttributeMetadata, syncGoogleAttributes } from '../services/googleAttributeSyncService.js';
 import { googleBusinessProfileClient } from '../services/googleBusinessProfileClient.js';
 
 const internalKeys = new Set(['accessibility', 'wheelchairAccess', 'parking', 'wifi', 'paymentMethods', 'delivery', 'takeaway', 'dineIn', 'outdoorSeating']);
@@ -16,6 +16,8 @@ const providerDetails = (error) => {
       .replace(/https?:\/\/[^\s]+/gi, '[endpoint]').replace(/bearer\s+[^\s]+/gi, 'Bearer [redacted]').replace(/\s+/g, ' ').slice(0, 300),
   };
 };
+const diagnosticRole = (role) => ['business_owner', 'administrator', 'admin'].includes(String(role));
+const supportedMetadata = (items) => items.filter((item) => ['BOOL', 'BOOLEAN', 'ENUM', 'REPEATED_ENUM', 'STRING', 'URL', 'URI'].includes(String(item?.valueType || '').toUpperCase())).length;
 const validValues = (values) => values && typeof values === 'object' && !Array.isArray(values) && Object.entries(values).length <= 100 && Object.entries(values).every(([key, value]) => {
   if (!(internalKeys.has(key) || /^attributes\/[A-Za-z0-9_.:-]+$/.test(key))) return false;
   if (typeof value === 'boolean') return true;
@@ -69,12 +71,16 @@ export function createBusinessAttributesController(model = BusinessAttributes, d
       if (result?.providerError) {
         const details = providerDetails(result.providerError);
         logger.warn?.('Google attribute metadata request failed', { locationResource, endpoint: metadataRequest.endpoint, params: metadataRequest.params, httpStatus: details.status, googleCode: details.code, googleMessage: details.message });
-        return res.status(502).json({ error: `Unable to load Google attribute metadata${details.status ? ` (${details.status}${details.code ? ` ${details.code}` : ''})` : ''}: ${details.message}`, code: 'google_attribute_metadata_failed' });
+        const diagnostics = { locationResource, endpoint: metadataRequest.endpoint, httpStatus: details.status, googleCode: details.code, googleMessage: details.message, topLevelKeys: [], metadataPath: null, rawMetadataCount: 0, normalizedMetadataCount: 0, retainedSupportedAttributeCount: 0 };
+        return res.status(502).json({ error: `Unable to load Google attribute metadata${details.status ? ` (${details.status}${details.code ? ` ${details.code}` : ''})` : ''}: ${details.message}`, code: 'google_attribute_metadata_failed', ...(diagnosticRole(req.workspace.role) ? { diagnostics } : {}) });
       }
-      const metadata = normalizeAttributeMetadata(result.data?.metadata);
+      const rawMetadata = result.data?.metadata;
+      const shape = attributeMetadataShape(rawMetadata);
+      const metadata = normalizeAttributeMetadata(rawMetadata);
       const attributes = Array.isArray(result.data?.attributes) ? result.data.attributes : result.data?.attributes?.attributes || [];
-      logger.info?.('Google attribute metadata response', { locationResource, endpoint: metadataRequest.endpoint, httpStatus: 200, returned: Array.isArray(result.data?.metadata?.attributeMetadata) ? result.data.metadata.attributeMetadata.length : Array.isArray(result.data?.metadata) ? result.data.metadata.length : 0, retained: metadata.length });
-      return res.json({ status: metadata.length ? 'NOT_SYNCED' : 'EMPTY', metadata, attributes });
+      const diagnostics = { locationResource, endpoint: metadataRequest.endpoint, params: metadataRequest.params, httpStatus: 200, googleCode: null, googleMessage: null, ...shape, normalizedMetadataCount: metadata.length, retainedSupportedAttributeCount: supportedMetadata(metadata) };
+      logger.info?.('Google attribute metadata response', { locationResource, endpoint: metadataRequest.endpoint, httpStatus: diagnostics.httpStatus, metadataPath: diagnostics.metadataPath, returned: diagnostics.rawMetadataCount, retained: diagnostics.normalizedMetadataCount, supported: diagnostics.retainedSupportedAttributeCount });
+      return res.json({ status: metadata.length ? 'NOT_SYNCED' : 'EMPTY', metadata, attributes, ...(diagnosticRole(req.workspace.role) ? { diagnostics } : {}) });
     },
     syncGoogle: async (req, res) => {
       const locations = Array.isArray(req.body?.locations) ? req.body.locations : [];
