@@ -39,6 +39,16 @@ export const normalizeGoogleAttributes = (attributes = [], metadata = []) => {
   }).filter(([key, value]) => key && value !== undefined));
 };
 
+export const uniqueGoogleMetadata = (metadata = []) => {
+  const seen = new Set();
+  return metadata.filter((item) => {
+    const key = attributeKey(item);
+    if (!key || seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+};
+
 export const changedGoogleValues = (values = {}, savedValues = {}) => Object.fromEntries(
   Object.entries(values).filter(([key, value]) => JSON.stringify(value) !== JSON.stringify(savedValues[key])
     && value !== undefined && value !== '' && !(Array.isArray(value) && !value.length)),

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import test from 'node:test';
-import { attributeKey, changedGoogleValues, googleValueFromAttribute, isGoogleBooleanChecked, normalizeGoogleAttributes, updateAttributeValue } from '../src/utils/attributeValues.js';
+import { attributeKey, changedGoogleValues, googleValueFromAttribute, isGoogleBooleanChecked, normalizeGoogleAttributes, uniqueGoogleMetadata, updateAttributeValue } from '../src/utils/attributeValues.js';
 
 const source = fs.readFileSync(new URL('../src/pages/AttributesSyncPage.jsx', import.meta.url), 'utf8');
 
@@ -15,6 +15,8 @@ test('Attributes UI uses connected locations and dynamic Google metadata', () =>
   assert.match(source, /google-attributes-grid/);
   assert.match(source, /attributes-actions/);
   assert.match(source, /checked={isGoogleBooleanChecked\(value\)}/);
+  assert.match(source, /data-attribute-name={key}/);
+  assert.match(source, /name={key}/);
 });
 
 test('Google attribute values update independently by normalized resource name', () => {
@@ -49,6 +51,19 @@ test('Malformed boolean payloads never render as checked', () => {
   assert.equal(isGoogleBooleanChecked('false'), false);
   assert.equal(isGoogleBooleanChecked([]), false);
   assert.equal(isGoogleBooleanChecked({ value: true }), false);
+});
+
+test('Rendered metadata has unique resource names and duplicate metadata cannot share a checkbox', () => {
+  const metadata = [
+    { attributeId: 'attributes/a', valueType: 'BOOLEAN' },
+    { attributeId: 'attributes/a', valueType: 'BOOLEAN' },
+    { attributeId: 'attributes/b', valueType: 'BOOLEAN' },
+    { attributeId: 'attributes/c', valueType: 'BOOLEAN' },
+    { attributeId: 'attributes/d', valueType: 'BOOLEAN' },
+  ];
+  const visible = uniqueGoogleMetadata(metadata);
+  assert.deepEqual(visible.map(attributeKey), ['attributes/a', 'attributes/b', 'attributes/c', 'attributes/d']);
+  assert.equal(new Set(visible.map(attributeKey)).size, visible.length);
 });
 
 test('Google values are normalized by metadata type without cross-attribute selection', () => {
