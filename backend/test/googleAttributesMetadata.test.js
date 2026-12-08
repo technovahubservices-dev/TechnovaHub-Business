@@ -15,7 +15,7 @@ test('metadata endpoint returns normalized Google metadata and values', async (t
   const controller = createBusinessAttributesController({}, {
     connectionService: { withAccessToken: async (_user, operation) => ({ data: await operation('token') }) },
     profileClient: {
-      attributeMetadata: async (_token, locationId) => { metadataCalls += 1; assert.equal(locationId, 'location-1'); return { attributeMetadata: [{ attributeId: 'attributes/parking', valueType: 'BOOL' }] }; },
+      attributeMetadata: async (_token, locationId) => { metadataCalls += 1; assert.equal(locationId, 'location-1'); return { attributeMetadata: [{ parent: 'attributes/parking', valueType: 'BOOL', displayName: 'Parking' }] }; },
       getAttributes: async (_token, locationId) => { attributeCalls += 1; assert.equal(locationId, 'location-1'); return { attributes: [{ name: 'attributes/parking', values: [true] }] }; },
     },
     logger: { info() {}, warn() {} },
@@ -75,7 +75,7 @@ test('metadata diagnostics are not exposed to ordinary workspace members', async
   mockLinks(t);
   const controller = createBusinessAttributesController({}, {
     connectionService: { withAccessToken: async (_user, operation) => ({ data: await operation('token') }) },
-    profileClient: { attributeMetadata: async () => ({ attributeMetadata: [{ attributeId: 'attributes/parking', valueType: 'BOOL' }] }), getAttributes: async () => ({ attributes: [] }) },
+    profileClient: { attributeMetadata: async () => ({ attributeMetadata: [{ parent: 'attributes/parking', valueType: 'BOOL', displayName: 'Parking' }] }), getAttributes: async () => ({ attributes: [] }) },
     logger: { info() {}, warn() {} },
   });
   const res = response();

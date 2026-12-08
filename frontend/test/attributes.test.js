@@ -17,6 +17,9 @@ test('Attributes UI uses connected locations and dynamic Google metadata', () =>
   assert.match(source, /checked={isGoogleBooleanChecked\(value\)}/);
   assert.match(source, /data-attribute-name={key}/);
   assert.match(source, /name={key}/);
+  assert.match(source, /\.filter\(\(item\) => !item\.deprecated\)/);
+  assert.match(source, /REPEATED_ENUM/);
+  assert.match(source, /type === 'URL' || type === 'URI'/);
 });
 
 test('Google attribute values update independently by normalized resource name', () => {

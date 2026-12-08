@@ -92,7 +92,7 @@ export default function AttributesSyncPage() {
     setSavedGoogleValues({});
     setSyncResults([]);
   };
-  const visibleMetadata = uniqueGoogleMetadata(metadata);
+  const visibleMetadata = uniqueGoogleMetadata(metadata).filter((item) => !item.deprecated);
   const renderField = (item) => {
     const key = nameOf(item); const type = String(item.valueType || '').toUpperCase(); const value = googleValues[key]; const options = item.valueMetadata || [];
     const textValue = typeof value === 'string' ? value : '';

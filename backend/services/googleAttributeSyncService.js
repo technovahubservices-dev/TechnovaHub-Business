@@ -22,7 +22,26 @@ const normalizeValue = (value) => JSON.stringify(value === undefined ? null : va
 
 export function normalizeAttributeMetadata(response) {
   const values = Array.isArray(response) ? response : response?.attributeMetadata || response?.attributes || response?.items || [];
-  return values.filter((item) => item && typeof item === 'object' && (item.attributeId || item.name));
+  const supportedTypes = new Set(['BOOL', 'ENUM', 'REPEATED_ENUM', 'URL']);
+  return values.map((item) => {
+    if (!item || typeof item !== 'object' || typeof item.parent !== 'string' || !item.parent.trim()) return null;
+    const googleType = String(item.valueType || '').toUpperCase();
+    if (!supportedTypes.has(googleType)) return null;
+    const parent = item.parent.trim();
+    return {
+      ...item,
+      parent,
+      attributeId: parent,
+      name: parent,
+      googleValueType: googleType,
+      valueType: googleType === 'BOOL' ? 'BOOLEAN' : googleType,
+      displayName: item.displayName || parent,
+      groupDisplayName: item.groupDisplayName || '',
+      repeatable: Boolean(item.repeatable),
+      valueMetadata: Array.isArray(item.valueMetadata) ? item.valueMetadata : [],
+      deprecated: Boolean(item.deprecated),
+    };
+  }).filter(Boolean);
 }
 
 export function attributeMetadataShape(response) {
@@ -63,7 +82,7 @@ export async function syncGoogleAttributes({ values, locationId, link, workspace
   if (String(link.workspace) !== String(workspaceId)) return { status: 'NOT_CONNECTED', locationId, error: 'The selected location is not part of this workspace.' };
   const operation = async (accessToken) => {
     const metadataResponse = await profileClient.attributeMetadata(accessToken, locationId);
-    const metadata = metadataResponse?.attributeMetadata || [];
+    const metadata = normalizeAttributeMetadata(metadataResponse).filter((item) => !item.deprecated);
     const current = await profileClient.getAttributes(accessToken, locationId);
     const currentAttributes = Array.isArray(current?.attributes) ? current.attributes : [];
     const requested = Object.entries(values || {});
