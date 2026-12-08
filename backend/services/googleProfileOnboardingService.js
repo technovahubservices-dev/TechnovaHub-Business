@@ -10,15 +10,20 @@ const safeError = (error) => {
 export function validateBusinessInfo(input = {}) {
   const businessName = clean(input.businessName, 160);
   const categoryId = clean(input.categoryId, 200);
+  const languageCode = clean(input.languageCode || 'en', 20);
   const businessType = clean(input.businessType, 40).toUpperCase();
   const regionCode = clean(input.regionCode, 2).toUpperCase();
-  if (!businessName || !categoryId || !regionCode || !allowedTypes.has(businessType)) return { error: 'Business name, Google category, region code and a supported business type are required.' };
+  if (!businessName || !categoryId || !/^categories\/[A-Za-z0-9_.:-]+$/.test(categoryId) || !regionCode || !allowedTypes.has(businessType)) return { error: 'Business name, a Google category resource, region code and a supported business type are required.' };
+  if (!/^[A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,8})*$/.test(languageCode)) return { error: 'Language code must be a valid BCP-47 language tag.' };
   if (businessType !== 'SERVICE_AREA' && (!input.address || !Array.isArray(input.address.addressLines) || !input.address.addressLines.length)) return { error: 'A storefront address is required for this business type.' };
   if (input.websiteUri && !/^https:\/\//i.test(input.websiteUri)) return { error: 'Website must use HTTPS.' };
   return { value: {
     title: businessName,
-    primaryCategory: { name: categoryId },
-    ...(Array.isArray(input.additionalCategoryIds) && input.additionalCategoryIds.length ? { additionalCategories: input.additionalCategoryIds.slice(0, 9).map((name) => ({ name: clean(name, 200) })).filter((item) => item.name) } : {}),
+    languageCode,
+    categories: {
+      primaryCategory: { name: categoryId },
+      ...(Array.isArray(input.additionalCategoryIds) && input.additionalCategoryIds.length ? { additionalCategories: input.additionalCategoryIds.slice(0, 9).map((name) => clean(name, 200)).filter((name) => /^categories\/[A-Za-z0-9_.:-]+$/.test(name)).map((name) => ({ name })) } : {}),
+    },
     ...(businessType !== 'SERVICE_AREA' ? { storefrontAddress: input.address } : {}),
     ...(input.serviceArea ? { serviceArea: input.serviceArea } : {}),
     ...(input.phone ? { phoneNumbers: { primaryPhone: clean(input.phone, 40) } } : {}),

@@ -19,7 +19,25 @@ const connectionService = { withAccessToken: async (_user, operation) => ({ data
 test('validates required business information and HTTPS websites', () => {
   assert.match(validateBusinessInfo({}).error, /required/);
   assert.match(validateBusinessInfo({ ...input, websiteUri: 'http://example.test' }).error, /HTTPS/);
-  assert.equal(validateBusinessInfo(input).value.primaryCategory.name, 'categories/cafe');
+  const payload = validateBusinessInfo(input).value;
+  assert.equal(payload.categories.primaryCategory.name, 'categories/cafe');
+  assert.equal(payload.primaryCategory, undefined);
+  assert.equal(payload.languageCode, 'en');
+});
+
+test('builds valid storefront, service-area and hybrid Location category/address structures', () => {
+  const storefront = validateBusinessInfo({ ...input, additionalCategoryIds: ['categories/bakery'], languageCode: 'en-IN' }).value;
+  assert.deepEqual(storefront.categories, { primaryCategory: { name: 'categories/cafe' }, additionalCategories: [{ name: 'categories/bakery' }] });
+  assert.ok(storefront.storefrontAddress);
+  const serviceArea = validateBusinessInfo({ ...input, businessType: 'SERVICE_AREA', address: undefined, serviceArea: { places: { placeInfos: [{ placeId: 'ChIJtest' }] } } }).value;
+  assert.equal(serviceArea.storefrontAddress, undefined); assert.deepEqual(serviceArea.serviceArea, { places: { placeInfos: [{ placeId: 'ChIJtest' }] } });
+  const hybrid = validateBusinessInfo({ ...input, businessType: 'HYBRID', serviceArea: { places: { placeInfos: [{ placeId: 'ChIJtest' }] } } }).value;
+  assert.ok(hybrid.storefrontAddress); assert.ok(hybrid.serviceArea);
+});
+
+test('rejects display labels that are not Google category resource names', () => {
+  const result = validateBusinessInfo({ ...input, categoryId: 'Cafe' });
+  assert.match(result.error, /Google category resource/);
 });
 
 test('validates first, then creates exactly once with request idempotency', async () => {
@@ -29,8 +47,14 @@ test('validates first, then creates exactly once with request idempotency', asyn
   };
   const first = await createGoogleProfileOnboarding({ input, workspaceId: 'w1', userId: 'u1', connectionId: 'c1', accountResource: 'accounts/a1', model, connectionService, profileClient, validateOnly: true, confirm: false, requestId: 'req-1' });
   assert.equal(first.status, 'VALIDATED'); assert.equal(calls[0][1].pageSize, 10); assert.equal(calls[0][1].accountResource, undefined); assert.equal(calls[1][3].validateOnly, true);
+  assert.equal(calls[1][2].categories.primaryCategory.name, 'categories/cafe');
+  assert.equal(calls[1][2].primaryCategory, undefined);
+  assert.equal(calls[1][2].languageCode, 'en');
+  assert.equal(calls[1][2].storefrontAddress.addressLines[0], '1 Main Street');
   const second = await createGoogleProfileOnboarding({ input, workspaceId: 'w1', userId: 'u1', connectionId: 'c1', accountResource: 'accounts/a1', model, linkModel: { updateOne: async (filter, update, options) => links.push({ filter, update, options }) }, connectionService, profileClient, validateOnly: false, confirm: true, requestId: 'req-1' });
   assert.equal(second.status, 'CREATED'); assert.equal(calls.filter((call) => call[0] === 'create').length, 2);
+  assert.deepEqual(calls[3][2].categories, calls[1][2].categories);
+  assert.equal(calls[3][2].primaryCategory, undefined);
   assert.equal(links[0].filter.locationResource, 'locations/123'); assert.equal(links[0].options.upsert, true);
   const duplicate = await createGoogleProfileOnboarding({ input, workspaceId: 'w1', userId: 'u1', connectionId: 'c1', accountResource: 'accounts/a1', model, connectionService, profileClient, validateOnly: false, confirm: true, requestId: 'req-1' });
   assert.equal(duplicate.locationResource, 'locations/123'); assert.equal(calls.filter((call) => call[0] === 'create').length, 2);

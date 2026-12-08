@@ -7,7 +7,12 @@ test('onboarding client uses official matching, validation/create and verificati
   const transport = Object.getPrototypeOf(new google.auth.OAuth2().transporter);
   const request = t.mock.method(transport, 'request', async ({ url, params, data }) => ({ data: { name: 'locations/123', url, params, body: data } }));
   await googleBusinessProfileClient.searchGoogleLocations('token', { location: { title: 'Cafe' }, pageSize: 10 });
-  await googleBusinessProfileClient.createLocation('token', 'accounts/a1', { title: 'Cafe' }, { validateOnly: true, requestId: 'request-1' });
+  await googleBusinessProfileClient.createLocation('token', 'accounts/a1', {
+    title: 'Cafe',
+    languageCode: 'en',
+    categories: { primaryCategory: { name: 'categories/cafe' } },
+    storefrontAddress: { regionCode: 'IN', addressLines: ['1 Main Street'] },
+  }, { validateOnly: true, requestId: 'request-1' });
   await googleBusinessProfileClient.voiceOfMerchantState('token', 'locations/123');
   await googleBusinessProfileClient.verificationOptions('token', 'locations/123', 'en');
   await googleBusinessProfileClient.verifyLocation('token', 'locations/123', { method: 'PHONE' });
@@ -20,6 +25,9 @@ test('onboarding client uses official matching, validation/create and verificati
   assert.equal(calls[1].url, 'https://mybusinessbusinessinformation.googleapis.com/v1/accounts/a1/locations');
   assert.equal(calls[1].params.validateOnly, true);
   assert.equal(calls[1].params.requestId, 'request-1');
+  assert.equal(calls[1].data.categories.primaryCategory.name, 'categories/cafe');
+  assert.equal(calls[1].data.primaryCategory, undefined);
+  assert.equal(calls[1].data.languageCode, 'en');
   assert.equal(calls[2].url, 'https://mybusinessverifications.googleapis.com/v1/locations/123/VoiceOfMerchantState');
   assert.equal(calls[3].url, 'https://mybusinessverifications.googleapis.com/v1/locations/123:fetchVerificationOptions');
   assert.equal(calls[4].url, 'https://mybusinessverifications.googleapis.com/v1/locations/123:verify');
