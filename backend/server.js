@@ -25,6 +25,7 @@ import createManagementRoutes from './routes/managementRoutes.js';
 import createSeoRoutes from './routes/seoRoutes.js';
 import createReportRoutes from './routes/reportRoutes.js';
 import createAttributesRoutes from './routes/attributesRoutes.js';
+import createGoogleProfileOnboardingRoutes from './routes/googleProfileOnboardingRoutes.js';
 import createChecklistRoutes from './routes/checklistRoutes.js';
 import createRestaurantRetailRoutes from './routes/restaurantRetailRoutes.js';
 import createMediaRoutes from './routes/mediaRoutes.js';
@@ -109,6 +110,7 @@ async function start() {
   app.use('/api/seo', createSeoRoutes(jwtConfig));
   app.use('/api/reports', createReportRoutes(jwtConfig));
   app.use('/api/attributes', createAttributesRoutes(jwtConfig, googleConfig));
+  app.use('/api/google-profile-onboarding', createGoogleProfileOnboardingRoutes(jwtConfig, googleConfig));
   app.use('/api/checklist', createChecklistRoutes(jwtConfig));
   app.use('/api/restaurant-retail', createRestaurantRetailRoutes(jwtConfig));
   app.use('/api/media', createMediaRoutes(jwtConfig));

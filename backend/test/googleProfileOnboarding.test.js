@@ -1,0 +1,49 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { createGoogleProfileOnboarding, validateBusinessInfo } from '../services/googleProfileOnboardingService.js';
+
+const input = { businessName: 'Example Cafe', categoryId: 'categories/cafe', regionCode: 'IN', businessType: 'STOREFRONT', address: { regionCode: 'IN', addressLines: ['1 Main Street'] }, websiteUri: 'https://example.test' };
+
+function fixtureModel() {
+  const rows = [];
+  return {
+    rows,
+    findOne: (filter) => ({ lean: async () => rows.find((row) => String(row.workspace) === String(filter.workspace) && row.requestId === filter.requestId) || null }),
+    create: async (row) => { const value = { ...row, _id: `onboarding-${rows.length + 1}` }; rows.push(value); return value; },
+    findOneAndUpdate: (filter, update) => ({ lean: async () => { const row = rows.find((item) => String(item._id) === String(filter._id)); Object.assign(row, update.$set); return row; } }),
+  };
+}
+
+const connectionService = { withAccessToken: async (_user, operation) => ({ data: await operation('fixture-token') }) };
+
+test('validates required business information and HTTPS websites', () => {
+  assert.match(validateBusinessInfo({}).error, /required/);
+  assert.match(validateBusinessInfo({ ...input, websiteUri: 'http://example.test' }).error, /HTTPS/);
+  assert.equal(validateBusinessInfo(input).value.primaryCategory.name, 'categories/cafe');
+});
+
+test('validates first, then creates exactly once with request idempotency', async () => {
+  const model = fixtureModel(); const calls = []; const links = []; const profileClient = {
+    searchGoogleLocations: async (_token, body) => { calls.push(['search', body]); return { googleLocations: [] }; },
+    createLocation: async (_token, account, body, options) => { calls.push(['create', account, body, options]); return { name: 'locations/123', title: body.title }; },
+  };
+  const first = await createGoogleProfileOnboarding({ input, workspaceId: 'w1', userId: 'u1', connectionId: 'c1', accountResource: 'accounts/a1', model, connectionService, profileClient, validateOnly: true, confirm: false, requestId: 'req-1' });
+  assert.equal(first.status, 'VALIDATED'); assert.equal(calls[1][3].validateOnly, true);
+  const second = await createGoogleProfileOnboarding({ input, workspaceId: 'w1', userId: 'u1', connectionId: 'c1', accountResource: 'accounts/a1', model, linkModel: { updateOne: async (filter, update, options) => links.push({ filter, update, options }) }, connectionService, profileClient, validateOnly: false, confirm: true, requestId: 'req-1' });
+  assert.equal(second.status, 'CREATED'); assert.equal(calls.filter((call) => call[0] === 'create').length, 2);
+  assert.equal(links[0].filter.locationResource, 'locations/123'); assert.equal(links[0].options.upsert, true);
+  const duplicate = await createGoogleProfileOnboarding({ input, workspaceId: 'w1', userId: 'u1', connectionId: 'c1', accountResource: 'accounts/a1', model, connectionService, profileClient, validateOnly: false, confirm: true, requestId: 'req-1' });
+  assert.equal(duplicate.locationResource, 'locations/123'); assert.equal(calls.filter((call) => call[0] === 'create').length, 2);
+});
+
+test('returns a match and never creates a duplicate', async () => {
+  const model = fixtureModel(); let creates = 0; const result = await createGoogleProfileOnboarding({ input, workspaceId: 'w1', userId: 'u1', connectionId: 'c1', accountResource: 'accounts/a1', model, connectionService, profileClient: { searchGoogleLocations: async () => ({ googleLocations: [{ location: { name: 'locations/existing' }, requestAdminRightsUri: 'https://business.google.com/request' }] }), createLocation: async () => { creates += 1; } }, validateOnly: true, requestId: 'req-match' });
+  assert.equal(result.status, 'MATCH_FOUND'); assert.equal(result.matches.length, 1); assert.equal(creates, 0);
+});
+
+test('persists sanitized provider failures without exposing credentials', async () => {
+  const model = fixtureModel(); const warnings = []; const error = Object.assign(new Error('request failed with bearer secret-token'), { response: { status: 403, data: { error: { status: 'PERMISSION_DENIED', message: 'Business API not enabled' } } } });
+  const result = await createGoogleProfileOnboarding({ input, workspaceId: 'w1', userId: 'u1', connectionId: 'c1', accountResource: 'accounts/a1', model, connectionService, profileClient: { searchGoogleLocations: async () => { throw error; } }, logger: { warn: (_message, data) => warnings.push(data) }, requestId: 'req-fail' });
+  assert.equal(result.status, 'FAILED'); assert.equal(result.errorCode, 'PERMISSION_DENIED'); assert.equal(warnings[0].googleMessage, 'Business API not enabled'); assert.doesNotMatch(JSON.stringify(warnings), /secret-token/);
+});
+

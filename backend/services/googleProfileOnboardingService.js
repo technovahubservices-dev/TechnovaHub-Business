@@ -1,0 +1,64 @@
+import { randomUUID } from 'node:crypto';
+
+const allowedTypes = new Set(['STOREFRONT', 'SERVICE_AREA', 'HYBRID']);
+const clean = (value, max = 500) => typeof value === 'string' ? value.trim().slice(0, max) : '';
+const safeError = (error) => {
+  const body = error?.response?.data?.error || error?.response?.data;
+  return { status: Number(error?.response?.status || body?.code || 0) || null, code: body?.status || body?.reason || body?.code || error?.code || 'provider_error', message: String(body?.message || error?.message || 'Google Business Profile request failed.').replace(/https?:\/\/[^\s]+/gi, '[endpoint]').replace(/bearer\s+[^\s]+/gi, 'Bearer [redacted]').replace(/\s+/g, ' ').slice(0, 300) };
+};
+
+export function validateBusinessInfo(input = {}) {
+  const businessName = clean(input.businessName, 160);
+  const categoryId = clean(input.categoryId, 200);
+  const businessType = clean(input.businessType, 40).toUpperCase();
+  const regionCode = clean(input.regionCode, 2).toUpperCase();
+  if (!businessName || !categoryId || !regionCode || !allowedTypes.has(businessType)) return { error: 'Business name, Google category, region code and a supported business type are required.' };
+  if (businessType !== 'SERVICE_AREA' && (!input.address || !Array.isArray(input.address.addressLines) || !input.address.addressLines.length)) return { error: 'A storefront address is required for this business type.' };
+  if (input.websiteUri && !/^https:\/\//i.test(input.websiteUri)) return { error: 'Website must use HTTPS.' };
+  return { value: {
+    title: businessName,
+    primaryCategory: { name: categoryId },
+    ...(Array.isArray(input.additionalCategoryIds) && input.additionalCategoryIds.length ? { additionalCategories: input.additionalCategoryIds.slice(0, 9).map((name) => ({ name: clean(name, 200) })).filter((item) => item.name) } : {}),
+    ...(businessType !== 'SERVICE_AREA' ? { storefrontAddress: input.address } : {}),
+    ...(input.serviceArea ? { serviceArea: input.serviceArea } : {}),
+    ...(input.phone ? { phoneNumbers: { primaryPhone: clean(input.phone, 40) } } : {}),
+    ...(input.websiteUri ? { websiteUri: clean(input.websiteUri, 2048) } : {}),
+    ...(input.description ? { profile: { description: clean(input.description, 750) } } : {}),
+    ...(input.regularHours ? { regularHours: input.regularHours } : {}),
+    ...(input.specialHours ? { specialHours: input.specialHours } : {}),
+  } };
+}
+
+export async function createGoogleProfileOnboarding({ input, workspaceId, userId, connectionId, accountResource, model, linkModel, connectionService, profileClient, confirm = false, validateOnly = true, requestId = randomUUID(), logger = console }) {
+  const validation = validateBusinessInfo(input);
+  if (validation.error) return { status: 'INVALID', errorCode: 'invalid_business_info', errorMessage: validation.error };
+  if (!/^accounts\/[A-Za-z0-9_-]+$/.test(accountResource || '')) return { status: 'INVALID', errorCode: 'invalid_account', errorMessage: 'Choose a valid Google account.' };
+  const existing = await model.findOne({ workspace: workspaceId, requestId }).lean();
+  if (existing && ['CREATED', 'PENDING_VERIFICATION', 'VERIFIED', 'MATCH_FOUND'].includes(existing.status)) return existing;
+  const row = existing || await model.create({ workspace: workspaceId, user: userId, googleConnection: connectionId, accountResource, requestId, businessInfo: validation.value, status: 'DRAFT', updatedBy: userId });
+  if (!confirm && !validateOnly) return row;
+  const operation = async (accessToken) => {
+    const matches = await profileClient.searchGoogleLocations(accessToken, { location: validation.value, accountResource });
+    const possibleMatches = matches?.googleLocations || matches?.locations || [];
+    if (possibleMatches.length) return { matches: possibleMatches, status: 'MATCH_FOUND' };
+    return { created: await profileClient.createLocation(accessToken, accountResource, validation.value, { validateOnly, requestId }), status: validateOnly ? 'VALIDATED' : 'CREATED' };
+  };
+  try {
+    const result = await connectionService.withAccessToken(userId, operation, { workspace: workspaceId, connectionId });
+    if (result?.connectionStatus) return model.findOneAndUpdate({ _id: row._id }, { $set: { status: 'FAILED', errorCode: result.connectionStatus, errorMessage: 'Google connection is unavailable.' } }, { new: true }).lean();
+    if (result?.providerError) throw result.providerError;
+    const data = result.data;
+    const update = data.status === 'MATCH_FOUND' ? { status: data.status, matches: data.matches, validatedAt: new Date() } : { status: data.status, locationResource: data.created?.name, locationId: data.created?.name?.split('/').pop(), createdAtGoogle: data.status === 'CREATED' ? new Date() : undefined, validatedAt: new Date(), errorCode: null, errorMessage: null };
+    const saved = await model.findOneAndUpdate({ _id: row._id }, { $set: update }, { new: true }).lean();
+    if (data.status === 'CREATED' && data.created?.name && linkModel) {
+      await linkModel.updateOne({ workspace: workspaceId, locationResource: data.created.name }, { $set: { googleConnection: connectionId, accountResource, displayName: validation.value.title, address: validation.value.storefrontAddress, linkedBy: userId, status: 'linked', unlinkedAt: null } }, { upsert: true });
+    }
+    return saved;
+  } catch (error) {
+    const details = safeError(error);
+    logger.warn?.('Google profile onboarding failed', { workspaceId: String(workspaceId), accountResource, operation: validateOnly ? 'accounts.locations.create.validateOnly' : 'accounts.locations.create', httpStatus: details.status, googleCode: details.code, googleMessage: details.message });
+    return model.findOneAndUpdate({ _id: row._id }, { $set: { status: 'FAILED', errorCode: details.code, errorMessage: details.message } }, { new: true }).lean();
+  }
+}
+
+export { safeError };

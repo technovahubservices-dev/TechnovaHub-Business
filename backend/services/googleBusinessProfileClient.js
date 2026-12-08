@@ -29,6 +29,56 @@ export const googleBusinessProfileClient = {
     return data;
   },
 
+  async categories(accessToken, params = {}) {
+    const api = google.mybusinessbusinessinformation({ version: 'v1', auth: authorization(accessToken) });
+    const { data } = await api.categories.list({ pageSize: 100, view: 'FULL', ...params }, requestOptions);
+    return data;
+  },
+
+  async searchGoogleLocations(accessToken, requestBody) {
+    // Google exposes the matching endpoint on the Business Information v1alpha
+    // surface; creation itself remains on the stable v1 surface below.
+    const api = google.mybusinessbusinessinformation({ version: 'v1alpha', auth: authorization(accessToken) });
+    const { data } = await api.googleLocations.search({ requestBody }, requestOptions);
+    return data;
+  },
+
+  async createLocation(accessToken, accountResource, location, { validateOnly = false, requestId } = {}) {
+    const api = google.mybusinessbusinessinformation({ version: 'v1', auth: authorization(accessToken) });
+    const { data } = await api.accounts.locations.create({ parent: accountResource, validateOnly, requestId, requestBody: location }, requestOptions);
+    return data;
+  },
+
+  async voiceOfMerchantState(accessToken, locationResource) {
+    const api = google.mybusinessverifications({ version: 'v1', auth: authorization(accessToken) });
+    const { data } = await api.locations.getVoiceOfMerchantState({ name: locationResource }, requestOptions);
+    return data;
+  },
+
+  async verificationOptions(accessToken, locationResource, languageCode = 'en') {
+    const api = google.mybusinessverifications({ version: 'v1', auth: authorization(accessToken) });
+    const { data } = await api.locations.fetchVerificationOptions({ location: locationResource, requestBody: { languageCode } }, requestOptions);
+    return data;
+  },
+
+  async verifyLocation(accessToken, locationResource, method) {
+    const api = google.mybusinessverifications({ version: 'v1', auth: authorization(accessToken) });
+    const { data } = await api.locations.verify({ name: locationResource, requestBody: { method } }, requestOptions);
+    return data;
+  },
+
+  async verifications(accessToken, locationResource) {
+    const api = google.mybusinessverifications({ version: 'v1', auth: authorization(accessToken) });
+    const { data } = await api.locations.verifications.list({ parent: locationResource }, requestOptions);
+    return data;
+  },
+
+  async completeVerification(accessToken, verificationResource) {
+    const api = google.mybusinessverifications({ version: 'v1', auth: authorization(accessToken) });
+    const { data } = await api.locations.verifications.complete({ name: verificationResource, requestBody: {} }, requestOptions);
+    return data;
+  },
+
   async location(accessToken, locationId) {
     const api = google.mybusinessbusinessinformation({ version: 'v1', auth: authorization(accessToken) });
     const { data } = await api.locations.get({
