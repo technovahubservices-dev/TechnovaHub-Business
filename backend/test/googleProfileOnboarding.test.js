@@ -68,6 +68,26 @@ test('returns a match and never creates a duplicate', async () => {
 test('persists sanitized provider failures without exposing credentials', async () => {
   const model = fixtureModel(); const warnings = []; const error = Object.assign(new Error('request failed with bearer secret-token'), { response: { status: 403, data: { error: { status: 'PERMISSION_DENIED', message: 'Business API not enabled' } } } });
   const result = await createGoogleProfileOnboarding({ input, workspaceId: 'w1', userId: 'u1', connectionId: 'c1', accountResource: 'accounts/a1', model, connectionService, profileClient: { searchGoogleLocations: async () => { throw error; } }, logger: { warn: (_message, data) => warnings.push(data) }, requestId: 'req-fail' });
-  assert.equal(result.status, 'FAILED'); assert.equal(result.errorCode, 'PERMISSION_DENIED'); assert.equal(result.errorStage, 'matching'); assert.equal(warnings[0].stage, 'matching'); assert.equal(warnings[0].googleMessage, 'Business API not enabled'); assert.doesNotMatch(JSON.stringify(warnings), /secret-token/);
+  assert.equal(result.status, 'FAILED'); assert.equal(result.errorCode, 'PERMISSION_DENIED'); assert.equal(result.errorStage, 'matching'); assert.equal(warnings[0].stage, 'matching'); assert.match(warnings[0].endpoint, /v1\/googleLocations:search$/); assert.equal(warnings[0].googleMessage, 'Business API not enabled'); assert.doesNotMatch(JSON.stringify(warnings), /secret-token/);
+});
+
+test('preserves matching provider status and code for common Google failures', async () => {
+  for (const [status, code] of [[400, 'INVALID_ARGUMENT'], [401, 'UNAUTHENTICATED'], [403, 'PERMISSION_DENIED'], [429, 'RESOURCE_EXHAUSTED'], [500, 'INTERNAL']]) {
+    const model = fixtureModel();
+    const result = await createGoogleProfileOnboarding({ input, workspaceId: 'w1', userId: 'u1', connectionId: 'c1', accountResource: 'accounts/a1', model, connectionService, profileClient: { searchGoogleLocations: async () => { throw Object.assign(new Error('upstream failure'), { response: { status, data: { error: { status: code, message: `failure ${status}` } } } }); } }, requestId: `req-${status}` });
+    assert.equal(result.status, 'FAILED'); assert.equal(result.errorCode, code); assert.equal(result.errorStage, 'matching'); assert.equal(result.errorMessage, `failure ${status}`);
+  }
+});
+
+test('records OAuth reauthorization failures without attempting a match', async () => {
+  const model = fixtureModel(); let called = false;
+  const result = await createGoogleProfileOnboarding({ input, workspaceId: 'w1', userId: 'u1', connectionId: 'c1', accountResource: 'accounts/a1', model, connectionService: { withAccessToken: async () => ({ connectionStatus: 'reauthorization_required' }) }, profileClient: { searchGoogleLocations: async () => { called = true; } }, requestId: 'req-oauth' });
+  assert.equal(result.status, 'FAILED'); assert.equal(result.errorCode, 'reauthorization_required'); assert.equal(result.errorStage, 'matching'); assert.equal(called, false);
+});
+
+test('rejects malformed Google account resources before contacting the provider', async () => {
+  const model = fixtureModel(); let called = false;
+  const result = await createGoogleProfileOnboarding({ input, workspaceId: 'w1', userId: 'u1', connectionId: 'c1', accountResource: 'locations/not-an-account', model, connectionService, profileClient: { searchGoogleLocations: async () => { called = true; } } });
+  assert.equal(result.status, 'INVALID'); assert.equal(result.errorCode, 'invalid_account'); assert.equal(called, false);
 });
 

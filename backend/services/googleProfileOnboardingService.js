@@ -4,7 +4,9 @@ const allowedTypes = new Set(['STOREFRONT', 'SERVICE_AREA', 'HYBRID']);
 const clean = (value, max = 500) => typeof value === 'string' ? value.trim().slice(0, max) : '';
 const safeError = (error) => {
   const body = error?.response?.data?.error || error?.response?.data;
-  return { status: Number(error?.response?.status || body?.code || 0) || null, code: body?.status || body?.reason || body?.code || error?.code || 'provider_error', message: String(body?.message || error?.message || 'Google Business Profile request failed.').replace(/https?:\/\/[^\s]+/gi, '[endpoint]').replace(/bearer\s+[^\s]+/gi, 'Bearer [redacted]').replace(/\s+/g, ' ').slice(0, 300) };
+  const endpoint = error?.config?.url || error?.response?.config?.url || error?.request?.res?.responseUrl;
+  const providerMessage = typeof body === 'string' ? body : body?.message;
+  return { status: Number(error?.response?.status || body?.code || 0) || null, code: body?.status || body?.reason || body?.code || error?.code || 'provider_error', message: String(providerMessage || error?.message || 'Google Business Profile request failed.').replace(/https?:\/\/[^\s]+/gi, '[endpoint]').replace(/bearer\s+[^\s]+/gi, 'Bearer [redacted]').replace(/\s+/g, ' ').slice(0, 300), endpoint: typeof endpoint === 'string' ? endpoint.replace(/[?#].*$/, '').replace(/https?:\/\/[^\s]+/gi, '[endpoint]').slice(0, 240) : undefined };
 };
 
 export function validateBusinessInfo(input = {}) {
@@ -67,7 +69,9 @@ export async function createGoogleProfileOnboarding({ input, workspaceId, userId
     return saved;
   } catch (error) {
     const details = safeError(error);
-    logger.warn?.('Google profile onboarding failed', { workspaceId: String(workspaceId), accountResource, stage, operation: stage === 'matching' ? 'googleLocations.search' : 'accounts.locations.create', httpStatus: details.status, googleCode: details.code, googleMessage: details.message });
+    const operation = stage === 'matching' ? 'googleLocations.search' : 'accounts.locations.create';
+    const endpoint = details.endpoint || (stage === 'matching' ? 'https://mybusinessbusinessinformation.googleapis.com/v1/googleLocations:search' : 'https://mybusinessbusinessinformation.googleapis.com/v1/{account}/locations');
+    logger.warn?.('Google profile onboarding failed', { workspaceId: String(workspaceId), requestId: String(requestId), accountResource, stage, operation, endpoint, httpStatus: details.status, googleCode: details.code, googleMessage: details.message });
     return model.findOneAndUpdate({ _id: row._id }, { $set: { status: 'FAILED', errorCode: details.code, errorMessage: details.message, errorStage: stage } }, { new: true }).lean();
   }
 }

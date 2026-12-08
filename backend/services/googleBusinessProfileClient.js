@@ -54,9 +54,10 @@ export const googleBusinessProfileClient = {
   },
 
   async searchGoogleLocations(accessToken, requestBody) {
-    // Google exposes the matching endpoint on the Business Information v1alpha
-    // surface; creation itself remains on the stable v1 surface below.
-    const api = google.mybusinessbusinessinformation({ version: 'v1alpha', auth: authorization(accessToken) });
+    // The current Business Information API exposes matching on the stable v1
+    // surface. The request body must contain exactly one search union member
+    // (`location` or `query`) and may include pageSize (maximum 10).
+    const api = google.mybusinessbusinessinformation({ version: 'v1', auth: authorization(accessToken) });
     const { data } = await api.googleLocations.search({ requestBody }, requestOptions);
     return data;
   },

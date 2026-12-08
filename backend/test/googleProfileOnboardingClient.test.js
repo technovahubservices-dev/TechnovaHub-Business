@@ -19,7 +19,7 @@ test('onboarding client uses official matching, validation/create and verificati
   await googleBusinessProfileClient.verifications('token', 'locations/123');
   await googleBusinessProfileClient.completeVerification('token', 'locations/123/verifications/v1');
   const calls = request.mock.calls.map(({ arguments: [options] }) => options);
-  assert.match(calls[0].url, /mybusinessbusinessinformation\.googleapis\.com\/v1alpha\/googleLocations:search$/);
+  assert.match(calls[0].url, /mybusinessbusinessinformation\.googleapis\.com\/v1\/googleLocations:search$/);
   assert.equal(calls[0].data.location.title, 'Cafe');
   assert.equal(calls[0].data.accountResource, undefined);
   assert.equal(calls[1].url, 'https://mybusinessbusinessinformation.googleapis.com/v1/accounts/a1/locations');
