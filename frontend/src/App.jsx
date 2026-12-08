@@ -12,7 +12,7 @@ import AuthPage from './pages/AuthPage';
 import BusinessProfilesPage from './pages/BusinessProfilesPage';
 import CalendarPage from './pages/CalendarPage';
 import LocationsPage from './pages/LocationsPage';
-import GoogleProfileOnboardingPage from './pages/GoogleProfileOnboardingPage';
+import GoogleProfileOnboardingFormPage from './pages/GoogleProfileOnboardingFormPage';
 import PostsPage from './pages/PostsPage';
 import ReviewsPage from './pages/ReviewsPage';
 import PhotosPage from './pages/PhotosPage';
@@ -70,7 +70,7 @@ export default function App() {
       <Route index element={<RedirectTo pathname="/dashboard" />} />
       <Route path="dashboard" element={<Suspense fallback={<p className="route-loading" role="status"><LoaderCircle className="spinner" size={18} /> Loading overview…</p>}><DashboardPage /></Suspense>} />
       <Route path="business-profiles" element={<BusinessProfilesPage />} />
-      <Route path="business-profiles/create" element={<GoogleProfileOnboardingPage />} />
+      <Route path="business-profiles/create" element={<GoogleProfileOnboardingFormPage />} />
       <Route path="integrations" element={<RedirectTo pathname="/business-profiles" />} />
       <Route path="locations" element={<LocationsPage />} />
       <Route path="posts" element={<PostsPage />} />

@@ -31,8 +31,26 @@ export const googleBusinessProfileClient = {
 
   async categories(accessToken, params = {}) {
     const api = google.mybusinessbusinessinformation({ version: 'v1', auth: authorization(accessToken) });
-    const { data } = await api.categories.list({ pageSize: 100, view: 'FULL', ...params }, requestOptions);
-    return data;
+    const { maxPages = 20, ...query } = params || {};
+    const categories = [];
+    const seenPages = new Set();
+    let pageToken;
+    let last = {};
+    for (let page = 0; page < maxPages; page += 1) {
+      const request = { pageSize: 100, view: 'FULL', ...query };
+      if (pageToken) request.pageToken = pageToken;
+      const { data } = await api.categories.list(request, requestOptions);
+      last = data || {};
+      for (const category of Array.isArray(last.categories) ? last.categories : []) {
+        const id = category?.name || category?.categoryId || category?.id;
+        if (!id || !categories.some((item) => (item?.name || item?.categoryId || item?.id) === id)) categories.push(category);
+      }
+      const next = last.nextPageToken;
+      if (!next || seenPages.has(next)) break;
+      seenPages.add(next);
+      pageToken = next;
+    }
+    return { ...last, categories, nextPageToken: null };
   },
 
   async searchGoogleLocations(accessToken, requestBody) {

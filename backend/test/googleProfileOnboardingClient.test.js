@@ -25,3 +25,19 @@ test('onboarding client uses official matching, validation/create and verificati
   assert.equal(calls[5].url, 'https://mybusinessverifications.googleapis.com/v1/locations/123/verifications');
   assert.equal(calls[6].url, 'https://mybusinessverifications.googleapis.com/v1/locations/123/verifications/v1:complete');
 });
+
+test('category discovery follows every page, preserves region parameters, and removes duplicate IDs', async (t) => {
+  const transport = Object.getPrototypeOf(new google.auth.OAuth2().transporter);
+  const request = t.mock.method(transport, 'request', async ({ params }) => ({ data: params.pageToken ? { categories: [{ name: 'categories/Bakery', displayName: 'Bakery' }, { name: 'categories/Auto', displayName: 'Auto duplicate' }] } : { categories: [{ name: 'categories/Auto', displayName: 'Auto' }, { name: 'categories/Beauty', displayName: 'Beauty' }], nextPageToken: 'page-2' } }));
+  const data = await googleBusinessProfileClient.categories('token', { regionCode: 'IN', languageCode: 'en' });
+  assert.deepEqual(data.categories.map((item) => item.name), ['categories/Auto', 'categories/Beauty', 'categories/Bakery']);
+  assert.equal(request.mock.calls.length, 2);
+  assert.equal(request.mock.calls[0].arguments[0].params.regionCode, 'IN');
+  assert.equal(request.mock.calls[1].arguments[0].params.pageToken, 'page-2');
+});
+
+test('category discovery preserves provider errors', async (t) => {
+  const transport = Object.getPrototypeOf(new google.auth.OAuth2().transporter);
+  t.mock.method(transport, 'request', async () => { throw Object.assign(new Error('quota'), { response: { status: 429 } }); });
+  await assert.rejects(() => googleBusinessProfileClient.categories('token', { regionCode: 'IN' }));
+});
