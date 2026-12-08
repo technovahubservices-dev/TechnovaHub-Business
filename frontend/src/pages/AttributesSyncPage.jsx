@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { PageHeading, Notice } from '../components/ui';
 import { attributesApi } from '../services/api';
-import { attributeKey, updateAttributeValue } from '../utils/attributeValues';
+import { attributeKey, changedGoogleValues, normalizeGoogleAttributes, updateAttributeValue } from '../utils/attributeValues';
 
 const INTERNAL_FIELDS = [
   ['accessibility', 'Accessibility'], ['wheelchairAccess', 'Wheelchair access'], ['parking', 'Parking'],
@@ -36,7 +36,7 @@ export default function AttributesSyncPage() {
     try {
       const data = await attributesApi.google(locationId);
       setMetadata(data.metadata || []);
-      const nextValues = Object.fromEntries((data.attributes || []).map((item) => [attributeKey(item), item.repeatedEnumValue?.setValues || item.uriValues?.[0]?.uri || (item.values?.length === 1 ? item.values[0] : item.values)]));
+      const nextValues = normalizeGoogleAttributes(data.attributes || [], data.metadata || []);
       setGoogleValues(nextValues); setSavedGoogleValues(nextValues);
     } catch (error) { setMessage(error.response?.data?.error || 'Unable to load Google attribute metadata.'); }
     finally { setLoading(false); }
@@ -60,7 +60,7 @@ export default function AttributesSyncPage() {
   async function syncGoogle() {
     if (!selected) { setMessage('Select a connected Google location first.'); return; }
     if (!hasGoogleChanges) { setMessage('There are no changed Google-supported attributes to synchronize.'); return; }
-    const values = Object.fromEntries(Object.entries(googleValues).filter(([key, value]) => JSON.stringify(value) !== JSON.stringify(savedGoogleValues[key]) && value !== undefined && value !== '' && !(Array.isArray(value) && !value.length)));
+    const values = changedGoogleValues(googleValues, savedGoogleValues);
     if (!Object.keys(values).length) { setMessage('There are no changed Google-supported attributes to synchronize.'); return; }
     if (!window.confirm('Confirm that these attributes should be sent to Google for the selected location?')) return;
     setBusy(true); setMessage('');
@@ -70,20 +70,30 @@ export default function AttributesSyncPage() {
   }
 
   const setGoogleValue = (key, value) => setGoogleValues((current) => updateAttributeValue(current, key, value));
-  const hasGoogleChanges = Object.entries(googleValues).some(([key, value]) => JSON.stringify(value) !== JSON.stringify(savedGoogleValues[key]) && value !== undefined && value !== '' && !(Array.isArray(value) && !value.length));
+  const hasGoogleChanges = Object.keys(changedGoogleValues(googleValues, savedGoogleValues)).length > 0;
+  const changeLocation = (event) => {
+    const next = locations.find((item) => item.locationId === event.target.value);
+    setLocationId(event.target.value);
+    setSelected(next || null);
+    setMetadata([]);
+    setGoogleValues({});
+    setSavedGoogleValues({});
+    setSyncResults([]);
+  };
   const renderField = (item) => {
     const key = nameOf(item); const type = String(item.valueType || '').toUpperCase(); const value = googleValues[key]; const options = item.valueMetadata || [];
+    const textValue = typeof value === 'string' ? value : '';
     if (type === 'BOOL' || type === 'BOOLEAN') return <label className="checkbox-row" key={key}><input type="checkbox" checked={Boolean(value)} onChange={(event) => setGoogleValue(key, event.target.checked)} />{labelOf(item)}</label>;
     if (type === 'REPEATED_ENUM') return <label key={key}>{labelOf(item)}<select multiple value={Array.isArray(value) ? value : []} onChange={(event) => setGoogleValue(key, Array.from(event.target.selectedOptions, (option) => option.value))}>{options.map((option, index) => <option key={`${key}-${optionValue(option)}-${index}`} value={optionValue(option)}>{labelOf(option)}</option>)}</select></label>;
-    if (type === 'ENUM') return <label key={key}>{labelOf(item)}<select value={value || ''} onChange={(event) => setGoogleValue(key, event.target.value)}><option value="">Choose…</option>{options.map((option) => <option key={optionValue(option)} value={optionValue(option)}>{labelOf(option)}</option>)}</select></label>;
-    if (type === 'URL' || type === 'URI') return <label key={key}>{labelOf(item)}<input type="url" value={value || ''} onChange={(event) => setGoogleValue(key, event.target.value)} /></label>;
+    if (type === 'ENUM') return <label key={key}>{labelOf(item)}<select value={textValue} onChange={(event) => setGoogleValue(key, event.target.value)}><option value="">Choose…</option>{options.map((option) => <option key={optionValue(option)} value={optionValue(option)}>{labelOf(option)}</option>)}</select></label>;
+    if (type === 'URL' || type === 'URI') return <label key={key}>{labelOf(item)}<input type="url" value={textValue} onChange={(event) => setGoogleValue(key, event.target.value)} /></label>;
     return <p className="detail-text" key={key}>{labelOf(item)} — unsupported value type ({type || 'unknown'})</p>;
   };
 
   return <section className="attributes-page">
     <PageHeading title="Business attributes" description="Save internal amenities separately, or explicitly synchronize only attributes Google reports as supported." />
     {message && <Notice>{message}</Notice>}
-    <section className="card form-card attributes-location-card"><div><h2>Connected Google location</h2><p className="detail-text">Choose the location whose supported Google attributes you want to review.</p></div><select aria-label="Connected Google location" value={locationId} onChange={(event) => { const next = locations.find((item) => item.locationId === event.target.value); setLocationId(event.target.value); setSelected(next || null); setSyncResults([]); }}><option value="">Choose a location</option>{locations.map((location) => <option key={location.locationResource} value={location.locationId}>{location.name}</option>)}</select></section>
+    <section className="card form-card attributes-location-card"><div><h2>Connected Google location</h2><p className="detail-text">Choose the location whose supported Google attributes you want to review.</p></div><select aria-label="Connected Google location" value={locationId} onChange={changeLocation}><option value="">Choose a location</option>{locations.map((location) => <option key={location.locationResource} value={location.locationId}>{location.name}</option>)}</select></section>
     <form className="card form-card attributes-card" onSubmit={saveInternal}><div className="attributes-card-heading"><div><h2>Internal attributes</h2><p className="detail-text">Workspace values saved here remain internal and never trigger a Google update.</p></div><span className="badge badge-neutral">Internal only</span></div><div className="attributes-grid">{INTERNAL_FIELDS.map(([key, label]) => <label key={key} className="attribute-checkbox"><input type="checkbox" checked={Boolean(internalValues[key])} onChange={(event) => setInternalValues((current) => ({ ...current, [key]: event.target.checked }))} />{label}</label>)}</div><button className="button button-secondary" disabled={busy}>{busy ? 'Saving...' : 'Save internally'}</button></form>
     <section className="card form-card attributes-card"><div className="attributes-card-heading"><div><h2>Google-supported attributes</h2><p className="detail-text">These fields come from Google metadata for the selected location. Only changed supported values can be synchronized.</p></div><span className="badge badge-info">Google metadata</span></div>{loading ? <p role="status">Loading Google metadata...</p> : metadata.length ? <div className="google-attributes-grid">{metadata.map(renderField)}</div> : <p className="detail-text">No Google attribute metadata is available for this location.</p>}<div className="attributes-actions"><button className="button button-primary" type="button" onClick={syncGoogle} disabled={busy || !locationId || !hasGoogleChanges}>{busy ? 'Synchronizing...' : 'Sync to Google'}</button>{syncResults.map((result) => <span className={`badge ${result.status === 'SYNCED' ? 'badge-success' : result.status === 'FAILED' ? 'badge-danger' : 'badge-warning'}`} key={`${result.locationId}-${result.status}`}>{result.locationId}: {result.status}{result.error ? ` — ${result.error}` : ''}</span>)}</div></section>
   </section>;
