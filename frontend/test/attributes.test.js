@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import test from 'node:test';
-import { attributeKey, changedGoogleValues, googleValueFromAttribute, normalizeGoogleAttributes, updateAttributeValue } from '../src/utils/attributeValues.js';
+import { attributeKey, changedGoogleValues, googleValueFromAttribute, isGoogleBooleanChecked, normalizeGoogleAttributes, updateAttributeValue } from '../src/utils/attributeValues.js';
 
 const source = fs.readFileSync(new URL('../src/pages/AttributesSyncPage.jsx', import.meta.url), 'utf8');
 
@@ -14,6 +14,7 @@ test('Attributes UI uses connected locations and dynamic Google metadata', () =>
   assert.match(source, /attributes-location-card/);
   assert.match(source, /google-attributes-grid/);
   assert.match(source, /attributes-actions/);
+  assert.match(source, /checked={isGoogleBooleanChecked\(value\)}/);
 });
 
 test('Google attribute values update independently by normalized resource name', () => {
@@ -27,6 +28,27 @@ test('Google attribute values update independently by normalized resource name',
   const unchecked = updateAttributeValue(second, 'attributes/has_wheelchair_accessible_seating', false);
   assert.equal(unchecked['attributes/has_wheelchair_accessible_seating'], false);
   assert.deepEqual(unchecked['attributes/wi_fi'], ['free_wi_fi']);
+});
+
+test('Five Google checkboxes change independently across click and deselect interactions', () => {
+  const keys = ['attributes/a', 'attributes/b', 'attributes/c', 'attributes/d', 'attributes/e'];
+  let values = {};
+  const checked = () => keys.filter((key) => isGoogleBooleanChecked(values[key]));
+  assert.deepEqual(checked(), []);
+  values = updateAttributeValue(values, keys[0], true);
+  assert.deepEqual(checked(), [keys[0]]);
+  values = updateAttributeValue(values, keys[1], true);
+  assert.deepEqual(checked(), [keys[0], keys[1]]);
+  values = updateAttributeValue(values, keys[0], false);
+  assert.deepEqual(checked(), [keys[1]]);
+  assert.deepEqual(keys.map(attributeKey), keys);
+});
+
+test('Malformed boolean payloads never render as checked', () => {
+  assert.equal(isGoogleBooleanChecked('true'), false);
+  assert.equal(isGoogleBooleanChecked('false'), false);
+  assert.equal(isGoogleBooleanChecked([]), false);
+  assert.equal(isGoogleBooleanChecked({ value: true }), false);
 });
 
 test('Google values are normalized by metadata type without cross-attribute selection', () => {

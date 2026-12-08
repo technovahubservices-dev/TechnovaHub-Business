@@ -7,6 +7,7 @@ export const attributeKey = (item) => {
 };
 
 export const updateAttributeValue = (values, key, value) => ({ ...values, [attributeKey(key)]: value });
+export const isGoogleBooleanChecked = (value) => value === true;
 
 const scalarValue = (item) => {
   if (item?.repeatedEnumValue?.setValues) return item.repeatedEnumValue.setValues;

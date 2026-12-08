@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { PageHeading, Notice } from '../components/ui';
 import { attributesApi } from '../services/api';
-import { attributeKey, changedGoogleValues, normalizeGoogleAttributes, updateAttributeValue } from '../utils/attributeValues';
+import { attributeKey, changedGoogleValues, isGoogleBooleanChecked, normalizeGoogleAttributes, updateAttributeValue } from '../utils/attributeValues';
 
 const INTERNAL_FIELDS = [
   ['accessibility', 'Accessibility'], ['wheelchairAccess', 'Wheelchair access'], ['parking', 'Parking'],
@@ -83,7 +83,7 @@ export default function AttributesSyncPage() {
   const renderField = (item) => {
     const key = nameOf(item); const type = String(item.valueType || '').toUpperCase(); const value = googleValues[key]; const options = item.valueMetadata || [];
     const textValue = typeof value === 'string' ? value : '';
-    if (type === 'BOOL' || type === 'BOOLEAN') return <label className="checkbox-row" key={key}><input type="checkbox" checked={Boolean(value)} onChange={(event) => setGoogleValue(key, event.target.checked)} />{labelOf(item)}</label>;
+    if (type === 'BOOL' || type === 'BOOLEAN') return <label className="checkbox-row" key={key}><input type="checkbox" checked={isGoogleBooleanChecked(value)} onChange={(event) => setGoogleValue(key, event.target.checked)} />{labelOf(item)}</label>;
     if (type === 'REPEATED_ENUM') return <label key={key}>{labelOf(item)}<select multiple value={Array.isArray(value) ? value : []} onChange={(event) => setGoogleValue(key, Array.from(event.target.selectedOptions, (option) => option.value))}>{options.map((option, index) => <option key={`${key}-${optionValue(option)}-${index}`} value={optionValue(option)}>{labelOf(option)}</option>)}</select></label>;
     if (type === 'ENUM') return <label key={key}>{labelOf(item)}<select value={textValue} onChange={(event) => setGoogleValue(key, event.target.value)}><option value="">Choose…</option>{options.map((option) => <option key={optionValue(option)} value={optionValue(option)}>{labelOf(option)}</option>)}</select></label>;
     if (type === 'URL' || type === 'URI') return <label key={key}>{labelOf(item)}<input type="url" value={textValue} onChange={(event) => setGoogleValue(key, event.target.value)} /></label>;
