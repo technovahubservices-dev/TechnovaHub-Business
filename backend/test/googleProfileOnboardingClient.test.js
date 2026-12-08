@@ -16,6 +16,7 @@ test('onboarding client uses official matching, validation/create and verificati
   const calls = request.mock.calls.map(({ arguments: [options] }) => options);
   assert.match(calls[0].url, /mybusinessbusinessinformation\.googleapis\.com\/v1alpha\/googleLocations:search$/);
   assert.equal(calls[0].data.location.title, 'Cafe');
+  assert.equal(calls[0].data.accountResource, undefined);
   assert.equal(calls[1].url, 'https://mybusinessbusinessinformation.googleapis.com/v1/accounts/a1/locations');
   assert.equal(calls[1].params.validateOnly, true);
   assert.equal(calls[1].params.requestId, 'request-1');

@@ -37,18 +37,24 @@ export async function createGoogleProfileOnboarding({ input, workspaceId, userId
   if (existing && ['CREATED', 'PENDING_VERIFICATION', 'VERIFIED', 'MATCH_FOUND'].includes(existing.status)) return existing;
   const row = existing || await model.create({ workspace: workspaceId, user: userId, googleConnection: connectionId, accountResource, requestId, businessInfo: validation.value, status: 'DRAFT', updatedBy: userId });
   if (!confirm && !validateOnly) return row;
+  let stage = 'matching';
   const operation = async (accessToken) => {
-    const matches = await profileClient.searchGoogleLocations(accessToken, { location: validation.value, accountResource });
+    stage = 'matching';
+    // googleLocations.search accepts pageSize and exactly one search union
+    // (location or query). Account ownership is enforced by the OAuth token
+    // and must not be sent as an unknown request-body field.
+    const matches = await profileClient.searchGoogleLocations(accessToken, { location: validation.value, pageSize: 10 });
     const possibleMatches = matches?.googleLocations || matches?.locations || [];
     if (possibleMatches.length) return { matches: possibleMatches, status: 'MATCH_FOUND' };
+    stage = validateOnly ? 'creation_validation' : 'creation';
     return { created: await profileClient.createLocation(accessToken, accountResource, validation.value, { validateOnly, requestId }), status: validateOnly ? 'VALIDATED' : 'CREATED' };
   };
   try {
     const result = await connectionService.withAccessToken(userId, operation, { workspace: workspaceId, connectionId });
-    if (result?.connectionStatus) return model.findOneAndUpdate({ _id: row._id }, { $set: { status: 'FAILED', errorCode: result.connectionStatus, errorMessage: 'Google connection is unavailable.' } }, { new: true }).lean();
+    if (result?.connectionStatus) return model.findOneAndUpdate({ _id: row._id }, { $set: { status: 'FAILED', errorCode: result.connectionStatus, errorMessage: 'Google connection is unavailable.', errorStage: stage } }, { new: true }).lean();
     if (result?.providerError) throw result.providerError;
     const data = result.data;
-    const update = data.status === 'MATCH_FOUND' ? { status: data.status, matches: data.matches, validatedAt: new Date() } : { status: data.status, locationResource: data.created?.name, locationId: data.created?.name?.split('/').pop(), createdAtGoogle: data.status === 'CREATED' ? new Date() : undefined, validatedAt: new Date(), errorCode: null, errorMessage: null };
+    const update = data.status === 'MATCH_FOUND' ? { status: data.status, matches: data.matches, validatedAt: new Date(), errorCode: null, errorMessage: null, errorStage: null } : { status: data.status, locationResource: data.created?.name, locationId: data.created?.name?.split('/').pop(), createdAtGoogle: data.status === 'CREATED' ? new Date() : undefined, validatedAt: new Date(), errorCode: null, errorMessage: null, errorStage: null };
     const saved = await model.findOneAndUpdate({ _id: row._id }, { $set: update }, { new: true }).lean();
     if (data.status === 'CREATED' && data.created?.name && linkModel) {
       await linkModel.updateOne({ workspace: workspaceId, locationResource: data.created.name }, { $set: { googleConnection: connectionId, accountResource, displayName: validation.value.title, address: validation.value.storefrontAddress, linkedBy: userId, status: 'linked', unlinkedAt: null } }, { upsert: true });
@@ -56,8 +62,8 @@ export async function createGoogleProfileOnboarding({ input, workspaceId, userId
     return saved;
   } catch (error) {
     const details = safeError(error);
-    logger.warn?.('Google profile onboarding failed', { workspaceId: String(workspaceId), accountResource, operation: validateOnly ? 'accounts.locations.create.validateOnly' : 'accounts.locations.create', httpStatus: details.status, googleCode: details.code, googleMessage: details.message });
-    return model.findOneAndUpdate({ _id: row._id }, { $set: { status: 'FAILED', errorCode: details.code, errorMessage: details.message } }, { new: true }).lean();
+    logger.warn?.('Google profile onboarding failed', { workspaceId: String(workspaceId), accountResource, stage, operation: stage === 'matching' ? 'googleLocations.search' : 'accounts.locations.create', httpStatus: details.status, googleCode: details.code, googleMessage: details.message });
+    return model.findOneAndUpdate({ _id: row._id }, { $set: { status: 'FAILED', errorCode: details.code, errorMessage: details.message, errorStage: stage } }, { new: true }).lean();
   }
 }
 

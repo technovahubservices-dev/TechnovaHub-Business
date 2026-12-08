@@ -27,3 +27,17 @@ test('linked location endpoint serializes only workspace-scoped links', async ()
     assert.deepEqual(response.payload.locations, [{ locationResource: 'locations/1' }]);
   } finally { original.find = oldFind; }
 });
+
+test('provider matching failures return the sanitized actionable error contract', async () => {
+  const rows = [];
+  const model = {
+    findOne: () => ({ lean: async () => null }),
+    create: async (value) => { const row = { ...value, _id: 'onboarding-1' }; rows.push(row); return row; },
+    findOneAndUpdate: (_filter, update) => ({ lean: async () => ({ ...rows[0], ...update.$set }) }),
+  };
+  const connectionService = { withAccessToken: async () => ({ providerError: Object.assign(new Error('provider'), { response: { status: 403, data: { error: { status: 'PERMISSION_DENIED', message: 'Business API access is not enabled.' } } } }) }) };
+  const controller = createGoogleProfileOnboardingController({ model, connectionService, profileClient: {} });
+  const request = req('business_owner', { connectionId: 'connection-1', accountResource: 'accounts/a1', confirm: false, validateOnly: true, businessName: 'Cafe', categoryId: 'categories/cafe', regionCode: 'IN', businessType: 'SERVICE_AREA' });
+  const response = res(); await controller.create(request, response);
+  assert.equal(response.statusCode, 502); assert.equal(response.payload.code, 'PERMISSION_DENIED'); assert.equal(response.payload.stage, 'matching'); assert.match(response.payload.error, /Business API access/);
+});

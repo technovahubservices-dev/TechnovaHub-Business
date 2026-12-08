@@ -1,7 +1,7 @@
 import GoogleProfileOnboarding from '../models/GoogleProfileOnboarding.js';
 import GoogleLocationLink from '../models/GoogleLocationLink.js';
 import { resolveWorkspaceConnection, ConnectionResolutionError } from '../services/googleConnectionResolver.js';
-import { createGoogleProfileOnboarding } from '../services/googleProfileOnboardingService.js';
+import { createGoogleProfileOnboarding, safeError } from '../services/googleProfileOnboardingService.js';
 
 const workspace = (req) => req.workspace.workspace._id;
 const ownerOrAdmin = (req) => ['business_owner', 'administrator', 'admin'].includes(String(req.workspace.role));
@@ -31,9 +31,17 @@ export function createGoogleProfileOnboardingController({ connectionService, pro
     const body = req.body || {};
     if (body.confirm !== true && body.validateOnly !== true) return res.status(400).json({ error: 'Confirm that no matching Google profile exists, or validate the information first.', code: 'confirmation_required' });
     let selected; try { selected = await resolve(req, body.connectionId); } catch (error) { return error instanceof ConnectionResolutionError ? connectionError(res, error) : res.status(502).json({ error: 'Unable to resolve Google connection.' }); }
-    const result = await createGoogleProfileOnboarding({ input: body, workspaceId: workspace(req), userId: req.user._id, connectionId: selected.connectionId, accountResource: body.accountResource, model, linkModel: GoogleLocationLink, connectionService, profileClient, confirm: body.confirm === true, validateOnly: body.validateOnly !== false, requestId: body.requestId, logger });
+    let result;
+    try {
+      result = await createGoogleProfileOnboarding({ input: body, workspaceId: workspace(req), userId: req.user._id, connectionId: selected.connectionId, accountResource: body.accountResource, model, linkModel: GoogleLocationLink, connectionService, profileClient, confirm: body.confirm === true, validateOnly: body.validateOnly !== false, requestId: body.requestId, logger });
+    } catch (error) {
+      const details = safeError(error);
+      logger.warn?.('Google profile onboarding controller failed', { workspaceId: String(workspace(req)), stage: 'controller', httpStatus: details.status, googleCode: details.code, googleMessage: details.message });
+      return res.status(502).json({ error: 'Unable to process profile onboarding.', code: details.code, stage: 'controller' });
+    }
     if (result.status === 'INVALID') return res.status(400).json({ error: result.errorMessage, code: result.errorCode });
-    return res.status(result.status === 'FAILED' ? 502 : 200).json({ onboarding: result });
+    if (result.status === 'FAILED') return res.status(502).json({ error: result.errorMessage || 'Google profile onboarding failed.', code: result.errorCode || 'provider_error', stage: result.errorStage || 'onboarding', onboarding: result });
+    return res.status(200).json({ onboarding: result });
   }
   async function get(req, res) {
     const item = await model.findOne({ _id: req.params.id, workspace: workspace(req) }).lean();

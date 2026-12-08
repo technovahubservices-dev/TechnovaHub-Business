@@ -16,6 +16,7 @@ const schema = new mongoose.Schema({
   verificationResource: { type: String, trim: true },
   errorCode: String,
   errorMessage: String,
+  errorStage: String,
   validatedAt: Date,
   createdAtGoogle: Date,
   verifiedAt: Date,
