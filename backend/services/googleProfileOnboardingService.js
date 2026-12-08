@@ -64,8 +64,11 @@ export async function createGoogleProfileOnboarding({ input, workspaceId, userId
     const matchingRequest = { location: validation.value, pageSize: 10 };
     logger.info?.('Google profile matching request', { workspaceId: String(workspaceId), requestId: String(requestId), stage: 'matching', operation: 'googleLocations.search', endpoint: 'https://mybusinessbusinessinformation.googleapis.com/v1/googleLocations:search', accountResource, request: matchingRequestSummary(matchingRequest.location, matchingRequest.pageSize) });
     const matches = await profileClient.searchGoogleLocations(accessToken, matchingRequest, {
-      onAttempt: (details) => logger.info?.('Google profile matching attempt', { workspaceId: String(workspaceId), requestId: String(requestId), stage: 'matching', operation: 'googleLocations.search', attempt: details.attempt, maxAttempts: details.maxAttempts, httpStatus: details.httpStatus, googleCode: details.googleCode, elapsedMs: details.elapsedMs, retryDecision: details.retryDecision }),
-      onRetry: (details) => logger.info?.('Google profile matching retry scheduled', { workspaceId: String(workspaceId), requestId: String(requestId), stage: 'matching', operation: 'googleLocations.search', attempt: details.attempt, nextAttempt: details.nextAttempt, maxAttempts: details.maxAttempts, httpStatus: details.httpStatus, googleCode: details.googleCode, retryDelayMs: details.delayMs }),
+      onAttempt: (details) => {
+        const log = details.retryDecision === 'success' ? logger.info : logger.warn;
+        log?.('Google profile matching attempt', { workspaceId: String(workspaceId), requestId: String(requestId), stage: 'matching', operation: 'googleLocations.search', attempt: details.attempt, maxAttempts: details.maxAttempts, httpStatus: details.httpStatus, googleCode: details.googleCode, elapsedMs: details.elapsedMs, retryDecision: details.retryDecision });
+      },
+      onRetry: (details) => logger.warn?.('Google profile matching retry scheduled', { workspaceId: String(workspaceId), requestId: String(requestId), stage: 'matching', operation: 'googleLocations.search', attempt: details.attempt, nextAttempt: details.nextAttempt, maxAttempts: details.maxAttempts, httpStatus: details.httpStatus, googleCode: details.googleCode, retryDelayMs: details.delayMs }),
       onFinalFailure: (details) => logger.warn?.('Google profile matching final failure', { workspaceId: String(workspaceId), requestId: String(requestId), stage: 'matching', operation: 'googleLocations.search', attempt: details.attempt, maxAttempts: details.maxAttempts, httpStatus: details.httpStatus, googleCode: details.googleCode }),
     });
     const possibleMatches = matches?.googleLocations || matches?.locations || [];
