@@ -19,3 +19,10 @@ test('onboarding category picker exposes loading, empty and provider-error state
   assert.match(text, /Unable to load categories/);
   assert.match(text, /Google category discovery failed/);
 });
+
+test('onboarding displays the backend provider message, stage and correlation ID', () => {
+  const text = source();
+  assert.match(text, /providerMessage/);
+  assert.match(text, /failedRequestId/);
+  assert.match(text, /\[request \$\{failedRequestId\}\]/);
+});

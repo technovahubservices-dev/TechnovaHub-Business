@@ -79,6 +79,12 @@ test('preserves matching provider status and code for common Google failures', a
   }
 });
 
+test('preserves the provider internal error message and matching stage for the production failure shape', async () => {
+  const model = fixtureModel();
+  const result = await createGoogleProfileOnboarding({ input, workspaceId: 'w1', userId: 'u1', connectionId: 'c1', accountResource: 'accounts/a1', model, connectionService, profileClient: { searchGoogleLocations: async () => { throw Object.assign(new Error('Request failed'), { response: { status: 500, data: { error: { status: 'INTERNAL', message: 'Internal error encountered.' } } } }); } }, requestId: 'req-production-shape' });
+  assert.equal(result.status, 'FAILED'); assert.equal(result.errorCode, 'INTERNAL'); assert.equal(result.errorStage, 'matching'); assert.equal(result.errorMessage, 'Internal error encountered.');
+});
+
 test('records OAuth reauthorization failures without attempting a match', async () => {
   const model = fixtureModel(); let called = false;
   const result = await createGoogleProfileOnboarding({ input, workspaceId: 'w1', userId: 'u1', connectionId: 'c1', accountResource: 'accounts/a1', model, connectionService: { withAccessToken: async () => ({ connectionStatus: 'reauthorization_required' }) }, profileClient: { searchGoogleLocations: async () => { called = true; } }, requestId: 'req-oauth' });
