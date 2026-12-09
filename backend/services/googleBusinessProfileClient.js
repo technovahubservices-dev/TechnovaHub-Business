@@ -34,19 +34,26 @@ const sanitizeEndpoint = (value) => {
   const withoutQuery = value.replace(/[?#].*$/, '').slice(0, 240);
   return withoutQuery.replace(/\/(accounts|locations)\/[^/]+/gi, '/$1/[redacted]');
 };
+const safeHeaders = (headers) => {
+  if (!headers || typeof headers !== 'object') return {};
+  const allowed = new Set(['x-request-id', 'x-goog-request-id', 'x-google-gfe-request-trace', 'retry-after', 'date', 'content-type']);
+  return Object.fromEntries(Object.entries(headers).filter(([key]) => allowed.has(String(key).toLowerCase())).map(([key, value]) => [String(key).toLowerCase(), String(value).replace(/bearer\s+[^\s]+/ig, 'Bearer [redacted]').slice(0, 240)]));
+};
 export const normalizeProviderError = (error) => {
   const chain = errorChain(error); const payloads = errorPayloads(error);
   const cause = error?.cause;
-  const httpStatus = Number(chain.map((item) => item?.response?.status).find((value) => Number.isInteger(value)) || 0) || null;
+  const httpStatus = Number(chain.map((item) => item?.response?.status ?? item?.response?.statusCode ?? item?.status).find((value) => Number.isInteger(Number(value))) || 0) || null;
   const googleCode = normalizeCode(payloads.flatMap((item) => [item.status, item.reason, item.code]).find((value) => typeof value === 'string') || chain.find((item) => typeof item?.code === 'string')?.code);
   const details = payloads.flatMap((item) => Array.isArray(item.details) ? item.details : []).find((item) => item) ? safeDetails(payloads.flatMap((item) => Array.isArray(item.details) ? item.details : [])) : [];
   const endpoint = chain.map((item) => item?.config?.url || item?.response?.config?.url || item?.request?.res?.responseUrl).find((value) => typeof value === 'string');
+  const headers = safeHeaders(chain.map((item) => item?.response?.headers).find((value) => value && typeof value === 'object'));
   return {
     status: httpStatus,
     code: googleCode || 'provider_error',
     message: genericMessage(httpStatus, googleCode),
     endpoint: sanitizeEndpoint(endpoint),
     details,
+    headers,
     cause: cause ? { name: ['Error', 'GaxiosError', 'TypeError', 'TimeoutError'].includes(cause.name) ? cause.name : 'Error' } : null,
   };
 };
@@ -148,6 +155,18 @@ export const googleBusinessProfileClient = {
     // (`location` or `query`) and may include pageSize (maximum 10).
     const api = google.mybusinessbusinessinformation({ version: 'v1', auth: authorization(accessToken) });
     return withTransientRetries(async () => (await api.googleLocations.search({ requestBody }, requestOptions)).data, options);
+  },
+
+  async searchGoogleLocationsDiagnostic(accessToken, requestBody) {
+    const api = google.mybusinessbusinessinformation({ version: 'v1', auth: authorization(accessToken) });
+    const startedAt = Date.now();
+    try {
+      const response = await api.googleLocations.search({ requestBody }, requestOptions);
+      return { ok: true, status: Number(response.status) || 200, headers: safeHeaders(response.headers), data: response.data, durationMs: Date.now() - startedAt };
+    } catch (error) {
+      const details = normalizeProviderError(error);
+      return { ok: false, status: details.status, headers: details.headers, error: { code: details.code, message: details.message, details: details.details }, durationMs: Date.now() - startedAt };
+    }
   },
 
   async createLocation(accessToken, accountResource, location, { validateOnly = false, requestId } = {}) {

@@ -29,6 +29,11 @@ export function createBusinessAttributesController(model = BusinessAttributes, d
   const profileClient = dependencies.profileClient || googleBusinessProfileClient;
   const connectionService = dependencies.connectionService;
   const logger = dependencies.logger || console;
+  const allowLocation = (req, res, locationId) => {
+    if (!locationId || hasLocationAccess(req.workspace, String(locationId))) return true;
+    res.status(403).json({ error: 'You do not have access to this Google location.', code: 'location_access_denied' });
+    return false;
+  };
   const links = async (req) => GoogleLocationLink.find({ workspace: workspace(req), status: 'linked' }).select('googleConnection accountResource locationResource displayName address').lean();
   const selectedLink = async (req, selected) => {
     const locationId = String(selected?.locationId || '');
@@ -38,11 +43,12 @@ export function createBusinessAttributesController(model = BusinessAttributes, d
     return GoogleLocationLink.findOne({ workspace: workspace(req), googleConnection: connectionId, locationResource: `accounts/${accountId}/locations/${locationId}`, status: 'linked' }).lean();
   };
   return {
-    get: async (req, res) => res.json({ attributes: await model.findOne({ workspace: workspace(req), locationId: req.query.locationId || null }).lean() || { workspace: workspace(req), locationId: req.query.locationId || null, values: {}, source: 'INTERNAL' } }),
+    get: async (req, res) => { const locationId = req.query.locationId || null; if (!allowLocation(req, res, locationId)) return; return res.json({ attributes: await model.findOne({ workspace: workspace(req), locationId }).lean() || { workspace: workspace(req), locationId, values: {}, source: 'INTERNAL' } }); },
     update: async (req, res) => {
       const values = req.body?.values || {};
       if (!validValues(values)) return res.status(400).json({ error: 'Provide valid internal attribute values.' });
       const locationId = req.body?.locationId || null;
+      if (!allowLocation(req, res, locationId)) return;
       const item = await model.findOneAndUpdate({ workspace: workspace(req), locationId }, { workspace: workspace(req), locationId, values, updatedBy: req.user._id, source: 'INTERNAL' }, { upsert: true, new: true, setDefaultsOnInsert: true, runValidators: true }).lean();
       return res.json({ attributes: item });
     },

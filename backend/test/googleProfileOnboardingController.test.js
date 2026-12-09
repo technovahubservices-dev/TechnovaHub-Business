@@ -41,3 +41,19 @@ test('provider matching failures return the sanitized actionable error contract'
   const response = res(); await controller.create(request, response);
   assert.equal(response.statusCode, 502); assert.equal(response.payload.code, 'PERMISSION_DENIED'); assert.equal(response.payload.stage, 'matching'); assert.equal(response.payload.error, 'Google access was denied.'); assert.match(response.payload.requestId, /^[0-9a-f-]{36}$/); assert.deepEqual(response.payload.onboarding.diagnostics.googleDetails[0].metadataKeys, ['account']); assert.equal(response.payload.onboarding.diagnostics.providerCause.name, 'Error'); assert.doesNotMatch(JSON.stringify(response.payload), /hidden-token|private-account|Business API access/); assert.equal(creates, 0);
 });
+
+test('admin diagnostic compares query, minimal and optional structured requests without creating', async () => {
+  const calls = [];
+  const controller = createGoogleProfileOnboardingController({ connectionService: { withAccessToken: async (_user, operation) => ({ data: await operation('fixture-token') }) }, profileClient: { searchGoogleLocationsDiagnostic: async (_token, body) => { calls.push(body); return { ok: true, status: 200, headers: { 'x-goog-request-id': 'trace-1' }, data: { googleLocations: [] }, durationMs: 3 }; } } });
+  const request = req('administrator', { connectionId: 'connection-1', businessName: 'Cafe', categoryId: 'categories/cafe', regionCode: 'IN', businessType: 'STOREFRONT', address: { regionCode: 'IN', addressLines: ['1 Main Street'] }, websiteUri: 'https://example.test' });
+  const response = res(); await controller.matchingDiagnostic(request, response);
+  assert.equal(response.statusCode, 200); assert.equal(response.payload.results.length, 4); assert.equal(calls.length, 4);
+  assert.deepEqual(Object.keys(calls[0]), ['pageSize', 'query']); assert.deepEqual(Object.keys(calls[1].location), ['title', 'languageCode', 'storefrontAddress']); assert.equal(response.payload.results[0].responseHeaders['x-goog-request-id'], 'trace-1');
+});
+
+test('diagnostic is owner/admin-only and never invokes profile creation', async () => {
+  let called = false;
+  const controller = createGoogleProfileOnboardingController({ connectionService: {}, profileClient: { searchGoogleLocationsDiagnostic: async () => { called = true; } } });
+  const response = res(); await controller.matchingDiagnostic(req('staff', { connectionId: 'connection-1' }), response);
+  assert.equal(response.statusCode, 403); assert.equal(called, false);
+});

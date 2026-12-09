@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createGoogleProfileOnboarding, validateBusinessInfo } from '../services/googleProfileOnboardingService.js';
+import { buildMatchingDiagnosticRequests, createGoogleProfileOnboarding, summarizeDiagnosticRequest, validateBusinessInfo } from '../services/googleProfileOnboardingService.js';
 
 const input = { businessName: 'Example Cafe', categoryId: 'categories/cafe', regionCode: 'IN', businessType: 'STOREFRONT', address: { regionCode: 'IN', addressLines: ['1 Main Street'] }, websiteUri: 'https://example.test' };
 
@@ -33,6 +33,18 @@ test('builds valid storefront, service-area and hybrid Location category/address
   assert.equal(serviceArea.storefrontAddress, undefined); assert.deepEqual(serviceArea.serviceArea, { places: { placeInfos: [{ placeId: 'ChIJtest' }] } });
   const hybrid = validateBusinessInfo({ ...input, businessType: 'HYBRID', serviceArea: { places: { placeInfos: [{ placeId: 'ChIJtest' }] } } }).value;
   assert.ok(hybrid.storefrontAddress); assert.ok(hybrid.serviceArea);
+});
+
+test('builds query, minimal and field-isolated structured diagnostic requests with redacted summaries', () => {
+  const built = buildMatchingDiagnosticRequests({ ...input, phone: '+911234567890', description: 'A private description' });
+  assert.equal(built.error, undefined);
+  assert.deepEqual(built.requests.map((item) => item.name), ['query-only', 'structured-minimal', 'structured-plus-categories', 'structured-plus-phoneNumbers', 'structured-plus-websiteUri', 'structured-plus-profile']);
+  assert.equal(Object.keys(built.requests[0].request).includes('query'), true);
+  assert.deepEqual(Object.keys(built.requests[1].request.location), ['title', 'languageCode', 'storefrontAddress']);
+  assert.equal(built.requests.some((item) => item.request.location?.categories?.primaryCategory?.name === 'categories/cafe'), true);
+  const summary = summarizeDiagnosticRequest(built.requests.find((item) => item.name === 'structured-plus-profile').request);
+  assert.equal(summary.location.title.redacted, true); assert.equal(summary.location.title.length, input.businessName.length); assert.equal(summary.location.optionalFields.includes('profile'), true);
+  assert.doesNotMatch(JSON.stringify(summary), /Example Cafe|private description/);
 });
 
 test('rejects display labels that are not Google category resource names', () => {

@@ -43,6 +43,35 @@ export function validateBusinessInfo(input = {}) {
   } };
 }
 
+const diagnosticRequestSummary = (request) => {
+  const location = request.location;
+  return {
+    pageSize: request.pageSize,
+    query: request.query ? { redacted: true, length: request.query.length } : undefined,
+    location: location ? {
+      title: { redacted: true, length: location.title?.length || 0 },
+      languageCode: location.languageCode,
+      categoryResourceNames: [location.categories?.primaryCategory?.name, ...(location.categories?.additionalCategories || []).map((item) => item?.name)].filter(Boolean),
+      storefrontAddress: location.storefrontAddress ? { regionCode: location.storefrontAddress.regionCode, addressLineCount: location.storefrontAddress.addressLines?.length || 0, hasLocality: Boolean(location.storefrontAddress.locality), hasPostalCode: Boolean(location.storefrontAddress.postalCode) } : undefined,
+      optionalFields: Object.keys(location).filter((key) => !['title', 'languageCode', 'categories', 'storefrontAddress'].includes(key)).sort(),
+    } : undefined,
+  };
+};
+
+export function buildMatchingDiagnosticRequests(input = {}) {
+  const validation = validateBusinessInfo(input);
+  if (validation.error) return { error: validation.error };
+  const location = validation.value;
+  const minimal = { title: location.title, languageCode: location.languageCode, ...(location.storefrontAddress ? { storefrontAddress: location.storefrontAddress } : {}) };
+  const queryParts = [location.title, location.storefrontAddress?.addressLines?.join(', '), location.storefrontAddress?.locality, location.storefrontAddress?.regionCode].filter(Boolean);
+  const requests = [{ name: 'query-only', request: { pageSize: 10, query: queryParts.join(', ') } }, { name: 'structured-minimal', request: { pageSize: 10, location: minimal } }];
+  const optionalFields = ['categories', 'phoneNumbers', 'websiteUri', 'profile', 'serviceArea', 'regularHours', 'specialHours'];
+  for (const field of optionalFields) if (location[field] !== undefined) requests.push({ name: `structured-plus-${field}`, request: { pageSize: 10, location: { ...minimal, [field]: location[field] } } });
+  return { requests };
+}
+
+export const summarizeDiagnosticRequest = diagnosticRequestSummary;
+
 export async function createGoogleProfileOnboarding({ input, workspaceId, userId, connectionId, accountResource, model, linkModel, connectionService, profileClient, confirm = false, validateOnly = true, requestId = randomUUID(), logger = console }) {
   const validation = validateBusinessInfo(input);
   if (validation.error) return { status: 'INVALID', errorCode: 'invalid_business_info', errorMessage: validation.error };
