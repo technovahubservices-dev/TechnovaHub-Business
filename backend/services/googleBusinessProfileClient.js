@@ -1,15 +1,66 @@
 import { google } from 'googleapis';
 
 const requestOptions = { timeout: 7_000, retry: false };
-const transientServerError = (error) => {
-  const status = Number(error?.response?.status);
-  return Number.isInteger(status) && status >= 500 && status <= 599;
+const MAX_ERROR_CAUSE_DEPTH = 4;
+const safeDetails = (details) => (Array.isArray(details) ? details.slice(0, 8).map((detail) => ({
+  type: typeof detail?.['@type'] === 'string' ? detail['@type'].slice(0, 160) : undefined,
+  reason: typeof detail?.reason === 'string' ? detail.reason.slice(0, 160) : undefined,
+  domain: typeof detail?.domain === 'string' ? detail.domain.slice(0, 160) : undefined,
+  fieldPaths: Array.isArray(detail?.fieldViolations) ? detail.fieldViolations.slice(0, 8).map((item) => typeof item?.field === 'string' ? item.field.slice(0, 160) : null).filter(Boolean) : undefined,
+  metadataKeys: detail?.metadata && typeof detail.metadata === 'object' ? Object.keys(detail.metadata).slice(0, 16).sort() : undefined,
+})).filter((detail) => detail.type || detail.reason || detail.domain || detail.fieldPaths?.length || detail.metadataKeys?.length) : []);
+const errorChain = (error) => {
+  const chain = []; const seen = new Set(); let current = error; let depth = 0;
+  while (current && typeof current === 'object' && depth <= MAX_ERROR_CAUSE_DEPTH && !seen.has(current)) {
+    seen.add(current); chain.push(current); current = current.cause; depth += 1;
+  }
+  return chain;
 };
-const providerStatus = (error) => Number(error?.response?.status) || null;
-const providerCode = (error) => {
-  const body = error?.response?.data?.error || error?.response?.data;
-  return body?.status || body?.reason || body?.code || error?.code || null;
+const errorPayloads = (error) => errorChain(error).flatMap((item) => [item?.response?.data?.error, item?.response?.data]).filter((item) => item && typeof item === 'object');
+const genericMessage = (status, code) => {
+  if (status === 401 || code === 'UNAUTHENTICATED') return 'Google authentication failed.';
+  if (status === 403 || code === 'PERMISSION_DENIED') return 'Google access was denied.';
+  if (status === 429 || code === 'RESOURCE_EXHAUSTED') return 'Google request quota was exceeded.';
+  if (status >= 500 && status <= 599 || code === 'INTERNAL' || code === 'UNAVAILABLE') return 'Google returned a temporary internal error.';
+  if (status >= 400 && status <= 499 || code === 'INVALID_ARGUMENT') return 'Google rejected the matching request.';
+  return 'Google Business Profile request failed.';
 };
+const normalizeCode = (value) => {
+  const code = typeof value === 'string' ? value.trim().toUpperCase() : '';
+  return /^[A-Z][A-Z0-9_]{0,63}$/.test(code) ? code : 'provider_error';
+};
+const sanitizeEndpoint = (value) => {
+  if (typeof value !== 'string') return undefined;
+  const withoutQuery = value.replace(/[?#].*$/, '').slice(0, 240);
+  return withoutQuery.replace(/\/(accounts|locations)\/[^/]+/gi, '/$1/[redacted]');
+};
+export const normalizeProviderError = (error) => {
+  const chain = errorChain(error); const payloads = errorPayloads(error);
+  const cause = error?.cause;
+  const httpStatus = Number(chain.map((item) => item?.response?.status).find((value) => Number.isInteger(value)) || 0) || null;
+  const googleCode = normalizeCode(payloads.flatMap((item) => [item.status, item.reason, item.code]).find((value) => typeof value === 'string') || chain.find((item) => typeof item?.code === 'string')?.code);
+  const details = payloads.flatMap((item) => Array.isArray(item.details) ? item.details : []).find((item) => item) ? safeDetails(payloads.flatMap((item) => Array.isArray(item.details) ? item.details : [])) : [];
+  const endpoint = chain.map((item) => item?.config?.url || item?.response?.config?.url || item?.request?.res?.responseUrl).find((value) => typeof value === 'string');
+  return {
+    status: httpStatus,
+    code: googleCode || 'provider_error',
+    message: genericMessage(httpStatus, googleCode),
+    endpoint: sanitizeEndpoint(endpoint),
+    details,
+    cause: cause ? { name: ['Error', 'GaxiosError', 'TypeError', 'TimeoutError'].includes(cause.name) ? cause.name : 'Error' } : null,
+  };
+};
+const providerDiagnostics = (error) => {
+  const diagnostics = normalizeProviderError(error);
+  return {
+    httpStatus: diagnostics.status,
+    googleCode: diagnostics.code,
+    googleMessage: diagnostics.message,
+    googleDetails: diagnostics.details,
+    providerCause: diagnostics.cause,
+  };
+};
+const transientServerError = (error) => { const status = normalizeProviderError(error).status; return Number.isInteger(status) && status >= 500 && status <= 599; };
 const wait = (milliseconds) => new Promise((resolve) => setTimeout(resolve, milliseconds));
 const notify = (callback, payload) => { try { callback?.(payload); } catch { /* diagnostics must never affect matching */ } };
 export async function withTransientRetries(operation, { maxRetries = 2, sleep = wait, onAttempt, onRetry, onFinalFailure } = {}) {
@@ -23,17 +74,17 @@ export async function withTransientRetries(operation, { maxRetries = 2, sleep = 
       notify(onAttempt, { attempt: attemptNumber, maxAttempts, httpStatus: 200, googleCode: null, elapsedMs: Date.now() - startedAt, retryDecision: 'success' });
       return result;
     } catch (error) {
-      const httpStatus = providerStatus(error);
-      const googleCode = providerCode(error);
+      const diagnostics = providerDiagnostics(error);
+      const { httpStatus, googleCode } = diagnostics;
       const canRetry = transientServerError(error) && attempt < maxRetries;
       const retryDecision = canRetry ? 'retry' : (transientServerError(error) ? 'final_failure' : 'no_retry');
-      notify(onAttempt, { attempt: attemptNumber, maxAttempts, httpStatus, googleCode, elapsedMs: Date.now() - startedAt, retryDecision });
+      notify(onAttempt, { attempt: attemptNumber, maxAttempts, ...diagnostics, elapsedMs: Date.now() - startedAt, retryDecision });
       if (!canRetry) {
-        notify(onFinalFailure, { attempt: attemptNumber, maxAttempts, httpStatus, googleCode });
+        notify(onFinalFailure, { attempt: attemptNumber, maxAttempts, ...diagnostics });
         throw error;
       }
       const delayMs = Math.min(1_000, 100 * (2 ** attempt));
-      notify(onRetry, { attempt: attemptNumber, nextAttempt: attemptNumber + 1, maxAttempts, httpStatus, googleCode, delayMs });
+      notify(onRetry, { attempt: attemptNumber, nextAttempt: attemptNumber + 1, maxAttempts, ...diagnostics, delayMs });
       await sleep(delayMs);
       attempt += 1;
     }

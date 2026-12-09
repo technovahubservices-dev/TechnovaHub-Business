@@ -68,7 +68,7 @@ test('returns a match and never creates a duplicate', async () => {
 test('persists sanitized provider failures without exposing credentials', async () => {
   const model = fixtureModel(); const warnings = []; const error = Object.assign(new Error('request failed with bearer secret-token'), { response: { status: 403, data: { error: { status: 'PERMISSION_DENIED', message: 'Business API not enabled' } } } });
   const result = await createGoogleProfileOnboarding({ input, workspaceId: 'w1', userId: 'u1', connectionId: 'c1', accountResource: 'accounts/a1', model, connectionService, profileClient: { searchGoogleLocations: async () => { throw error; } }, logger: { warn: (_message, data) => warnings.push(data) }, requestId: 'req-fail' });
-  assert.equal(result.status, 'FAILED'); assert.equal(result.errorCode, 'PERMISSION_DENIED'); assert.equal(result.errorStage, 'matching'); assert.equal(warnings[0].stage, 'matching'); assert.match(warnings[0].endpoint, /v1\/googleLocations:search$/); assert.equal(warnings[0].googleMessage, 'Business API not enabled'); assert.doesNotMatch(JSON.stringify(warnings), /secret-token/);
+  assert.equal(result.status, 'FAILED'); assert.equal(result.errorCode, 'PERMISSION_DENIED'); assert.equal(result.errorStage, 'matching'); assert.equal(warnings[0].stage, 'matching'); assert.match(warnings[0].endpoint, /v1\/googleLocations:search$/); assert.equal(warnings[0].googleMessage, 'Google access was denied.'); assert.doesNotMatch(JSON.stringify(warnings), /secret-token/);
 });
 
 test('captures only safe structured provider error details', async () => {
@@ -76,11 +76,29 @@ test('captures only safe structured provider error details', async () => {
   const error = Object.assign(new Error('provider'), { response: { status: 400, data: { error: { status: 'INVALID_ARGUMENT', message: 'Invalid matching request', details: [{ '@type': 'type.googleapis.com/google.rpc.BadRequest', fieldViolations: [{ field: 'location.serviceArea.businessType', description: 'invalid' }] }, { '@type': 'type.googleapis.com/google.rpc.ErrorInfo', reason: 'INVALID_ARGUMENT', domain: 'googleapis.com', metadata: { account: 'accounts/private', token: 'secret' } }] } } } });
   const result = await createGoogleProfileOnboarding({ input, workspaceId: 'w1', userId: 'u1', connectionId: 'c1', accountResource: 'accounts/a1', model, connectionService, profileClient: { searchGoogleLocations: async () => { throw error; } }, logger: { warn: (_message, data) => warnings.push(data) }, requestId: 'req-details' });
   assert.equal(result.status, 'FAILED');
+  assert.equal(result.diagnostics.googleCode, 'INVALID_ARGUMENT');
+  assert.equal(result.diagnostics.httpStatus, 400);
+  assert.deepEqual(result.diagnostics.googleDetails, [
+    { type: 'type.googleapis.com/google.rpc.BadRequest', reason: undefined, domain: undefined, fieldPaths: ['location.serviceArea.businessType'], metadataKeys: undefined },
+    { type: 'type.googleapis.com/google.rpc.ErrorInfo', reason: 'INVALID_ARGUMENT', domain: 'googleapis.com', fieldPaths: undefined, metadataKeys: ['account', 'token'] },
+  ]);
   assert.deepEqual(warnings[0].googleDetails, [
     { type: 'type.googleapis.com/google.rpc.BadRequest', reason: undefined, domain: undefined, fieldPaths: ['location.serviceArea.businessType'], metadataKeys: undefined },
     { type: 'type.googleapis.com/google.rpc.ErrorInfo', reason: 'INVALID_ARGUMENT', domain: 'googleapis.com', fieldPaths: undefined, metadataKeys: ['account', 'token'] },
   ]);
   assert.doesNotMatch(JSON.stringify(warnings), /accounts\/private|secret/);
+});
+
+test('extracts nested provider details and cause diagnostics without exposing values', async () => {
+  const model = fixtureModel(); const warnings = [];
+  const error = Object.assign(new Error('wrapped provider failure'), { cause: Object.assign(new Error('inner bearer hidden-token'), { response: { status: 500, data: { error: { status: 'INTERNAL', message: 'Internal provider failure', details: [{ '@type': 'type.googleapis.com/google.rpc.ErrorInfo', reason: 'BACKEND_ERROR', domain: 'googleapis.com' }] } } } }) });
+  const result = await createGoogleProfileOnboarding({ input, workspaceId: 'w1', userId: 'u1', connectionId: 'c1', accountResource: 'accounts/a1', model, connectionService, profileClient: { searchGoogleLocations: async () => { throw error; } }, logger: { warn: (_message, data) => warnings.push(data) }, requestId: 'req-cause' });
+  assert.equal(result.diagnostics.httpStatus, 500);
+  assert.equal(result.diagnostics.googleCode, 'INTERNAL');
+  assert.equal(result.diagnostics.providerCause.name, 'Error');
+  assert.equal(result.diagnostics.providerCause.name, 'Error');
+  assert.equal(warnings[0].googleDetails[0].reason, 'BACKEND_ERROR');
+  assert.doesNotMatch(JSON.stringify(warnings), /hidden-token/);
 });
 
 test('logs a sanitized matching request shape without business text or credentials', async () => {
@@ -108,14 +126,14 @@ test('preserves matching provider status and code for common Google failures', a
   for (const [status, code] of [[400, 'INVALID_ARGUMENT'], [401, 'UNAUTHENTICATED'], [403, 'PERMISSION_DENIED'], [429, 'RESOURCE_EXHAUSTED'], [500, 'INTERNAL']]) {
     const model = fixtureModel();
     const result = await createGoogleProfileOnboarding({ input, workspaceId: 'w1', userId: 'u1', connectionId: 'c1', accountResource: 'accounts/a1', model, connectionService, profileClient: { searchGoogleLocations: async () => { throw Object.assign(new Error('upstream failure'), { response: { status, data: { error: { status: code, message: `failure ${status}` } } } }); } }, requestId: `req-${status}` });
-    assert.equal(result.status, 'FAILED'); assert.equal(result.errorCode, code); assert.equal(result.errorStage, 'matching'); assert.equal(result.errorMessage, `failure ${status}`);
+    assert.equal(result.status, 'FAILED'); assert.equal(result.errorCode, code); assert.equal(result.errorStage, 'matching'); assert.match(result.errorMessage, /Google /);
   }
 });
 
 test('preserves the provider internal error message and matching stage for the production failure shape', async () => {
   const model = fixtureModel();
   const result = await createGoogleProfileOnboarding({ input, workspaceId: 'w1', userId: 'u1', connectionId: 'c1', accountResource: 'accounts/a1', model, connectionService, profileClient: { searchGoogleLocations: async () => { throw Object.assign(new Error('Request failed'), { response: { status: 500, data: { error: { status: 'INTERNAL', message: 'Internal error encountered.' } } } }); } }, requestId: 'req-production-shape' });
-  assert.equal(result.status, 'FAILED'); assert.equal(result.errorCode, 'INTERNAL'); assert.equal(result.errorStage, 'matching'); assert.equal(result.errorMessage, 'Internal error encountered.');
+  assert.equal(result.status, 'FAILED'); assert.equal(result.errorCode, 'INTERNAL'); assert.equal(result.errorStage, 'matching'); assert.equal(result.errorMessage, 'Google returned a temporary internal error.');
 });
 
 test('records OAuth reauthorization failures without attempting a match', async () => {

@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { normalizeProviderError } from './googleBusinessProfileClient.js';
 
 const allowedTypes = new Set(['STOREFRONT', 'SERVICE_AREA', 'HYBRID']);
 const clean = (value, max = 500) => typeof value === 'string' ? value.trim().slice(0, max) : '';
@@ -13,19 +14,7 @@ const matchingRequestSummary = (location, pageSize) => ({
   hasWebsite: Boolean(location?.websiteUri),
   hasProfileDescription: Boolean(location?.profile?.description),
 });
-const sanitizeErrorDetails = (details) => (Array.isArray(details) ? details.slice(0, 8).map((detail) => ({
-  type: typeof detail?.['@type'] === 'string' ? detail['@type'].slice(0, 160) : undefined,
-  reason: typeof detail?.reason === 'string' ? detail.reason.slice(0, 160) : undefined,
-  domain: typeof detail?.domain === 'string' ? detail.domain.slice(0, 160) : undefined,
-  fieldPaths: Array.isArray(detail?.fieldViolations) ? detail.fieldViolations.slice(0, 8).map((item) => typeof item?.field === 'string' ? item.field.slice(0, 160) : null).filter(Boolean) : undefined,
-  metadataKeys: detail?.metadata && typeof detail.metadata === 'object' ? Object.keys(detail.metadata).slice(0, 16).sort() : undefined,
-})).filter((detail) => detail.type || detail.reason || detail.domain || detail.fieldPaths?.length || detail.metadataKeys?.length) : []);
-const safeError = (error) => {
-  const body = error?.response?.data?.error || error?.response?.data;
-  const endpoint = error?.config?.url || error?.response?.config?.url || error?.request?.res?.responseUrl;
-  const providerMessage = typeof body === 'string' ? body : body?.message;
-  return { status: Number(error?.response?.status || body?.code || 0) || null, code: body?.status || body?.reason || body?.code || error?.code || 'provider_error', message: String(providerMessage || error?.message || 'Google Business Profile request failed.').replace(/https?:\/\/[^\s]+/gi, '[endpoint]').replace(/bearer\s+[^\s]+/gi, 'Bearer [redacted]').replace(/\s+/g, ' ').slice(0, 300), endpoint: typeof endpoint === 'string' ? endpoint.replace(/[?#].*$/, '').replace(/https?:\/\/[^\s]+/gi, '[endpoint]').slice(0, 240) : undefined, details: sanitizeErrorDetails(body?.details) };
-};
+const safeError = (error) => normalizeProviderError(error);
 
 export function validateBusinessInfo(input = {}) {
   const businessName = clean(input.businessName, 160);
@@ -69,14 +58,14 @@ export async function createGoogleProfileOnboarding({ input, workspaceId, userId
     // (location or query). Account ownership is enforced by the OAuth token
     // and must not be sent as an unknown request-body field.
     const matchingRequest = { location: validation.value, pageSize: 10 };
-    logger.info?.('Google profile matching request', { workspaceId: String(workspaceId), requestId: String(requestId), stage: 'matching', operation: 'googleLocations.search', endpoint: 'https://mybusinessbusinessinformation.googleapis.com/v1/googleLocations:search', accountResource, request: matchingRequestSummary(matchingRequest.location, matchingRequest.pageSize) });
+    logger.info?.('Google profile matching request', { workspaceId: String(workspaceId), requestId: String(requestId), stage: 'matching', operation: 'googleLocations.search', endpoint: 'https://mybusinessbusinessinformation.googleapis.com/v1/googleLocations:search', request: matchingRequestSummary(matchingRequest.location, matchingRequest.pageSize) });
     const matches = await profileClient.searchGoogleLocations(accessToken, matchingRequest, {
       onAttempt: (details) => {
         const log = details.retryDecision === 'success' ? logger.info : logger.warn;
-        log?.('Google profile matching attempt', { workspaceId: String(workspaceId), requestId: String(requestId), stage: 'matching', operation: 'googleLocations.search', attempt: details.attempt, maxAttempts: details.maxAttempts, httpStatus: details.httpStatus, googleCode: details.googleCode, elapsedMs: details.elapsedMs, retryDecision: details.retryDecision });
+        log?.('Google profile matching attempt', { workspaceId: String(workspaceId), requestId: String(requestId), stage: 'matching', operation: 'googleLocations.search', attempt: details.attempt, maxAttempts: details.maxAttempts, httpStatus: details.httpStatus, googleCode: details.googleCode, googleMessage: details.googleMessage, googleDetails: details.googleDetails, providerCause: details.providerCause, elapsedMs: details.elapsedMs, retryDecision: details.retryDecision });
       },
-      onRetry: (details) => logger.warn?.('Google profile matching retry scheduled', { workspaceId: String(workspaceId), requestId: String(requestId), stage: 'matching', operation: 'googleLocations.search', attempt: details.attempt, nextAttempt: details.nextAttempt, maxAttempts: details.maxAttempts, httpStatus: details.httpStatus, googleCode: details.googleCode, retryDelayMs: details.delayMs }),
-      onFinalFailure: (details) => logger.warn?.('Google profile matching final failure', { workspaceId: String(workspaceId), requestId: String(requestId), stage: 'matching', operation: 'googleLocations.search', attempt: details.attempt, maxAttempts: details.maxAttempts, httpStatus: details.httpStatus, googleCode: details.googleCode }),
+      onRetry: (details) => logger.warn?.('Google profile matching retry scheduled', { workspaceId: String(workspaceId), requestId: String(requestId), stage: 'matching', operation: 'googleLocations.search', attempt: details.attempt, nextAttempt: details.nextAttempt, maxAttempts: details.maxAttempts, httpStatus: details.httpStatus, googleCode: details.googleCode, googleMessage: details.googleMessage, googleDetails: details.googleDetails, providerCause: details.providerCause, retryDelayMs: details.delayMs }),
+      onFinalFailure: (details) => logger.warn?.('Google profile matching final failure', { workspaceId: String(workspaceId), requestId: String(requestId), stage: 'matching', operation: 'googleLocations.search', attempt: details.attempt, maxAttempts: details.maxAttempts, httpStatus: details.httpStatus, googleCode: details.googleCode, googleMessage: details.googleMessage, googleDetails: details.googleDetails, providerCause: details.providerCause }),
     });
     const possibleMatches = matches?.googleLocations || matches?.locations || [];
     if (possibleMatches.length) return { matches: possibleMatches, status: 'MATCH_FOUND' };
@@ -98,8 +87,10 @@ export async function createGoogleProfileOnboarding({ input, workspaceId, userId
     const details = safeError(error);
     const operation = stage === 'matching' ? 'googleLocations.search' : 'accounts.locations.create';
     const endpoint = details.endpoint || (stage === 'matching' ? 'https://mybusinessbusinessinformation.googleapis.com/v1/googleLocations:search' : 'https://mybusinessbusinessinformation.googleapis.com/v1/{account}/locations');
-    logger.warn?.('Google profile onboarding failed', { workspaceId: String(workspaceId), requestId: String(requestId), accountResource, stage, operation, endpoint, httpStatus: details.status, googleCode: details.code, googleMessage: details.message, googleDetails: details.details });
-    return model.findOneAndUpdate({ _id: row._id }, { $set: { status: 'FAILED', errorCode: details.code, errorMessage: details.message, errorStage: stage } }, { new: true }).lean();
+    const diagnostic = { httpStatus: details.status, googleCode: details.code, googleMessage: details.message, googleDetails: details.details, providerCause: details.cause };
+    logger.warn?.('Google profile onboarding failed', { workspaceId: String(workspaceId), requestId: String(requestId), stage, operation, endpoint, ...diagnostic });
+    const saved = await model.findOneAndUpdate({ _id: row._id }, { $set: { status: 'FAILED', errorCode: details.code, errorMessage: details.message, errorStage: stage } }, { new: true }).lean();
+    return { ...saved, diagnostics: diagnostic };
   }
 }
 

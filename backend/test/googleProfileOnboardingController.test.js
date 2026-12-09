@@ -35,9 +35,9 @@ test('provider matching failures return the sanitized actionable error contract'
     create: async (value) => { const row = { ...value, _id: 'onboarding-1' }; rows.push(row); return row; },
     findOneAndUpdate: (_filter, update) => ({ lean: async () => ({ ...rows[0], ...update.$set }) }),
   };
-  const connectionService = { withAccessToken: async () => ({ providerError: Object.assign(new Error('provider'), { response: { status: 403, data: { error: { status: 'PERMISSION_DENIED', message: 'Business API access is not enabled.' } } } }) }) };
-  const controller = createGoogleProfileOnboardingController({ model, connectionService, profileClient: {} });
+  let creates = 0; const connectionService = { withAccessToken: async () => ({ providerError: Object.assign(new Error('provider'), { cause: Object.assign(new Error('sensitive bearer hidden-token'), { response: { status: 403, data: { error: { status: 'PERMISSION_DENIED', message: 'Business API access is not enabled.', details: [{ '@type': 'type.googleapis.com/google.rpc.ErrorInfo', reason: 'ACCESS_DENIED', metadata: { account: 'private-account' } }] } } } }) }) }) };
+  const controller = createGoogleProfileOnboardingController({ model, connectionService, profileClient: { createLocation: async () => { creates += 1; } } });
   const request = req('business_owner', { connectionId: 'connection-1', accountResource: 'accounts/a1', confirm: false, validateOnly: true, businessName: 'Cafe', categoryId: 'categories/cafe', regionCode: 'IN', businessType: 'SERVICE_AREA' });
   const response = res(); await controller.create(request, response);
-  assert.equal(response.statusCode, 502); assert.equal(response.payload.code, 'PERMISSION_DENIED'); assert.equal(response.payload.stage, 'matching'); assert.match(response.payload.error, /Business API access/);
+  assert.equal(response.statusCode, 502); assert.equal(response.payload.code, 'PERMISSION_DENIED'); assert.equal(response.payload.stage, 'matching'); assert.equal(response.payload.error, 'Google access was denied.'); assert.match(response.payload.requestId, /^[0-9a-f-]{36}$/); assert.deepEqual(response.payload.onboarding.diagnostics.googleDetails[0].metadataKeys, ['account']); assert.equal(response.payload.onboarding.diagnostics.providerCause.name, 'Error'); assert.doesNotMatch(JSON.stringify(response.payload), /hidden-token|private-account|Business API access/); assert.equal(creates, 0);
 });

@@ -39,7 +39,7 @@ export function createGoogleProfileOnboardingController({ connectionService, pro
     } catch (error) {
       const details = safeError(error);
       logger.warn?.('Google profile onboarding controller failed', { workspaceId: String(workspace(req)), requestId, stage: 'controller', endpoint: details.endpoint, httpStatus: details.status, googleCode: details.code, googleMessage: details.message });
-      return res.status(502).json({ error: details.message, code: details.code, stage: 'controller', requestId });
+      return res.status(502).json({ error: details.message, code: details.code, stage: 'controller', requestId, diagnostics: { httpStatus: details.status, googleCode: details.code, googleMessage: details.message, googleDetails: details.details, providerCause: details.cause } });
     }
     if (result.status === 'INVALID') return res.status(400).json({ error: result.errorMessage, code: result.errorCode });
     if (result.status === 'FAILED') return res.status(502).json({ error: result.errorMessage || 'Google profile onboarding failed.', code: result.errorCode || 'provider_error', stage: result.errorStage || 'onboarding', requestId: result.requestId || requestId, onboarding: result });

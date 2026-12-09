@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { google } from 'googleapis';
-import { googleBusinessProfileClient, withTransientRetries } from '../services/googleBusinessProfileClient.js';
+import { googleBusinessProfileClient, normalizeProviderError, withTransientRetries } from '../services/googleBusinessProfileClient.js';
 
 test('onboarding client uses official matching, validation/create and verification endpoints', async (t) => {
   const transport = Object.getPrototypeOf(new google.auth.OAuth2().transporter);
@@ -68,6 +68,31 @@ test('matching retries transient Google 5xx responses and succeeds within the bo
   let calls = 0; const delays = []; const attempts = []; const retries = []; const failures = [];
   const result = await withTransientRetries(async () => { calls += 1; if (calls < 3) throw Object.assign(new Error('temporary provider failure'), { response: { status: 500, data: { error: { status: 'INTERNAL' } } } }); return { googleLocations: [] }; }, { sleep: async (delay) => delays.push(delay), onAttempt: (details) => attempts.push(details), onRetry: (details) => retries.push(details), onFinalFailure: (details) => failures.push(details) });
   assert.deepEqual(result, { googleLocations: [] }); assert.equal(calls, 3); assert.deepEqual(delays, [100, 200]); assert.deepEqual(attempts.map((item) => [item.attempt, item.maxAttempts, item.httpStatus, item.retryDecision]), [[1, 3, 500, 'retry'], [2, 3, 500, 'retry'], [3, 3, 200, 'success']]); assert.deepEqual(retries.map((item) => item.delayMs), [100, 200]); assert.equal(failures.length, 0);
+});
+
+test('matching retries a nested Gaxios cause and stops at three total attempts', async () => {
+  let calls = 0; const attempts = [];
+  await assert.rejects(() => withTransientRetries(async () => {
+    calls += 1;
+    const cause = Object.assign(new Error('nested provider failure with secret-token'), { response: { status: 502, data: { error: { status: 'BAD_GATEWAY', message: 'sensitive provider text' } } } });
+    throw Object.assign(new Error('wrapped failure'), { cause });
+  }, { sleep: async () => {}, onAttempt: (details) => attempts.push(details) }));
+  assert.equal(calls, 3);
+  assert.deepEqual(attempts.map((item) => [item.httpStatus, item.googleCode, item.retryDecision]), [[502, 'BAD_GATEWAY', 'retry'], [502, 'BAD_GATEWAY', 'retry'], [502, 'BAD_GATEWAY', 'final_failure']]);
+  assert.equal(attempts[2].googleMessage, 'Google returned a temporary internal error.');
+  assert.deepEqual(attempts[2].providerCause, { name: 'Error' });
+  assert.doesNotMatch(JSON.stringify(attempts), /secret-token|sensitive provider text/);
+});
+
+test('provider diagnostics bound cyclic cause chains and retain only safe fields', () => {
+  const first = new Error('sensitive outer message'); const second = new Error('sensitive nested message');
+  first.cause = second; second.cause = first;
+  second.response = { status: 500, data: { error: { status: 'INTERNAL', message: 'private provider message', details: [{ '@type': 'type.googleapis.com/google.rpc.ErrorInfo', reason: 'BACKEND_ERROR', metadata: { secret: 'hidden' } }] } } };
+  const diagnostics = normalizeProviderError(first);
+  assert.equal(diagnostics.status, 500);
+  assert.equal(diagnostics.message, 'Google returned a temporary internal error.');
+  assert.deepEqual(diagnostics.details, [{ type: 'type.googleapis.com/google.rpc.ErrorInfo', reason: 'BACKEND_ERROR', domain: undefined, fieldPaths: undefined, metadataKeys: ['secret'] }]);
+  assert.doesNotMatch(JSON.stringify(diagnostics), /sensitive|private provider message|hidden/);
 });
 
 test('matching stops after bounded transient retries and preserves persistent 5xx failure', async () => {
