@@ -36,7 +36,7 @@ const timeout = 45_000;
 
 export const googlePosts = {
   businesses: async (signal) => (await api.get('/google/businesses', { signal })).data.businesses,
-  link: (target) => api.put(`${locationRoute(target)}/link`, {}, { timeout }),
+  link: (target, connectionId) => api.put(`${locationRoute(target)}/link`, {}, { params: { connectionId }, timeout }),
   relink: (target, connectionId) => api.post(`${locationRoute(target)}/relink`, {}, { params: { connectionId }, timeout }),
   list: async (target, pageToken, signal, connectionId) => (await api.get(postRoute(target), { params: { pageToken, connectionId }, signal, timeout })).data,
   create: async (target, values, connectionId) => (await api.post(postRoute(target), values, { params: { connectionId }, timeout })).data.post,

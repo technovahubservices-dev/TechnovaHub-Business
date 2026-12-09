@@ -113,7 +113,8 @@ test('post routes enforce tenant membership, Google location access, and explici
   assert.equal(list.mock.callCount(), 0);
   assert.deepEqual((await (await request('/businesses', { user: member })).json()).businesses, [{ id: String(business._id), name: business.businessName, isOwner: false }]);
   assert.equal((await request(`${prefix.replace('/456', '/999')}/link`, { user: owner, method: 'PUT' })).status, 404);
-  assert.equal((await request(`${prefix}/link`, { user: owner, method: 'PUT' })).status, 204);
+  const ownerConnectionId = String(records.get(String(owner._id))._id);
+  assert.equal((await request(`${prefix}/link?connectionId=${ownerConnectionId}`, { user: owner, method: 'PUT' })).status, 204);
   assert.deepEqual(locations.mock.calls.slice(-2).map(({ arguments: args }) => args), [
     ['access-business_owner', { pageSize: 100, pageToken: undefined }, '123'], ['access-business_owner', { pageSize: 100, pageToken: 'page-two' }, '123'],
   ]);

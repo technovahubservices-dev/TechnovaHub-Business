@@ -22,6 +22,14 @@ test('business profiles page links to the scoped location manager for supported 
   assert.match(source, /to="\/locations"/);
 });
 
+test('business profiles page supports connecting an existing account location without creation matching', () => {
+  const source = fs.readFileSync(new URL('../src/pages/BusinessProfilesPage.jsx', import.meta.url), 'utf8');
+  assert.match(source, /Connect an existing Google Business Profile/);
+  assert.match(source, /useGoogleDirectory\('locations'/);
+  assert.match(source, /googlePosts\.link\(\{ business, account, location \}, selectedConnectionId\)/);
+  assert.match(source, /Connect selected location/);
+});
+
 test('verified profile facts expose read-only fields returned by the Business Information API', () => {
   const source = fs.readFileSync(new URL('../src/components/BusinessProfileFacts.jsx', import.meta.url), 'utf8');
   assert.match(source, /Categories/);

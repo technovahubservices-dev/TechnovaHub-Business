@@ -7,13 +7,13 @@ import { recordAudit } from './auditService.js';
 const resources = (accountId, locationId) => ({ accountResource: `accounts/${accountId}`, locationResource: `accounts/${accountId}/locations/${locationId}` });
 
 export function createGoogleLocationLinkService() {
-  async function connectionFor(workspace, user) {
+  async function connectionFor(workspace, user, connectionId) {
     if (mongoose.connection.readyState !== 1) return null;
-    return GoogleConnection.findOne({ workspace, user }).select('_id workspace').lean();
+    return GoogleConnection.findOne({ workspace, user, ...(connectionId ? { _id: connectionId } : {}) }).select('_id workspace').lean();
   }
-  async function link({ workspace, user, accountId, locationId }) {
+  async function link({ workspace, user, accountId, locationId, connectionId }) {
     const ids = resources(accountId, locationId);
-    const connection = await connectionFor(workspace, user);
+    const connection = await connectionFor(workspace, user, connectionId);
     if (mongoose.connection.readyState === 1 && !connection) return { error: 'The Google connection does not belong to this workspace.', code: 'connection_workspace_mismatch', status: 409 };
     const legacy = await Business.updateOne({ _id: workspace, owner: user }, { $addToSet: { googlePostTargets: { accountId, locationId } } });
     if (!legacy.matchedCount) return { error: 'Workspace owner access is required.', status: 403 };
