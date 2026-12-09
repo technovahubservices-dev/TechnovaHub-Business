@@ -12,6 +12,7 @@ export default function createGoogleProfileOnboardingRoutes(jwtConfig, googleCon
   router.get('/accounts', controller.accounts);
   router.get('/categories', controller.categories);
   router.get('/links', controller.links);
+  router.post('/matching-diagnostic', controller.matchingDiagnostic);
   router.post('/', controller.create);
   router.get('/:id', controller.get);
   router.post('/:id/verification', controller.verification);

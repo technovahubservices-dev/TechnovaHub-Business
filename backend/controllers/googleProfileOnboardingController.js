@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import GoogleProfileOnboarding from '../models/GoogleProfileOnboarding.js';
 import GoogleLocationLink from '../models/GoogleLocationLink.js';
 import { resolveWorkspaceConnection, ConnectionResolutionError } from '../services/googleConnectionResolver.js';
-import { createGoogleProfileOnboarding, safeError } from '../services/googleProfileOnboardingService.js';
+import { buildMatchingDiagnosticRequests, createGoogleProfileOnboarding, safeError, summarizeDiagnosticRequest } from '../services/googleProfileOnboardingService.js';
 
 const workspace = (req) => req.workspace.workspace._id;
 const ownerOrAdmin = (req) => ['business_owner', 'administrator', 'admin'].includes(String(req.workspace.role));
@@ -26,6 +26,29 @@ export function createGoogleProfileOnboardingController({ connectionService, pro
     if (result.connectionStatus) return res.status(409).json({ error: 'Google connection is unavailable.', code: result.connectionStatus });
     if (result.providerError) return res.status(502).json({ error: 'Unable to load Google categories.' });
     return res.json({ categories: result.data?.categories || [], nextPageToken: result.data?.nextPageToken || null });
+  }
+  async function matchingDiagnostic(req, res) {
+    if (!ownerOrAdmin(req)) return res.status(403).json({ error: 'Owner or administrator access is required.', code: 'diagnostic_admin_required' });
+    if (!connectionService) return res.status(503).json({ error: 'Google OAuth is not configured.', code: 'google_not_configured' });
+    const requestId = randomUUID();
+    let selected;
+    try { selected = await resolve(req, req.body?.connectionId); } catch (error) { return error instanceof ConnectionResolutionError ? connectionError(res, error) : res.status(502).json({ error: 'Unable to resolve Google connection.', code: 'connection_resolution_failed', requestId }); }
+    const built = buildMatchingDiagnosticRequests(req.body || {});
+    if (built.error) return res.status(400).json({ error: built.error, code: 'invalid_matching_diagnostic', requestId });
+    const run = async (token) => {
+      const results = [];
+      for (const item of built.requests) {
+        const startedAt = new Date().toISOString();
+        const result = await profileClient.searchGoogleLocationsDiagnostic(token, item.request);
+        results.push({ name: item.name, request: summarizeDiagnosticRequest(item.request), startedAt, durationMs: result.durationMs, ok: result.ok, httpStatus: result.status, responseHeaders: result.headers || {}, responseCount: result.ok ? (result.data?.googleLocations?.length || 0) : undefined, error: result.error || null });
+      }
+      return results;
+    };
+    const result = await connectionService.withAccessToken(req.user._id, run, { workspace: selected.workspaceId, connectionId: selected.connectionId });
+    if (result.connectionStatus) return res.status(409).json({ error: 'Google connection is unavailable.', code: result.connectionStatus, requestId });
+    if (result.providerError) { const details = safeError(result.providerError); logger.warn?.('Google profile matching diagnostic failed', { requestId, operation: 'googleLocations.search', stage: 'diagnostic', httpStatus: details.status, googleCode: details.code, googleMessage: details.message, googleDetails: details.details }); return res.status(502).json({ error: 'Google matching diagnostics could not run.', code: details.code, requestId, diagnostics: { httpStatus: details.status, googleCode: details.code, googleMessage: details.message, googleDetails: details.details } }); }
+    logger.info?.('Google profile matching diagnostic completed', { requestId, connectionId: String(selected.connectionId), operation: 'googleLocations.search', requestCount: result.data.length, outcomes: result.data.map((item) => ({ name: item.name, httpStatus: item.httpStatus, ok: item.ok, responseCount: item.responseCount })) });
+    return res.json({ requestId, connectionId: String(selected.connectionId), endpoint: 'https://mybusinessbusinessinformation.googleapis.com/v1/googleLocations:search', apiVersion: 'v1', results: result.data });
   }
   async function create(req, res) {
     if (!ownerOrAdmin(req)) return res.status(403).json({ error: 'Owner or administrator access is required.' });
@@ -100,5 +123,5 @@ export function createGoogleProfileOnboardingController({ connectionService, pro
     const updated = await model.findOneAndUpdate({ _id: item._id, workspace: workspace(req) }, { $set: { verificationState: result.data?.state || 'PENDING', status: result.data?.state === 'VERIFIED' ? 'VERIFIED' : 'PENDING_VERIFICATION', verifiedAt: result.data?.state === 'VERIFIED' ? new Date() : undefined } }, { new: true }).lean();
     return res.json({ onboarding: updated, verification: result.data });
   }
-  return { accounts, categories, create, get, verification, options, startVerification, completeVerification, links };
+  return { accounts, categories, matchingDiagnostic, create, get, verification, options, startVerification, completeVerification, links };
 }

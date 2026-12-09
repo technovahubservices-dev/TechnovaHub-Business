@@ -48,6 +48,15 @@ test('diagnostic matching comparison supports structured location and text query
   assert.deepEqual(structured.googleLocations, []); assert.deepEqual(query.googleLocations, []);
 });
 
+test('read-only diagnostic search captures safe response headers and provider details without retries', async (t) => {
+  const transport = Object.getPrototypeOf(new google.auth.OAuth2().transporter);
+  const request = t.mock.method(transport, 'request', async () => { throw Object.assign(new Error('private provider message'), { response: { status: 500, config: { data: {} }, headers: { 'x-goog-request-id': 'trace-123', authorization: 'Bearer secret' }, data: { error: { status: 'INTERNAL', message: 'private provider message', details: [{ '@type': 'type.googleapis.com/google.rpc.ErrorInfo', reason: 'BACKEND_ERROR', metadata: { account: 'private' } }] } } } }); });
+  const result = await googleBusinessProfileClient.searchGoogleLocationsDiagnostic('token', { pageSize: 10, query: 'redacted' });
+  assert.equal(request.mock.calls.length, 1);
+  assert.equal(result.ok, false); assert.equal(result.status, 500); assert.equal(result.headers['x-goog-request-id'], 'trace-123'); assert.equal(result.headers.authorization, undefined);
+  assert.equal(result.error.code, 'INTERNAL'); assert.equal(result.error.details[0].reason, 'BACKEND_ERROR'); assert.doesNotMatch(JSON.stringify(result), /private provider message|private|secret/);
+});
+
 test('category discovery follows every page, preserves region parameters, and removes duplicate IDs', async (t) => {
   const transport = Object.getPrototypeOf(new google.auth.OAuth2().transporter);
   const request = t.mock.method(transport, 'request', async ({ params }) => ({ data: params.pageToken ? { categories: [{ name: 'categories/Bakery', displayName: 'Bakery' }, { name: 'categories/Auto', displayName: 'Auto duplicate' }] } : { categories: [{ name: 'categories/Auto', displayName: 'Auto' }, { name: 'categories/Beauty', displayName: 'Beauty' }], nextPageToken: 'page-2' } }));

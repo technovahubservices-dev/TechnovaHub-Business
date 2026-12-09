@@ -30,6 +30,15 @@ test('business profiles page supports connecting an existing account location wi
   assert.match(source, /Connect selected location/);
 });
 
+test('profile onboarding exposes an explicit read-only matching diagnostic action', () => {
+  const source = fs.readFileSync(new URL('../src/pages/GoogleProfileOnboardingFormPage.jsx', import.meta.url), 'utf8');
+  const api = fs.readFileSync(new URL('../src/services/api.js', import.meta.url), 'utf8');
+  assert.match(source, /Run matching diagnostics/);
+  assert.match(source, /googleProfileOnboardingApi\.diagnose\(requestInput\(\)\)/);
+  assert.match(source, /no profile creation is performed/);
+  assert.match(api, /matching-diagnostic/);
+});
+
 test('verified profile facts expose read-only fields returned by the Business Information API', () => {
   const source = fs.readFileSync(new URL('../src/components/BusinessProfileFacts.jsx', import.meta.url), 'utf8');
   assert.match(source, /Categories/);
