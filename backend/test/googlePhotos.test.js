@@ -54,3 +54,13 @@ test('videos that fail duration or resolution validation are rejected before Goo
   const req = { query: { accountId: '123', locationId: '456' }, params: {}, body: { mediaFormat: 'VIDEO' }, file: { mimetype: 'video/mp4', size: 1000, buffer: Buffer.from('video') }, user: { _id: 'user' }, tenant: { businessId: 'business' } };
   const res = response(); await controller.upload(req, res); assert.equal(res.statusCode, 400); assert.equal(called, false);
 });
+
+test('video media listing preserves thumbnail and preview URLs plus metadata', async (t) => {
+  t.mock.method(Business, 'exists', async () => true);
+  const connection = { withAccessToken: async (_u, fn) => ({ data: await fn('mock') }) };
+  const item = { name: `${parent}/media/video`, mediaFormat: 'VIDEO', googleUrl: 'https://example.test/preview.jpg', thumbnailUrl: 'https://example.test/thumb.jpg', dimensions: { width: 1280, height: 720 }, description: 'Video preview' };
+  const controller = createGooglePhotosController(connection, { list: async () => ({ mediaItems: [item] }) });
+  const req = { query: { accountId: '123', locationId: '456' }, params: {}, body: {}, user: { _id: 'user' }, tenant: { businessId: 'business' } };
+  const res = response(); await controller.list(req, res);
+  assert.deepEqual(res.data.mediaItems[0], { name: item.name, id: 'video', googleUrl: item.googleUrl, thumbnailUrl: item.thumbnailUrl, category: null, mediaFormat: 'VIDEO', dimensions: item.dimensions, createTime: null, attribution: null, description: item.description });
+});
