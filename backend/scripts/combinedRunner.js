@@ -1,4 +1,7 @@
 import { spawn } from 'node:child_process';
+import { installProcessStreamGuards } from '../services/processStreamGuard.js';
+
+installProcessStreamGuards();
 
 const children = new Map();
 let stopping = false;

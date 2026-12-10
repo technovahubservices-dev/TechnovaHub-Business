@@ -33,11 +33,14 @@ import createNotificationRoutes from './routes/notificationRoutes.js';
 import createReviewReplyRoutes from './routes/reviewReplyRoutes.js';
 import createAISettingsRoutes from './routes/aiSettingsRoutes.js';
 import createGooglePostAutomationRoutes from './routes/googlePostAutomationRoutes.js';
+import { installProcessStreamGuards } from './services/processStreamGuard.js';
 import createGooglePostGenerationRoutes from './routes/googlePostGenerationRoutes.js';
 import createGooglePostSchedulingRoutes from './routes/googlePostSchedulingRoutes.js';
 import createGooglePostOneTimeScheduleRoutes from './routes/googlePostOneTimeScheduleRoutes.js';
 import { ensureGooglePostGenerationIndexes } from './services/googlePostGenerationService.js';
 import { validateMediaSigningSecret } from './services/mediaStorage.js';
+
+installProcessStreamGuards();
 
 function readConfig() {
   const { error } = dotenv.config({

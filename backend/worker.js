@@ -31,6 +31,9 @@ import { runWeeklyGooglePostGeneration, startGooglePostGenerationScheduler } fro
 import { runOneTimeGooglePostScheduleRecovery, startOneTimeGooglePostScheduleScheduler } from './services/googlePostOneTimeScheduleService.js';
 import { validateMediaSigningSecret } from './services/mediaStorage.js';
 import { startManagementTaskScheduler } from './services/managementTaskScheduler.js';
+import { installProcessStreamGuards } from './services/processStreamGuard.js';
+
+installProcessStreamGuards();
 
 dotenv.config({ path: fileURLToPath(new URL('./.env', import.meta.url)), quiet: true });
 const redis = redisOptions();
