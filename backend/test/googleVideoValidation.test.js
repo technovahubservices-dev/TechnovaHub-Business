@@ -7,7 +7,9 @@ function child() {
   const process = new EventEmitter();
   process.stdout = new EventEmitter();
   process.stderr = new EventEmitter();
-  process.stdin = { end() {}, pipe() {} };
+  process.stdin = new EventEmitter();
+  process.stdin.end = () => {};
+  process.stdin.pipe = () => {};
   process.kill = () => {};
   return process;
 }
@@ -33,4 +35,11 @@ test('video inspection rejects a nonzero probe exit without exposing arbitrary o
   probe.stderr.emit('data', Buffer.from('invalid media'));
   probe.emit('close', 1);
   await assert.rejects(promise, /invalid media/);
+});
+
+test('video inspection handles ffprobe closing stdin without an unhandled EPIPE', async () => {
+  const probe = child();
+  const promise = inspectVideo(Buffer.from('video'), 'probe', 100, () => probe, undefined, { warn() {}, info() {} });
+  assert.doesNotThrow(() => probe.stdin.emit('error', Object.assign(new Error('closed'), { code: 'EPIPE' })));
+  await assert.rejects(promise, /input stream closed/);
 });
