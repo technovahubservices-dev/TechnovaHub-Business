@@ -23,7 +23,7 @@ import ManagementPage from './pages/ManagementPage';
 import SeoReportsPage from './pages/SeoReportsPage';
 import AttributesPage from './pages/AttributesSyncPage';
 import ChecklistPage from './pages/ChecklistPage';
-import RestaurantRetailPage from './pages/RestaurantRetailPage';
+import RestaurantRetailPage from './pages/RestaurantRetailPageV2';
 import './App.css';
 
 const DashboardPage = lazy(() => import('./pages/DashboardPage'));
