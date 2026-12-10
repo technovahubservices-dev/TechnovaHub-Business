@@ -31,18 +31,22 @@ export async function migrateClientReportIndexes({ collection = ClientReport.col
     return result;
   }
   const existing = typeof collection.indexes === 'function' ? await collection.indexes() : [];
-  const hasNew = existing.some((index) => index.name === NEW_INDEX || (index.key?.workspace === 1 && index.key?.month === 1 && index.key?.locationId === 1));
-  const hasOld = existing.some((index) => index.name === OLD_INDEX || (index.key?.workspace === 1 && index.key?.month === 1 && !('locationId' in index.key)));
+  const newIndex = existing.find((index) => index.name === NEW_INDEX || (index.key?.workspace === 1 && index.key?.month === 1 && index.key?.locationId === 1));
+  const oldIndex = existing.find((index) => index.name === OLD_INDEX || (index.key?.workspace === 1 && index.key?.month === 1 && !('locationId' in index.key)));
+  const hasNew = Boolean(newIndex);
+  const hasOld = Boolean(oldIndex);
+  result.indexes = { newPresent: hasNew, oldPresent: hasOld, oldIndexName: oldIndex?.name ?? null };
   if (!hasNew && !dryRun) {
     await collection.createIndex({ workspace: 1, month: 1, locationId: 1 }, { unique: true, name: NEW_INDEX });
     result.createdIndex = true;
   } else result.createdIndex = hasNew;
   if (dryRun) {
-    result.action = hasNew ? 'already_migrated' : 'would_create_new_index_then_drop_old';
+    result.wouldDrop = hasOld ? oldIndex.name : null;
+    result.action = hasOld ? (hasNew ? 'would_drop_old_index' : 'would_create_new_index_then_drop_old') : (hasNew ? 'already_migrated' : 'would_create_new_index');
     return result;
   }
   if (hasOld) {
-    await collection.dropIndex(OLD_INDEX);
+    await collection.dropIndex(oldIndex.name);
     result.droppedOldIndex = true;
   }
   result.action = 'migrated';

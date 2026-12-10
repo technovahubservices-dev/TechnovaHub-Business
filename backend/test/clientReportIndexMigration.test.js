@@ -54,6 +54,28 @@ test('repeated migration is idempotent when the new index already exists', async
   assert.deepEqual(db.calls, []);
 });
 
+test('when both indexes exist, dry-run reports the old index as pending removal', async () => {
+  const db = collection([record('r1', 'w1', '2026-11', '100')], [
+    { name: OLD_INDEX, key: { workspace: 1, month: 1 }, unique: true },
+    { name: NEW_INDEX, key: { workspace: 1, month: 1, locationId: 1 }, unique: true },
+  ]);
+  const result = await migrateClientReportIndexes({ collection: db, dryRun: true });
+  assert.equal(result.action, 'would_drop_old_index');
+  assert.equal(result.wouldDrop, OLD_INDEX);
+  assert.deepEqual(result.indexes, { newPresent: true, oldPresent: true, oldIndexName: OLD_INDEX });
+  assert.deepEqual(db.calls, []);
+});
+
+test('when both indexes exist, confirm drops only the old index', async () => {
+  const db = collection([record('r1', 'w1', '2026-11', '100')], [
+    { name: OLD_INDEX, key: { workspace: 1, month: 1 }, unique: true },
+    { name: NEW_INDEX, key: { workspace: 1, month: 1, locationId: 1 }, unique: true },
+  ]);
+  const result = await migrateClientReportIndexes({ collection: db, dryRun: false });
+  assert.equal(result.action, 'migrated');
+  assert.deepEqual(db.calls, [['dropIndex', OLD_INDEX]]);
+});
+
 test('index creation failure is surfaced and old index is not dropped', async () => {
   const db = collection([record('r1', 'w1', '2026-11', '100')]);
   db.createIndex = async () => { throw new Error('duplicate key'); };
