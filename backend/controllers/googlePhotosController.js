@@ -30,6 +30,8 @@ function uploadDiagnostic(stage, details = {}) {
 }
 export function createGooglePhotosController(connection, client = googlePhotosClient, videoInspector = inspectVideo) {
   const handle = (operation) => async (req, res) => {
+    const startedAt = Date.now();
+    const stageDiagnostic = (stage, details = {}) => uploadDiagnostic(stage, { operation, elapsedMs: Date.now() - startedAt, ...details });
     const tempPath = req.file?.path;
     const cleanup = () => tempPath && unlink(tempPath).catch(() => {});
     if (tempPath) { res.once('finish', cleanup); res.once('close', cleanup); }
@@ -57,7 +59,9 @@ export function createGooglePhotosController(connection, client = googlePhotosCl
       if (!req.file) return res.status(400).json({ error: 'Choose a media file.' });
       if (mediaFormat === 'VIDEO') {
         if (!['video/mp4', 'video/quicktime', 'video/webm', 'video/mpeg'].includes(req.file.mimetype) || req.file.size > 75 * 1024 * 1024) return res.status(400).json({ error: 'Choose a supported video no larger than 75 MB.' });
-        try { await videoInspector(tempPath || req.file.buffer); } catch (error) { uploadDiagnostic('video_validation', { mediaFormat, bytes: req.file.size, errorName: error?.name }); return res.status(400).json({ error: error.message.includes('30 seconds') || error.message.includes('720p') ? error.message : 'The video could not be validated. Upload a supported video file.' }); }
+        stageDiagnostic('video_validation_started', { mediaFormat, bytes: req.file.size, mimeType: req.file.mimetype });
+        try { await videoInspector(tempPath || req.file.buffer); } catch (error) { const message = String(error?.message ?? ''); stageDiagnostic('video_validation_failed', { mediaFormat, bytes: req.file.size, errorName: error?.name, errorCode: error?.code }); return res.status(400).json({ error: message.includes('30 seconds') || message.includes('720p') ? message : 'The video could not be validated. Upload a supported video file.' }); }
+        stageDiagnostic('video_validation_completed', { mediaFormat, bytes: req.file.size });
       } else if (!['image/jpeg', 'image/png'].includes(req.file.mimetype) || req.file.size > 5 * 1024 * 1024) return res.status(400).json({ error: 'Choose a JPEG or PNG image no larger than 5 MB.' });
       if (mediaFormat === 'PHOTO') try {
         const photoBuffer = req.file.buffer ?? await readFile(req.file.path);
@@ -73,11 +77,16 @@ export function createGooglePhotosController(connection, client = googlePhotosCl
     const result = await connection.withAccessToken(req.user._id, async (token) => {
       if (page) return client.list(token, parent, page, operation === 'customers');
       if (operation === 'upload') {
+        stageDiagnostic('google_start_upload_started', { mediaFormat, bytes: req.file.size, mimeType: req.file.mimetype });
         const ref = await client.start(token, parent);
+        stageDiagnostic('google_start_upload_completed', { mediaFormat, bytes: req.file.size });
         const uploadInput = tempPath || req.file.buffer;
-        try { await client.upload(token, ref.resourceName, uploadInput, req.file.mimetype); } catch (error) { uploadDiagnostic('provider_upload', { mediaFormat, bytes: req.file.size, providerStatus: error?.response?.status, errorName: error?.name }); throw error; }
+        try { stageDiagnostic('google_binary_upload_started', { mediaFormat, bytes: req.file.size, mimeType: req.file.mimetype }); await client.upload(token, ref.resourceName, uploadInput, req.file.mimetype); stageDiagnostic('google_binary_upload_completed', { mediaFormat, bytes: req.file.size }); } catch (error) { stageDiagnostic('google_binary_upload_failed', { mediaFormat, bytes: req.file.size, providerStatus: error?.response?.status, errorName: error?.name, errorCode: error?.code }); throw error; }
         mutation = true;
-        return client.create(token, parent, { mediaFormat, locationAssociation: { category }, dataRef: { resourceName: ref.resourceName } });
+        stageDiagnostic('google_media_create_started', { mediaFormat, bytes: req.file.size });
+        const created = await client.create(token, parent, { mediaFormat, locationAssociation: { category }, dataRef: { resourceName: ref.resourceName } });
+        stageDiagnostic('google_media_create_completed', { mediaFormat, bytes: req.file.size });
+        return created;
       }
       try { await client.getCustomer(token, parent, id); return { denied: true }; }
       catch (error) { if (error?.response?.status !== 404) throw error; }
