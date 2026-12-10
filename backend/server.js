@@ -108,7 +108,7 @@ async function start() {
   app.use('/api/catalog', createBusinessCatalogRoutes(jwtConfig, googleConfig));
   app.use('/api/management', createManagementRoutes(jwtConfig));
   app.use('/api/seo', createSeoRoutes(jwtConfig));
-  app.use('/api/reports', createReportRoutes(jwtConfig));
+  app.use('/api/reports', createReportRoutes(jwtConfig, googleConfig));
   app.use('/api/attributes', createAttributesRoutes(jwtConfig, googleConfig));
   app.use('/api/google-profile-onboarding', createGoogleProfileOnboardingRoutes(jwtConfig, googleConfig));
   app.use('/api/checklist', createChecklistRoutes(jwtConfig));
