@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import { EventEmitter } from 'node:events';
 import test from 'node:test';
 import { installProcessStreamGuards } from '../services/processStreamGuard.js';
@@ -26,4 +27,12 @@ test('destroyed output streams are handled without recursive logging', () => {
   stderr.write('after-close');
   assert.equal(stderr.writes, 0);
   cleanup();
+});
+
+test('fatal diagnostics preserve the original uncaught error before process exit', () => {
+  const result = spawnSync(process.execPath, ['--import', './scripts/processStreamPreload.js', '-e', "setImmediate(() => { throw Object.assign(new Error('fatal fixture'), { code: 'FIXTURE' }); });"], { encoding: 'utf8' });
+  assert.equal(result.status, 1);
+  assert.match(`${result.stdout}${result.stderr}`, /FIXTURE/);
+  assert.match(`${result.stdout}${result.stderr}`, /fatal fixture/);
+  assert.match(`${result.stdout}${result.stderr}`, /Unhandled process error/);
 });

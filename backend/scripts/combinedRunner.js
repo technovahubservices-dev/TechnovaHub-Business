@@ -1,7 +1,8 @@
 import { spawn } from 'node:child_process';
-import { installProcessStreamGuards } from '../services/processStreamGuard.js';
+import { installProcessFatalDiagnostics, installProcessStreamGuards } from '../services/processStreamGuard.js';
 
 installProcessStreamGuards();
+installProcessFatalDiagnostics();
 
 const children = new Map();
 let stopping = false;

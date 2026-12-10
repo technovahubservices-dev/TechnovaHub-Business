@@ -26,3 +26,17 @@ export function installProcessStreamGuards(streams = { stdout: process.stdout, s
   }
   return () => cleanups.forEach((cleanup) => cleanup());
 }
+
+/** Log the original fatal error before a parent process observes child exit. */
+export function installProcessFatalDiagnostics() {
+  process.on('uncaughtExceptionMonitor', (error, origin) => {
+    const details = {
+      origin,
+      errorName: error?.name,
+      code: error?.code,
+      syscall: error?.syscall,
+      stackLocation: typeof error?.stack === 'string' ? error.stack.split('\n').slice(0, 3).join('\n') : undefined,
+    };
+    try { process._rawDebug?.(`Unhandled process error ${JSON.stringify(details)}`); } catch { /* broken diagnostics pipe */ }
+  });
+}

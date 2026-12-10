@@ -170,12 +170,12 @@ async function start() {
     return;
   }
 
+  server.on('error', (error) => {
+    console.error('HTTP server error', { code: error.code, name: error.name, stackLocation: typeof error.stack === 'string' ? error.stack.split('\n')[1]?.trim() : undefined });
+    if (server.listening) void shutdown('HTTP server error', 1);
+  });
   server.listen(port);
   await once(server, 'listening');
-  server.on('error', (error) => {
-    console.error('HTTP server error', { code: error.code });
-    void shutdown('HTTP server error', 1);
-  });
   console.info(`TechnovaHub Business API listening on port ${port}`);
 }
 
