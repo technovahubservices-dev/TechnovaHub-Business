@@ -10,4 +10,11 @@ test('restaurant page restores persisted menus through the scoped GET endpoint',
   assert.match(source, /setMenus\(\(current\) =>/);
   assert.match(source, /A menu with this name already exists/);
   assert.match(source, /Saved internal menus/);
+  assert.match(source, /restaurantRetailApi\.retail\(target, signal\)/);
+  assert.match(source, /restaurantRetailApi\.updateRetail/);
+  assert.match(source, /Pickup available/);
+  assert.match(source, /Delivery available/);
+  assert.match(source, /Shopping website URL/);
+  assert.match(source, /must use HTTPS/);
+  assert.match(source, /Store notes/);
 });
