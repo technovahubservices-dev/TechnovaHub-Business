@@ -14,12 +14,14 @@ const label = (value) => value?.replaceAll('_', ' ').toLowerCase() || 'Uncategor
 
 function Gallery({ target, selectedConnectionId }) {
   const [filter, setFilter] = useState('ALL');
+  const [formatFilter, setFormatFilter] = useState('ALL');
   const [pages, setPages] = useState([undefined]);
   const [version, setVersion] = useState(0);
   const [result, setResult] = useState(null);
   const [message, setMessage] = useState(null);
   const [file, setFile] = useState(null);
   const [category, setCategory] = useState('ADDITIONAL');
+  const [mediaFormat, setMediaFormat] = useState('PHOTO');
   const [preview, setPreview] = useState(null);
   const [selected, setSelected] = useState(null);
   const [confirmation, setConfirmation] = useState(null);
@@ -38,13 +40,14 @@ function Gallery({ target, selectedConnectionId }) {
   const refresh = () => { setPages([undefined]); setVersion((v) => v + 1); };
   function chooseFile(candidate) {
     setMessage(null);
-    if (!candidate || !['image/jpeg', 'image/png'].includes(candidate.type) || candidate.size > 5 * 1024 * 1024) { setFile(null); setMessage({ tone: 'error', text: 'Choose a JPEG or PNG image no larger than 5 MB.' }); return; }
+    const videoTypes = ['video/mp4', 'video/quicktime', 'video/webm', 'video/mpeg']; const valid = mediaFormat === 'VIDEO' ? videoTypes.includes(candidate?.type) && candidate.size <= 75 * 1024 * 1024 : ['image/jpeg', 'image/png'].includes(candidate?.type) && candidate.size <= 5 * 1024 * 1024;
+    if (!candidate || !valid) { setFile(null); setMessage({ tone: 'error', text: mediaFormat === 'VIDEO' ? 'Choose a supported video no larger than 75 MB.' : 'Choose a JPEG or PNG image no larger than 5 MB.' }); return; }
     setFile(candidate); setPreview(URL.createObjectURL(candidate));
   }
   async function perform() {
     setBusy(true); setMessage(null);
     try {
-      if (confirmation.type === 'upload') { await googlePhotos.upload(target, file, category, (event) => setProgress(event.total ? Math.round(event.loaded * 100 / event.total) : 0), selectedConnectionId); setFile(null); setMessage({ tone: 'success', text: 'Google confirmed the photo upload.' }); }
+      if (confirmation.type === 'upload') { await googlePhotos.upload(target, file, category, (event) => setProgress(event.total ? Math.round(event.loaded * 100 / event.total) : 0), selectedConnectionId, mediaFormat); setFile(null); setMessage({ tone: 'success', text: `Google confirmed the ${mediaFormat === 'VIDEO' ? 'video' : 'photo'} upload.` }); }
       else if (confirmation.type === 'delete') { await googlePhotos.remove(target, confirmation.item.id, selectedConnectionId); setMessage({ tone: 'success', text: 'Google confirmed the media was deleted.' }); }
       else { await googlePhotos.update(target, confirmation.item.id, confirmation.category, selectedConnectionId); setMessage({ tone: 'success', text: 'Google confirmed the category change.' }); }
       refresh();
@@ -52,15 +55,15 @@ function Gallery({ target, selectedConnectionId }) {
     finally { setBusy(false); setConfirmation(null); setProgress(0); }
   }
   async function link() { setBusy(true); try { await googlePosts.link(target); refresh(); } catch (error) { setMessage({ tone: 'error', text: apiMessage(error, 'Unable to link location.') }); } finally { setBusy(false); } }
-  const items = current?.data?.mediaItems?.filter((item) => filter === 'ALL' || filter === 'CUSTOMER' || (filter === 'BUSINESS' ? !item.attribution : item.category === filter)) ?? [];
+  const items = current?.data?.mediaItems?.filter((item) => (formatFilter === 'ALL' || item.mediaFormat === formatFilter) && (filter === 'ALL' || filter === 'CUSTOMER' || (filter === 'BUSINESS' ? !item.attribution : item.category === filter))) ?? [];
   return <div className="reviews-dashboard">
     {message && <Notice tone={message.tone}>{message.text}</Notice>}
-    <section className="card form-card"><h2>Upload a photo</h2><p className="detail-text">JPEG or PNG, up to 5 MB. Most categories require at least 10 KB and a 250 pixel short edge.</p>
-      <div className="photo-drop" onDragOver={(e) => e.preventDefault()} onDrop={(e) => { e.preventDefault(); chooseFile(e.dataTransfer.files[0]); }}><label htmlFor="photo-file">Drop an image here or choose a file</label><input id="photo-file" type="file" accept="image/jpeg,image/png" onChange={(e) => chooseFile(e.target.files[0])} /></div>
+    <section className="card form-card"><h2>Upload media</h2><p className="detail-text">Photos: JPEG or PNG, up to 5 MB. Videos: supported video, up to 75 MB, 30 seconds and 720p minimum.</p>
+      <div className="photo-drop" onDragOver={(e) => e.preventDefault()} onDrop={(e) => { e.preventDefault(); chooseFile(e.dataTransfer.files[0]); }}><label htmlFor="photo-file">Drop media here or choose a file</label><input id="photo-file" type="file" accept={mediaFormat === 'VIDEO' ? 'video/mp4,video/quicktime,video/webm,video/mpeg' : 'image/jpeg,image/png'} onChange={(e) => chooseFile(e.target.files[0])} /></div>
       {file && preview && <img className="photo-upload-preview" src={preview} alt="Selected upload preview" />}
-      <div className="button-row"><select aria-label="Upload category" value={category} onChange={(e) => setCategory(e.target.value)}>{categories.map((c) => <option key={c} value={c}>{label(c)}</option>)}</select><button className="button button-primary" disabled={!file || busy} onClick={() => setConfirmation({ type: 'upload' })}>Review upload</button>{busy && progress > 0 && <span>Upload {progress}%</span>}</div>
+      <div className="button-row"><select aria-label="Upload media type" value={mediaFormat} onChange={(e) => { setMediaFormat(e.target.value); setCategory('ADDITIONAL'); }}><option value="PHOTO">Photo</option><option value="VIDEO">Video</option></select>{mediaFormat === 'PHOTO' && <select aria-label="Upload category" value={category} onChange={(e) => setCategory(e.target.value)}>{categories.map((c) => <option key={c} value={c}>{label(c)}</option>)}</select>}<button className="button button-primary" disabled={!file || busy} onClick={() => setConfirmation({ type: 'upload' })}>Review upload</button>{busy && progress > 0 && <span>Upload {progress}%</span>}</div>
     </section>
-    <section className="card dashboard-card"><div className="card-heading"><div><h2>Google media</h2>{current?.data?.totalMediaItemCount !== undefined && <p>Approximately {current.data.totalMediaItemCount} items</p>}</div><div className="button-row"><select aria-label="Filter media" value={filter} onChange={(e) => { setFilter(e.target.value); setPages([undefined]); }}><option value="ALL">All media</option><option value="BUSINESS">Business photos</option><option value="CUSTOMER">Customer photos</option>{categories.map((c) => <option key={c} value={c}>{label(c)}</option>)}</select><button className="button button-secondary" onClick={refresh}>Refresh</button></div></div>
+    <section className="card dashboard-card"><div className="card-heading"><div><h2>Google media</h2>{current?.data?.totalMediaItemCount !== undefined && <p>Approximately {current.data.totalMediaItemCount} items</p>}</div><div className="button-row"><select aria-label="Filter media format" value={formatFilter} onChange={(e) => setFormatFilter(e.target.value)}><option value="ALL">All media</option><option value="PHOTO">Photos</option><option value="VIDEO">Videos</option></select><select aria-label="Filter media" value={filter} onChange={(e) => { setFilter(e.target.value); setPages([undefined]); }}><option value="ALL">All categories</option><option value="BUSINESS">Business media</option><option value="CUSTOMER">Customer photos</option>{categories.map((c) => <option key={c} value={c}>{label(c)}</option>)}</select><button className="button button-secondary" onClick={refresh}>Refresh</button></div></div>
       {!current && <p role="status">Loading Google media…</p>}
       {current?.error && <><Notice tone="error">{current.error}</Notice><div className="button-row">{current.code === 'location_not_linked' && target.business.isOwner && <button className="button button-primary" onClick={link} disabled={busy}>Link location</button>}{current.code === 'reauthorization_required' && <Link className="button button-secondary" to="/business-profiles">Reconnect Google</Link>}<button className="button button-secondary" onClick={refresh}>Retry</button></div></>}
       {current?.data && (items.length ? <div className="photo-grid">{items.map((item) => <article className="photo-card" key={item.name}><button className="photo-image" onClick={() => setSelected(item)}>{item.thumbnailUrl || item.googleUrl ? <img src={item.thumbnailUrl || item.googleUrl} alt={item.description || 'Google Business Profile media'} /> : <span>Preview unavailable</span>}</button><div><strong>{label(item.category)}</strong><p>{item.mediaFormat} · {item.createTime ? new Date(item.createTime).toLocaleDateString() : 'Date unavailable'}</p>{item.attribution && <p>By {item.attribution.profileName}{item.attribution.profileUrl && <> · <a href={item.attribution.profileUrl} target="_blank" rel="noreferrer">Profile</a></>}{item.attribution.profilePhotoUrl && <img className="photo-attribution" src={item.attribution.profilePhotoUrl} alt="Contributor profile" />}{item.attribution.takedownUrl && <> · <a href={item.attribution.takedownUrl} target="_blank" rel="noreferrer">Report</a></>}</p>}

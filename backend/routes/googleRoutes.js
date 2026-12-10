@@ -32,8 +32,8 @@ export default function createGoogleRoutes(jwtConfig, googleConfig, googleClient
   const photos = connection && createGooglePhotosController(connection, photosClient);
   const profile = connection && createGoogleProfileController(connection, profileClient);
   const analytics = connection && createGoogleAnalyticsController(connection, analyticsClient);
-  const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 5 * 1024 * 1024, files: 1, fields: 1, parts: 2 } }).single('file');
-  const parsePhoto = (req, res, next) => upload(req, res, (error) => error ? res.status(400).json({ error: error.code === 'LIMIT_FILE_SIZE' ? 'Image must be no larger than 5 MB.' : 'Invalid multipart upload.' }) : next());
+  const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 75 * 1024 * 1024, files: 1, fields: 2, parts: 3 } }).single('file');
+  const parsePhoto = (req, res, next) => upload(req, res, (error) => error ? res.status(400).json({ error: error.code === 'LIMIT_FILE_SIZE' ? 'Media must be no larger than 75 MB.' : 'Invalid multipart upload.' }) : next());
   const tenant = requireTenantAccess();
   const reviewsTenant = requireTenantAccess({ getBusinessId: (req) => req.query.businessId });
   const owner = requireTenantAccess({ ownerOnly: true });

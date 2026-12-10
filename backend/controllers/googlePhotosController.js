@@ -5,6 +5,7 @@ import { googlePhotosClient } from '../services/googlePhotosClient.js';
 import mongoose from 'mongoose';
 import GoogleLocationLink from '../models/GoogleLocationLink.js';
 import { ConnectionResolutionError, resolveWorkspaceConnection } from '../services/googleConnectionResolver.js';
+import { inspectVideo } from '../services/googleVideoValidation.js';
 
 export const categories = new Set(['COVER', 'PROFILE', 'EXTERIOR', 'INTERIOR', 'PRODUCT', 'AT_WORK', 'FOOD_AND_DRINK', 'MENU', 'ADDITIONAL', 'COMMON_AREA', 'ROOMS', 'TEAMS']);
 const validId = (id) => typeof id === 'string' && /^[A-Za-z0-9_~.+=-]{1,512}$/.test(id) && !['.', '..'].includes(id);
@@ -18,14 +19,15 @@ function providerError(res, error, mutation) {
   if ([400, 412, 422].includes(status)) return res.status(422).json({ error: 'Google rejected the media request. Check the image and location.' });
   return res.status(502).json({ error: mutation ? 'Google did not confirm the change. Refresh before trying again.' : 'Google media is unavailable. Try again later.', ...(mutation ? { code: 'mutation_unconfirmed' } : {}) });
 }
-export function createGooglePhotosController(connection, client = googlePhotosClient) {
+export function createGooglePhotosController(connection, client = googlePhotosClient, videoInspector = inspectVideo) {
   const handle = (operation) => async (req, res) => {
     const { accountId, locationId } = req.query;
     const id = req.params.mediaId;
     if (![accountId, locationId].every(isGoogleId) || (id !== undefined && !validId(id))) return res.status(400).json({ error: 'Choose a valid account, location and media item.' });
     const page = ['list', 'customers'].includes(operation) ? pagination(req.query, 200) : null;
     if (['list', 'customers'].includes(operation) && !page) return res.status(400).json({ error: 'Invalid page size or page token.' });
-    const category = req.body?.category;
+    const mediaFormat = req.body?.mediaFormat === 'VIDEO' ? 'VIDEO' : 'PHOTO';
+    const category = mediaFormat === 'VIDEO' ? 'ADDITIONAL' : req.body?.category;
     if (['upload', 'update'].includes(operation) && (!categories.has(category) || (operation === 'update' && ['COVER', 'PROFILE'].includes(category)))) return res.status(400).json({ error: 'Choose a supported media category.' });
     let selectedConnection;
     if (req.user.activeWorkspace && mongoose.connection.readyState === 1) {
@@ -40,8 +42,12 @@ export function createGooglePhotosController(connection, client = googlePhotosCl
     }
     if (!await hasLinkedGoogleLocation(req.tenant.businessId, req.user._id, accountId, locationId)) return res.status(409).json({ error: 'A business owner must link this Google location first.', code: 'location_not_linked' });
     if (operation === 'upload') {
-      if (!req.file || !['image/jpeg', 'image/png'].includes(req.file.mimetype)) return res.status(400).json({ error: 'Choose a JPEG or PNG image.' });
-      try {
+      if (!req.file) return res.status(400).json({ error: 'Choose a media file.' });
+      if (mediaFormat === 'VIDEO') {
+        if (!['video/mp4', 'video/quicktime', 'video/webm', 'video/mpeg'].includes(req.file.mimetype) || req.file.size > 75 * 1024 * 1024) return res.status(400).json({ error: 'Choose a supported video no larger than 75 MB.' });
+        try { await videoInspector(req.file.buffer); } catch (error) { return res.status(400).json({ error: error.message.includes('30 seconds') || error.message.includes('720p') ? error.message : 'The video could not be validated. Upload a supported video file.' }); }
+      } else if (!['image/jpeg', 'image/png'].includes(req.file.mimetype) || req.file.size > 5 * 1024 * 1024) return res.status(400).json({ error: 'Choose a JPEG or PNG image no larger than 5 MB.' });
+      if (mediaFormat === 'PHOTO') try {
         const img = sharp(req.file.buffer, { limitInputPixels: 40000000, failOn: 'error' });
         const metadata = await img.metadata();
         if (!['jpeg', 'png'].includes(metadata.format) || `image/${metadata.format === 'jpeg' ? 'jpeg' : 'png'}` !== req.file.mimetype) throw new Error('Invalid format');
@@ -57,7 +63,7 @@ export function createGooglePhotosController(connection, client = googlePhotosCl
         const ref = await client.start(token, parent);
         await client.upload(token, ref.resourceName, req.file.buffer, req.file.mimetype);
         mutation = true;
-        return client.create(token, parent, { mediaFormat: 'PHOTO', locationAssociation: { category }, dataRef: { resourceName: ref.resourceName } });
+        return client.create(token, parent, { mediaFormat, locationAssociation: { category }, dataRef: { resourceName: ref.resourceName } });
       }
       try { await client.getCustomer(token, parent, id); return { denied: true }; }
       catch (error) { if (error?.response?.status !== 404) throw error; }

@@ -36,3 +36,21 @@ test('photos validate scope, uploads, metadata and customer deletion', async (t)
   req.file = { mimetype: 'image/png', buffer, size: buffer.length }; req.body = { category: 'PROFILE' }; res = response(); await controller.upload(req, res); assert.equal(res.statusCode, 201); assert.deepEqual(calls.slice(-3), ['start', 'upload', 'create']);
   req.body.category = 'EXTERIOR'; res = response(); await controller.upload(req, res); assert.equal(res.statusCode, 400);
 });
+
+test('videos validate metadata and use Google VIDEO media format', async (t) => {
+  t.mock.method(Business, 'exists', async () => true);
+  let payload; let inspected = false;
+  const client = { start: async () => ({ resourceName: 'upload/video' }), upload: async () => {}, create: async (_token, _parent, data) => { payload = data; return { name: `${parent}/media/video` }; } };
+  const connection = { withAccessToken: async (_u, fn) => ({ data: await fn('mock') }) };
+  const controller = createGooglePhotosController(connection, client, async () => { inspected = true; return { duration: 12, width: 1280, height: 720 }; });
+  const req = { query: { accountId: '123', locationId: '456' }, params: {}, body: { mediaFormat: 'VIDEO' }, file: { mimetype: 'video/mp4', size: 2 * 1024 * 1024, buffer: Buffer.from('video') }, user: { _id: 'user' }, tenant: { businessId: 'business' } };
+  const res = response(); await controller.upload(req, res);
+  assert.equal(res.statusCode, 201); assert.equal(inspected, true); assert.equal(payload.mediaFormat, 'VIDEO'); assert.equal(payload.locationAssociation.category, 'ADDITIONAL');
+});
+
+test('videos that fail duration or resolution validation are rejected before Google calls', async (t) => {
+  t.mock.method(Business, 'exists', async () => true); let called = false;
+  const controller = createGooglePhotosController({ withAccessToken: async () => { called = true; } }, {}, async () => { throw new Error('Video must be 30 seconds or shorter and at least 720p.'); });
+  const req = { query: { accountId: '123', locationId: '456' }, params: {}, body: { mediaFormat: 'VIDEO' }, file: { mimetype: 'video/mp4', size: 1000, buffer: Buffer.from('video') }, user: { _id: 'user' }, tenant: { businessId: 'business' } };
+  const res = response(); await controller.upload(req, res); assert.equal(res.statusCode, 400); assert.equal(called, false);
+});
