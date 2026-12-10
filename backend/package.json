@@ -6,8 +6,8 @@
   "scripts": {
     "test": "node --test",
     "dev": "nodemon server.js",
-    "start": "node server.js",
-    "worker": "node worker.js",
+    "start": "node --import ./scripts/processStreamPreload.js server.js",
+    "worker": "node --import ./scripts/processStreamPreload.js worker.js",
     "start:combined": "node scripts/combinedRunner.js",
     "migrate:workspace": "node scripts/migrateWorkspaceFoundation.js",
     "migrate:client-report-indexes": "node scripts/migrateClientReportIndexes.js"

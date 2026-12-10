@@ -52,8 +52,9 @@ async function stop(reason, requestedCode) {
 
 export function runCombinedProcesses() {
   if (children.size) throw new Error('Combined runner already started.');
-  start('api', ['server.js']);
-  start('worker', ['worker.js']);
+  const preload = './scripts/processStreamPreload.js';
+  start('api', ['--import', preload, 'server.js']);
+  start('worker', ['--import', preload, 'worker.js']);
 }
 
 process.once('SIGTERM', () => { void stop('SIGTERM', 0); });
