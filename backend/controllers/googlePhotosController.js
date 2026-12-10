@@ -6,6 +6,7 @@ import mongoose from 'mongoose';
 import GoogleLocationLink from '../models/GoogleLocationLink.js';
 import { ConnectionResolutionError, resolveWorkspaceConnection } from '../services/googleConnectionResolver.js';
 import { inspectVideo } from '../services/googleVideoValidation.js';
+import { readFile, unlink } from 'node:fs/promises';
 
 export const categories = new Set(['COVER', 'PROFILE', 'EXTERIOR', 'INTERIOR', 'PRODUCT', 'AT_WORK', 'FOOD_AND_DRINK', 'MENU', 'ADDITIONAL', 'COMMON_AREA', 'ROOMS', 'TEAMS']);
 const validId = (id) => typeof id === 'string' && /^[A-Za-z0-9_~.+=-]{1,512}$/.test(id) && !['.', '..'].includes(id);
@@ -13,14 +14,25 @@ const publicItem = (item) => ({ name: item.name, id: item.name.split('/').at(-1)
 const matches = (item, parent, id) => item?.name === `${parent}/media/${id}`;
 function providerError(res, error, mutation) {
   const status = error?.response?.status;
+  uploadDiagnostic('provider_response', { providerStatus: status, mutation: Boolean(mutation), errorName: error?.name });
   if (status === 403) return res.status(403).json({ error: 'Google denied media access. Check location permissions.' });
   if (status === 429) return res.status(429).json({ error: 'Google rate limit reached. Try again later.' });
   if (status === 404) return res.status(404).json({ error: 'Google could not find this media item or location.' });
   if ([400, 412, 422].includes(status)) return res.status(422).json({ error: 'Google rejected the media request. Check the image and location.' });
   return res.status(502).json({ error: mutation ? 'Google did not confirm the change. Refresh before trying again.' : 'Google media is unavailable. Try again later.', ...(mutation ? { code: 'mutation_unconfirmed' } : {}) });
 }
+function uploadDiagnostic(stage, details = {}) {
+  console.warn('Google media operation diagnostic', {
+    stage,
+    ...details,
+    errorMessage: typeof details.errorMessage === 'string' ? details.errorMessage.slice(0, 160) : undefined,
+  });
+}
 export function createGooglePhotosController(connection, client = googlePhotosClient, videoInspector = inspectVideo) {
   const handle = (operation) => async (req, res) => {
+    const tempPath = req.file?.path;
+    const cleanup = () => tempPath && unlink(tempPath).catch(() => {});
+    if (tempPath) { res.once('finish', cleanup); res.once('close', cleanup); }
     const { accountId, locationId } = req.query;
     const id = req.params.mediaId;
     if (![accountId, locationId].every(isGoogleId) || (id !== undefined && !validId(id))) return res.status(400).json({ error: 'Choose a valid account, location and media item.' });
@@ -45,10 +57,11 @@ export function createGooglePhotosController(connection, client = googlePhotosCl
       if (!req.file) return res.status(400).json({ error: 'Choose a media file.' });
       if (mediaFormat === 'VIDEO') {
         if (!['video/mp4', 'video/quicktime', 'video/webm', 'video/mpeg'].includes(req.file.mimetype) || req.file.size > 75 * 1024 * 1024) return res.status(400).json({ error: 'Choose a supported video no larger than 75 MB.' });
-        try { await videoInspector(req.file.buffer); } catch (error) { return res.status(400).json({ error: error.message.includes('30 seconds') || error.message.includes('720p') ? error.message : 'The video could not be validated. Upload a supported video file.' }); }
+        try { await videoInspector(tempPath || req.file.buffer); } catch (error) { uploadDiagnostic('video_validation', { mediaFormat, bytes: req.file.size, errorName: error?.name }); return res.status(400).json({ error: error.message.includes('30 seconds') || error.message.includes('720p') ? error.message : 'The video could not be validated. Upload a supported video file.' }); }
       } else if (!['image/jpeg', 'image/png'].includes(req.file.mimetype) || req.file.size > 5 * 1024 * 1024) return res.status(400).json({ error: 'Choose a JPEG or PNG image no larger than 5 MB.' });
       if (mediaFormat === 'PHOTO') try {
-        const img = sharp(req.file.buffer, { limitInputPixels: 40000000, failOn: 'error' });
+        const photoBuffer = req.file.buffer ?? await readFile(req.file.path);
+        const img = sharp(photoBuffer, { limitInputPixels: 40000000, failOn: 'error' });
         const metadata = await img.metadata();
         if (!['jpeg', 'png'].includes(metadata.format) || `image/${metadata.format === 'jpeg' ? 'jpeg' : 'png'}` !== req.file.mimetype) throw new Error('Invalid format');
         await img.clone().stats();
@@ -61,7 +74,8 @@ export function createGooglePhotosController(connection, client = googlePhotosCl
       if (page) return client.list(token, parent, page, operation === 'customers');
       if (operation === 'upload') {
         const ref = await client.start(token, parent);
-        await client.upload(token, ref.resourceName, req.file.buffer, req.file.mimetype);
+        const uploadInput = tempPath || req.file.buffer;
+        try { await client.upload(token, ref.resourceName, uploadInput, req.file.mimetype); } catch (error) { uploadDiagnostic('provider_upload', { mediaFormat, bytes: req.file.size, providerStatus: error?.response?.status, errorName: error?.name }); throw error; }
         mutation = true;
         return client.create(token, parent, { mediaFormat, locationAssociation: { category }, dataRef: { resourceName: ref.resourceName } });
       }
