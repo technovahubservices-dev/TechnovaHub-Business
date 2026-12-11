@@ -65,6 +65,20 @@ async function markOperation(operation, workspaceId, status, errorCode, extra = 
 export const confirmedSafeToRetry = (code, status) => Number(status) === 429 && code === 'rate_limited';
 export const MAX_PUBLICATION_ATTEMPTS = 3;
 
+function unwrapProviderResult(result) {
+  if (result?.providerError) throw result.providerError;
+  return result?.data ?? result;
+}
+
+function assertReplyConfirmed(result, expectedText) {
+  const payload = unwrapProviderResult(result);
+  const confirmedText = payload?.reviewReply?.comment ?? payload?.comment;
+  if (typeof confirmedText !== 'string' || confirmedText !== expectedText) {
+    throw new AutomaticReviewPublishingError('reply_not_confirmed', 'Google did not confirm the submitted reply.', 502);
+  }
+  return payload;
+}
+
 const operationUpdate = async (operation, filter, update) => AutomaticReviewPublishingOperation.updateOne({ _id: operation._id, owner: operation.owner, reservationToken: operation.reservationToken, status: 'RESERVED', ...filter }, update);
 
 export async function publishAutomaticReviewReply({ operationId, workspaceId, userId, connectionService, reviews = googleReviewsClient, now = new Date() }) {
@@ -138,14 +152,14 @@ export async function publishAutomaticReviewReply({ operationId, workspaceId, us
   try {
     if (!connectionService?.withAccessToken) throw new AutomaticReviewPublishingError('connection_unavailable', 'The Google connection is unavailable.', 409);
     const replyText = resolvedDraft.editedReply || resolvedDraft.generatedReply;
-    const result = await connectionService.withAccessToken(connection.user, async (token) => {
+    const providerResult = await connectionService.withAccessToken(connection.user, async (token) => {
       const current = await reviews.get(token, parent, reviewId);
       if (current?.name !== `${parent}/reviews/${reviewId}`) throw new AutomaticReviewPublishingError('review_mismatch', 'The review does not belong to the linked location.', 409);
       if (current.reviewReply?.comment) throw new AutomaticReviewPublishingError('review_already_replied', 'The review already has a reply.', 409);
       return reviews.updateReply(token, parent, reviewId, replyText);
     }, { workspace: workspaceId, connectionId: String(connection._id) });
-    if (result?.connectionStatus) throw new AutomaticReviewPublishingError(result.connectionStatus, 'The Google connection requires attention.', 409);
-    if (result?.providerError) throw result.providerError;
+    if (providerResult?.connectionStatus) throw new AutomaticReviewPublishingError(providerResult.connectionStatus, 'The Google connection requires attention.', 409);
+    assertReplyConfirmed(providerResult, replyText);
     await ReviewReplyDraft.updateOne({ _id: resolvedDraft._id, workspace: workspaceId, status: { $in: ['GENERATED', 'APPROVED'] } }, { $set: { status: 'PUBLISHED', publishedAt: now, providerResult: 'confirmed' }, $unset: { failureCode: 1 } });
     await operationUpdate(reserved, {}, { $set: { status: 'PUBLISHED', completedAt: now, errorCode: null, providerStatus: 200 }, $push: { attemptHistory: { attempt: reserved.attemptCount, at: now, status: 'PUBLISHED', providerStatus: 200, retryDecision: 'stop' } }, $unset: { reservationToken: 1, reservationExpiresAt: 1 } });
     void recordAudit({ workspace: workspaceId, actor: userId ?? workspace.owner, action: 'review.automatic_reply_published', resourceType: 'review_reply_draft', resourceId: String(resolvedDraft._id), metadata: { operationId: String(operation._id) } }).catch(() => {});
@@ -178,7 +192,8 @@ export async function reconcileUncertainAutomaticReviewReply({ operationId, work
     const connection = review ? await GoogleConnection.findOne({ _id: operation.googleConnection, workspace: workspaceId }).select('_id workspace credentials reconnectRequired disconnectPending user').lean() : null;
     if (!review || !connection || connection.reconnectRequired || connection.disconnectPending || !connection.credentials || !connectionService?.withAccessToken) return { status: 'UNCERTAIN', reasonCode: 'reconciliation_unavailable' };
     const parent = `accounts/${review.accountId}/locations/${review.locationId}`;
-    const current = await connectionService.withAccessToken(connection.user, (token) => reviews.get(token, parent, review.reviewId), { workspace: workspaceId, connectionId: String(connection._id) });
+    const reconciliationResult = await connectionService.withAccessToken(connection.user, (token) => reviews.get(token, parent, review.reviewId), { workspace: workspaceId, connectionId: String(connection._id) });
+    const current = reconciliationResult?.data ?? reconciliationResult;
     if (!current?.reviewReply?.comment) return { status: 'UNCERTAIN', reasonCode: 'reply_not_confirmed' };
     const draft = await ReviewReplyDraft.findOne({ _id: operation.draft, workspace: workspaceId, googleConnection: operation.googleConnection }).select('editedReply generatedReply').lean();
     const intended = draft?.editedReply || draft?.generatedReply;
