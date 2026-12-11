@@ -6,7 +6,7 @@ import { evaluateReviewEligibility, suggestionBlockReason } from './reviewReplyE
 import { createGeminiService, geminiFailure } from './geminiService.js';
 import { readAiConfig } from '../config/ai.js';
 import { notifySafely } from './notificationService.js';
-import { acquireReviewProcessingClaim, finishReviewProcessingClaim, releaseReviewProcessingClaim, renewReviewProcessingClaim } from './reviewProcessingClaimService.js';
+import { acquireReviewProcessingClaimResult, finishReviewProcessingClaim, releaseReviewProcessingClaim, renewReviewProcessingClaim } from './reviewProcessingClaimService.js';
 import { enqueueAutomaticPublishingPreparation } from './jobQueue.js';
 
 export const GENERATION_COOLDOWN_MS = 30_000;
@@ -55,8 +55,12 @@ export async function processAutomaticReviewReply({ reviewId, workspaceId, userI
     return { ...decision, status: 'SKIPPED_INELIGIBLE', reasonCode, ...(draft ? { draftId: draft._id } : {}) };
   }
   const identity = { ...scope, googleConnection: review.googleConnection, operationVersion: 'v1' };
-  const claim = await acquireReviewProcessingClaim(identity, { owner: String(userId) });
-  if (!claim) return { ...decision, status: 'SKIPPED_DUPLICATE', reasonCode: 'duplicate_processing' };
+  const claimResult = await acquireReviewProcessingClaimResult(identity, { owner: String(userId) });
+  const claim = claimResult.claim;
+  if (!claim) {
+    if (claimResult.contention) return { ...decision, status: 'DEFERRED', reasonCode: 'processing_claim_active', retryAt: claimResult.retryAt };
+    return { ...decision, status: 'SKIPPED_DUPLICATE', reasonCode: 'duplicate_processing' };
+  }
   try {
     const existing = await findDraft();
     if (existing) {

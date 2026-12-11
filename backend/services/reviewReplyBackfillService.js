@@ -182,6 +182,10 @@ export async function backfillReviewDrafts(scope, {
       draftOnly: !scope.automatic,
       ai,
     });
+    if (result.status === 'DEFERRED') {
+      counts.reasonCounts[result.reasonCode ?? 'processing_claim_active'] = (counts.reasonCounts[result.reasonCode ?? 'processing_claim_active'] ?? 0) + 1;
+      return { ...counts, status: 'WAITING', reasonCode: result.reasonCode ?? 'processing_claim_active', nextRetryAt: result.retryAt ?? new Date(Date.now() + 5000) };
+    }
     if (result.retryable) return { ...counts, status: 'WAITING', reasonCode: result.reasonCode, nextRetryAt: result.nextRetryAt };
     const resultStatus = result.status ?? 'SKIPPED_INELIGIBLE';
     const resultReason = result.reasonCode ?? resultStatus.toLowerCase();

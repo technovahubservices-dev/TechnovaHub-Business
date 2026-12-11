@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import mongoose from 'mongoose';
 import ReviewProcessingClaim from '../models/ReviewProcessingClaim.js';
-import { acquireReviewProcessingClaim, finishReviewProcessingClaim, renewReviewProcessingClaim } from '../services/reviewProcessingClaimService.js';
+import { acquireReviewProcessingClaim, acquireReviewProcessingClaimResult, finishReviewProcessingClaim, renewReviewProcessingClaim } from '../services/reviewProcessingClaimService.js';
 
 const identity = { workspace: '507f1f77bcf86cd799439401', accountId: 'account', locationId: 'location', reviewId: 'review', operationVersion: 'v1' };
 
@@ -21,6 +21,23 @@ test('processing claim identity is unique and concurrent local claims have one w
   assert.equal(await finishReviewProcessingClaim(winner, 'GENERATED'), true);
   const schemaIndexes = ReviewProcessingClaim.schema.indexes().map(([fields, options]) => ({ fields, unique: options.unique }));
   assert.ok(schemaIndexes.some(({ fields, unique }) => unique && fields.operationKey === 1));
+});
+
+test('an active claim is reported as temporary contention and can be retried after lease expiry', async (t) => {
+  const previous = mongoose.connection.readyState;
+  mongoose.connection.readyState = 0;
+  t.after(() => { mongoose.connection.readyState = previous; });
+  const scoped = { ...identity, reviewId: 'contention-review', googleConnection: 'connection-a' };
+  const held = await acquireReviewProcessingClaim(scoped, { owner: 'worker-a', ttlMs: 100 });
+  const busy = await acquireReviewProcessingClaimResult(scoped, { owner: 'worker-b' });
+  assert.equal(busy.claim, null);
+  assert.equal(busy.contention, true);
+  assert.equal(busy.retryAt.getTime(), held.claimExpiresAt.getTime());
+  await new Promise((resolve) => setTimeout(resolve, 110));
+  const recovered = await acquireReviewProcessingClaimResult(scoped, { owner: 'worker-b' });
+  assert.ok(recovered.claim);
+  assert.equal(recovered.contention, false);
+  assert.equal(await finishReviewProcessingClaim(recovered.claim, 'GENERATED'), true);
 });
 
 test('expired claims can be recovered and stale owners cannot finish the replacement', async (t) => {

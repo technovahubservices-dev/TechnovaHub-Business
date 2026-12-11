@@ -8,20 +8,20 @@ const localClaims = new Map();
 const keyFor = ({ workspace, googleConnection, accountId, locationId, reviewId, operationVersion = 'v1' }) =>
   `${workspace}:${googleConnection ?? 'legacy'}:${accountId}:${locationId}:${reviewId}:${operationVersion}`;
 
-export async function acquireReviewProcessingClaim(identity, { owner = randomUUID(), ttlMs = CLAIM_TTL_MS } = {}) {
+export async function acquireReviewProcessingClaimResult(identity, { owner = randomUUID(), ttlMs = CLAIM_TTL_MS } = {}) {
   const operationKey = keyFor(identity);
   const now = new Date();
   const claimExpiresAt = new Date(now.getTime() + ttlMs);
   const token = randomUUID();
   if (mongoose.connection.readyState !== 1) {
     const existing = localClaims.get(operationKey);
-    if (existing && (existing.nextRetryAt > now || (existing.claimExpiresAt > now && existing.status === 'PROCESSING'))) return null;
+    if (existing && (existing.nextRetryAt > now || (existing.claimExpiresAt > now && existing.status === 'PROCESSING'))) return { claim: null, contention: true, retryAt: existing.claimExpiresAt };
     const claim = { ...identity, operationKey, owner, token, status: 'PROCESSING', attemptCount: 1, claimedAt: now, claimExpiresAt };
     localClaims.set(operationKey, claim);
-    return claim;
+    return { claim, contention: false };
   }
   try {
-    return await ReviewProcessingClaim.findOneAndUpdate(
+    const claim = await ReviewProcessingClaim.findOneAndUpdate(
       { operationKey, $and: [
         { $or: [{ nextRetryAt: null }, { nextRetryAt: { $lte: now } }] },
         { $or: [{ claimExpiresAt: { $lte: now } }, { status: { $in: ['GENERATED', 'SKIPPED', 'FAILED', 'RECOVERABLE'] } }] },
@@ -29,10 +29,19 @@ export async function acquireReviewProcessingClaim(identity, { owner = randomUUI
       { $set: { ...identity, operationKey, owner, token, status: 'PROCESSING', claimedAt: now, claimExpiresAt, completedAt: null, lastErrorCode: null }, $unset: { nextRetryAt: 1 }, $inc: { attemptCount: 1 } },
       { upsert: true, returnDocument: 'after', setDefaultsOnInsert: true, runValidators: true },
     ).lean();
+    return { claim, contention: false };
   } catch (error) {
-    if (error?.code === 11000) return null;
+    if (error?.code === 11000) {
+      const persisted = await ReviewProcessingClaim.findOne({ operationKey }).select('status claimExpiresAt nextRetryAt').lean();
+      if (persisted?.status === 'PROCESSING' && persisted.claimExpiresAt > now) return { claim: null, contention: true, retryAt: persisted.claimExpiresAt };
+      return { claim: null, contention: false };
+    }
     throw error;
   }
+}
+
+export async function acquireReviewProcessingClaim(identity, options) {
+  return (await acquireReviewProcessingClaimResult(identity, options)).claim;
 }
 
 export async function finishReviewProcessingClaim(claim, status, changes = {}) {

@@ -185,8 +185,36 @@ test('generation failure, existing drafts, duplicate and concurrent processing a
   commonMocks(t, review, settings(), { _id: 'manual', status: 'APPROVED', editedReply: 'Owner written reply' });
   result = await processAutomaticReviewReply({ reviewId: reviewObjectId, workspaceId: workspace, userId: 'owner', ai: { generate: async () => { throw new Error('must not call'); } } });
   assert.equal(result.status, 'SKIPPED_INELIGIBLE');
-  commonMocks(t); let calls = 0; t.mock.method(ReviewReplyDraft, 'create', async (value) => { calls += 1; await new Promise((resolve) => setTimeout(resolve, 20)); return { ...value, _id: `draft-${calls}` }; }); t.mock.method(AutomaticReviewReplyProcessing, 'create', async (value) => value);
+  commonMocks(t); let calls = 0;
+  const mongoose = (await import('mongoose')).default;
+  const previousReadyState = mongoose.connection.readyState;
+  mongoose.connection.readyState = 0;
+  t.after(() => { mongoose.connection.readyState = previousReadyState; });
+  t.mock.method(ReviewReplyDraft, 'create', async (value) => { calls += 1; await new Promise((resolve) => setTimeout(resolve, 20)); return { ...value, _id: `draft-${calls}` }; }); t.mock.method(AutomaticReviewReplyProcessing, 'create', async (value) => value);
   const ai = { generate: async () => { await new Promise((resolve) => setTimeout(resolve, 20)); return JSON.stringify({ content: 'Thanks for visiting.' }); } };
   const results = await Promise.all([processAutomaticReviewReply({ reviewId: reviewObjectId, workspaceId: workspace, userId: 'owner', ai, notify: async () => null }), processAutomaticReviewReply({ reviewId: reviewObjectId, workspaceId: workspace, userId: 'owner', ai, notify: async () => null })]);
-  assert.equal(calls, 1); assert.equal(results.filter((item) => item.status === 'GENERATED').length, 1); assert.equal(results.filter((item) => item.status === 'SKIPPED_DUPLICATE').length, 1);
+  assert.equal(calls, 1); assert.equal(results.filter((item) => item.status === 'GENERATED').length, 1); assert.equal(results.filter((item) => ['DEFERRED', 'SKIPPED_DUPLICATE'].includes(item.status)).length, 1);
+});
+
+test('active claim contention is deferred and existing active drafts are genuine duplicates', async (t) => {
+  const mongoose = (await import('mongoose')).default;
+  const previousReadyState = mongoose.connection.readyState;
+  mongoose.connection.readyState = 0;
+  t.after(() => { mongoose.connection.readyState = previousReadyState; });
+  commonMocks(t);
+  const { acquireReviewProcessingClaim } = await import('../services/reviewProcessingClaimService.js');
+  const held = await acquireReviewProcessingClaim({ workspace, googleConnection: review.googleConnection, accountId: review.accountId, locationId: review.locationId, reviewId: review.reviewId, operationVersion: 'v1' }, { owner: 'another-worker', ttlMs: 60_000 });
+  let generated = 0;
+  const deferred = await processAutomaticReviewReply({ reviewId: reviewObjectId, workspaceId: workspace, userId: 'owner', ai: { generate: async () => { generated += 1; return 'Thanks.'; } } });
+  assert.equal(deferred.status, 'DEFERRED');
+  assert.equal(deferred.reasonCode, 'processing_claim_active');
+  assert.equal(generated, 0);
+  const { finishReviewProcessingClaim } = await import('../services/reviewProcessingClaimService.js');
+  await finishReviewProcessingClaim(held, 'FAILED');
+
+  commonMocks(t, review, settings(), { _id: 'existing-draft', status: 'GENERATED' });
+  const duplicate = await processAutomaticReviewReply({ reviewId: reviewObjectId, workspaceId: workspace, userId: 'owner', ai: { generate: async () => { generated += 1; return 'Must not generate'; } } });
+  assert.equal(duplicate.status, 'SKIPPED_INELIGIBLE');
+  assert.equal(duplicate.reasonCode, 'already_processed');
+  assert.equal(generated, 0);
 });
