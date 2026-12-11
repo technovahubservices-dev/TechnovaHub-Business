@@ -41,7 +41,8 @@ export async function processAutomaticReviewReply({ reviewId, workspaceId, userI
     return { eligible: false, draftEligible: false, automaticEligible: false, workspaceId, reviewId: review.reviewId, status: 'SKIPPED_INELIGIBLE', reasonCode: 'ai_generation_disabled' };
   }
   const scope = { workspace: workspaceId, accountId: review.accountId, locationId: review.locationId, reviewId: review.reviewId };
-  const findDraft = () => ReviewReplyDraft.findOne(scope).sort('-createdAt').lean();
+  const draftScope = { ...scope, googleConnection: review.googleConnection };
+  const findDraft = () => ReviewReplyDraft.findOne(draftScope).sort('-createdAt').lean();
   const draft = await findDraft();
   const decision = evaluateReviewEligibility({ workspaceId, review, settings, existingDraft: draft });
   const suggestions = draftOnly || decision.reasonCode === 'automation_disabled'
@@ -93,7 +94,7 @@ export async function processAutomaticReviewReply({ reviewId, workspaceId, userI
     console.info('AI review draft generated', { workspace: String(workspaceId), reviewId: String(review.reviewId), draftId: String(created._id), draftOnly, automaticEligible: decision.automaticEligible, mode });
     if (decision.automaticEligible && !draftOnly) {
       try {
-        const job = await enqueuePreparation({ workspace: workspaceId, accountId: review.accountId, locationId: review.locationId, googleReviewId: review.reviewId, googleReviewDocumentId: review._id, draftId: created._id, policyVersion: 'v1' });
+        const job = await enqueuePreparation({ workspace: workspaceId, connectionId: review.googleConnection, accountId: review.accountId, locationId: review.locationId, googleReviewId: review.reviewId, googleReviewDocumentId: review._id, draftId: created._id, policyVersion: 'v1' });
         if (!job) {
           await persistProcessing(processing, 'PREPARATION_FAILED', 'publishing_prepare_queue_unavailable');
         } else {

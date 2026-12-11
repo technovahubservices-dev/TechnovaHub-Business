@@ -29,8 +29,8 @@ test('publishes using the external Google review ID and complete location link',
   t.mock.method(AutomaticReviewPublishingOperation, 'findOneAndUpdate', () => chain({ ...operation, owner: 'automatic-worker:test', reservationToken: 'reservation' }));
   t.mock.method(AutomaticReviewPublishingOperation, 'updateOne', async () => ({ acknowledged: true }));
   t.mock.method(Business, 'findById', () => ({ select: () => chain({ _id: workspace, owner: 'owner' }) }));
-  t.mock.method(GoogleReview, 'findOne', (filter) => { assert.equal(filter.reviewId, externalReviewId); assert.equal(filter._id, undefined); return chain(review); });
-  t.mock.method(ReviewReplyDraft, 'findOne', (filter) => { assert.equal(filter.reviewId, externalReviewId); return chain(draft); });
+  t.mock.method(GoogleReview, 'findOne', (filter) => { assert.equal(filter.reviewId, externalReviewId); assert.equal(String(filter.googleConnection), String(connectionId)); assert.equal(filter._id, undefined); return chain(review); });
+  t.mock.method(ReviewReplyDraft, 'findOne', (filter) => { assert.equal(filter.reviewId, externalReviewId); assert.equal(String(filter.googleConnection), String(connectionId)); return chain(draft); });
   t.mock.method(ReviewReplyDraft, 'updateOne', async () => ({ acknowledged: true }));
   t.mock.method(WorkspaceAISettings, 'findOne', () => chain(settings));
   t.mock.method(GoogleConnection, 'findOne', () => ({ select: () => chain(connection) }));

@@ -51,7 +51,7 @@ export async function loadReviewDraftState(scope) {
   const filter = locationFilter(scope);
   const [reviews, drafts, claims, settings] = await Promise.all([
     GoogleReview.find({ ...filter, googleConnection: scope.connectionId }).select('_id reviewId rating reply updateTime').sort('_id').lean(),
-    ReviewReplyDraft.find(filter).sort('-createdAt').lean(),
+    ReviewReplyDraft.find({ ...filter, googleConnection: scope.connectionId }).sort('-createdAt').lean(),
     ReviewProcessingClaim.find({ ...filter, operationVersion: 'v1' }).select('reviewId status claimExpiresAt lastErrorCode nextRetryAt completedAt').lean(),
     WorkspaceAISettings.findOne({ workspace: scope.workspace }).lean(),
   ]);
@@ -138,7 +138,7 @@ export async function queueSyncedReviewDrafts(scope) {
       console.info('Review draft recovery generated drafts discovered', { ...context, generated: generated.length });
       let enqueued = 0;
       for (const draft of generated) {
-        try { const job = await enqueueAutomaticPublishingPreparation({ workspace, accountId, locationId, googleReviewId: draft.reviewId, googleReviewDocumentId: reviews.find((review) => review.reviewId === draft.reviewId)._id, draftId: draft._id, policyVersion: 'v1' }); if (job) enqueued += 1; console.info('Review draft recovery preparation enqueue result', { ...context, reviewId: String(draft.reviewId), draftId: String(draft._id), queued: Boolean(job), jobId: job?.id ?? null }); }
+        try { const job = await enqueueAutomaticPublishingPreparation({ workspace, connectionId, accountId, locationId, googleReviewId: draft.reviewId, googleReviewDocumentId: reviews.find((review) => review.reviewId === draft.reviewId)._id, draftId: draft._id, policyVersion: 'v1' }); if (job) enqueued += 1; console.info('Review draft recovery preparation enqueue result', { ...context, reviewId: String(draft.reviewId), draftId: String(draft._id), queued: Boolean(job), jobId: job?.id ?? null }); }
         catch (error) { console.warn('Review draft recovery preparation enqueue failed', { ...context, reviewId: String(draft.reviewId), draftId: String(draft._id), code: error?.code ?? 'preparation_enqueue_failed' }); }
       }
       console.info('Review draft recovery preparation jobs enqueued', { ...context, generated: generated.length, enqueued });

@@ -35,7 +35,7 @@ function mockStorage(t, reviews, drafts = [], claims = [], settings = { reviewRe
     return query(() => reviews);
   });
   t.mock.method(GoogleReview, 'findOne', (filter) => query(() => reviews.find((review) => review._id === filter._id)));
-  t.mock.method(ReviewReplyDraft, 'find', () => query(() => drafts));
+  t.mock.method(ReviewReplyDraft, 'find', (filter) => { assert.equal(filter.googleConnection, scope.connectionId); return query(() => drafts); });
   t.mock.method(ReviewReplyDraft, 'findOne', (filter) => query(() => drafts.find((draft) => draft.reviewId === filter.reviewId)));
   t.mock.method(ReviewReplyDraft, 'create', async (data) => {
     const draft = { _id: `draft-${data.reviewId}`, ...data };
@@ -115,7 +115,7 @@ test('automatic backfill keeps publishing enabled and queues preparation after g
   let draftOnly;
   let preparationCalls = 0;
   const result = await backfillReviewDrafts({ ...scope, automatic: true }, {
-    processReview: (input) => { draftOnly = input.draftOnly; return processAutomaticReviewReply({ ...input, ai: { generate: async () => reply }, notify: async () => {}, enqueuePreparation: async () => { preparationCalls += 1; } }); },
+    processReview: (input) => { draftOnly = input.draftOnly; return processAutomaticReviewReply({ ...input, ai: { generate: async () => reply }, notify: async () => {}, enqueuePreparation: async (identity) => { assert.equal(identity.connectionId, scope.connectionId); preparationCalls += 1; } }); },
     pause: async () => {},
   });
   assert.equal(result.generated, 1);

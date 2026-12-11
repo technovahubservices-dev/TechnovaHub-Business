@@ -34,8 +34,9 @@ test('review processing jobs use deterministic credential-free IDs', () => {
 });
 
 test('automatic publishing preparation IDs retain both review identities and the draft', () => {
-  const identity = { workspace: 'w', accountId: 'a', locationId: 'l', googleReviewId: 'google-r', googleReviewDocumentId: 'mongo-r', draftId: 'draft-1' };
+  const identity = { workspace: 'w', connectionId: 'connection-1', accountId: 'a', locationId: 'l', googleReviewId: 'google-r', googleReviewDocumentId: 'mongo-r', draftId: 'draft-1' };
   assert.equal(automaticPublishingJobId(identity), automaticPublishingJobId({ ...identity }));
+  assert.notEqual(automaticPublishingJobId(identity), automaticPublishingJobId({ ...identity, connectionId: 'connection-2' }));
   assert.match(automaticPublishingJobId(identity), /^automatic-review-publish-[a-f0-9]{64}$/);
   assert.doesNotMatch(automaticPublishingJobId(identity), /:/);
   assert.doesNotMatch(automaticPublishingJobId(identity), /token|secret|Bearer/i);

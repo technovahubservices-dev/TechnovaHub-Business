@@ -179,7 +179,16 @@ if (!redis) {
     console.info('Management task scheduler initialized', { intervalMs: 60 * 60 * 1000 });
     const worker = new Worker(queueName, async (job, token) => {
       if (job.name === 'REVIEW_PROCESSING' || job.name === REVIEW_DRAFT_BACKFILL) {
-        return processReviewDraftJob(job, token, { ai });
+        console.info('Review draft job received', { jobId: job.id, jobName: job.name, workspace: String(job.data?.workspace), accountId: job.data?.accountId, locationId: job.data?.locationId, reviewId: job.data?.reviewId ?? job.data?.googleReviewId });
+        try {
+          const result = await processReviewDraftJob(job, token, { ai });
+          console.info('Review draft job completed', { jobId: job.id, jobName: job.name, workspace: String(job.data?.workspace), status: result?.status, reasonCode: result?.reasonCode, generated: result?.generated, failed: result?.failed, skipped: result?.skipped, remaining: result?.remaining });
+          return result;
+        } catch (error) {
+          const safeMessage = String(error?.message ?? 'review draft job failed').replace(/https?:\/\/[^\s]+/gi, '[endpoint]').replace(/bearer\s+[^\s]+/gi, 'Bearer [redacted]').slice(0, 240);
+          console.error('Review draft job failed', { jobId: job.id, jobName: job.name, workspace: String(job.data?.workspace), errorName: error?.name, errorMessage: safeMessage, code: error?.code ?? 'review_draft_job_failed' });
+          throw error;
+        }
       }
       if (job.name === 'REVIEW_POLLING') {
         console.info('Review polling execution started', { jobId: job.id });
@@ -226,8 +235,9 @@ if (!redis) {
       if (job.name === 'AUTOMATIC_REVIEW_PUBLISH_PREPARE') {
         const d = job.data;
         console.info('Automatic review publishing preparation received', { jobId: job.id, workspace: String(d.workspace), reviewId: String(d.googleReviewId), draftId: String(d.draftId) });
-        const review = await GoogleReview.findOne({ _id: d.googleReviewDocumentId, reviewId: d.googleReviewId, workspace: d.workspace, accountId: d.accountId, locationId: d.locationId }).lean();
-        const draft = await ReviewReplyDraft.findOne({ _id: d.draftId, workspace: d.workspace, reviewId: d.googleReviewId, accountId: d.accountId, locationId: d.locationId }).lean();
+        const connectionScope = d.connectionId ? { googleConnection: d.connectionId } : {};
+        const review = await GoogleReview.findOne({ _id: d.googleReviewDocumentId, reviewId: d.googleReviewId, workspace: d.workspace, accountId: d.accountId, locationId: d.locationId, ...connectionScope }).lean();
+        const draft = await ReviewReplyDraft.findOne({ _id: d.draftId, workspace: d.workspace, reviewId: d.googleReviewId, accountId: d.accountId, locationId: d.locationId, ...connectionScope }).lean();
         const settings = await WorkspaceAISettings.findOne({ workspace: d.workspace }).lean();
         if (!review || !draft || !settings?.automaticRepliesEnabled || settings.reviewReplyMode !== 'AUTOMATIC' || settings.consentStatus !== 'GRANTED' || settings.consentVersion !== 'v1') {
           const result = { status: 'BLOCKED', reasonCode: 'workspace_not_opted_in' };
