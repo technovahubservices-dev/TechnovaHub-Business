@@ -90,6 +90,39 @@ test('location backfill finds older text and rating-only reviews and preserves e
   assert.equal((await loadReviewDraftState(scope)).undrafted[0].reasonCode, 'already_replied');
 });
 
+test('failed and rejected drafts are recoverable while active drafts remain duplicate guards', async (t) => {
+  const reviews = [makeReview('failed'), makeReview('rejected'), makeReview('active')];
+  const drafts = [
+    { reviewId: 'failed', status: 'FAILED' },
+    { reviewId: 'rejected', status: 'REJECTED' },
+    { reviewId: 'active', status: 'GENERATED' },
+  ];
+  mockStorage(t, reviews, drafts);
+  const seen = [];
+  const result = await backfillReviewDrafts(scope, {
+    processReview: async ({ reviewId }) => {
+      seen.push(String(reviewId));
+      return { status: 'GENERATED', reasonCode: 'generated' };
+    },
+    pause: async () => {},
+  });
+  assert.equal(result.generated, 2);
+  assert.deepEqual(seen.sort(), ['failed', 'rejected']);
+  assert.deepEqual(result.reasonCounts, { generated: 2 });
+});
+
+test('backfill records per-review skip reasons and does not leave duplicate skips pending', async (t) => {
+  const reviews = [makeReview('blocked')];
+  mockStorage(t, reviews, []);
+  const result = await backfillReviewDrafts(scope, {
+    processReview: async () => ({ status: 'SKIPPED_INELIGIBLE', reasonCode: 'consent_missing' }),
+    pause: async () => {},
+  });
+  assert.equal(result.skipped, 1);
+  assert.deepEqual(result.reasonCounts, { consent_missing: 1 });
+  assert.equal(result.remaining, 0);
+});
+
 test('manual generation racing a backfill shares the claim and creates one draft', async (t) => {
   const review = makeReview('race');
   const drafts = [];
@@ -161,7 +194,7 @@ test('Gemini SDK 429 records a retryable cooldown, stops the batch and permits r
   assert.equal(calls, 1);
   assert.equal(drafts.length, 0);
   assert.equal(history[0].reasonCode, 'gemini_rate_limited');
-  const identity = { workspace: scope.workspace, accountId: scope.accountId, locationId: scope.locationId, reviewId: reviews[0].reviewId, operationVersion: 'v1' };
+  const identity = { workspace: scope.workspace, googleConnection: scope.connectionId, accountId: scope.accountId, locationId: scope.locationId, reviewId: reviews[0].reviewId, operationVersion: 'v1' };
   assert.equal(await acquireReviewProcessingClaim(identity), null);
   const cooldown = { status: 'RECOVERABLE', lastErrorCode: 'gemini_rate_limited', nextRetryAt: new Date(Date.now() + 30_000) };
   assert.equal(reviewGenerationState(reviews[0], null, cooldown).status, 'COOLDOWN');

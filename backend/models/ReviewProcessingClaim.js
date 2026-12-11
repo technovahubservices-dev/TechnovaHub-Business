@@ -3,6 +3,9 @@ import mongoose from 'mongoose';
 const schema = new mongoose.Schema({
   operationKey: { type: String, required: true, unique: true, index: true },
   workspace: { type: mongoose.Schema.Types.ObjectId, ref: 'Business', required: true, index: true },
+  // Optional for legacy claims; new claims always carry the connection that
+  // owns the review so parallel Google connections cannot collide.
+  googleConnection: { type: mongoose.Schema.Types.ObjectId, ref: 'GoogleConnection', index: true },
   accountId: { type: String, required: true },
   locationId: { type: String, required: true },
   reviewId: { type: String, required: true },

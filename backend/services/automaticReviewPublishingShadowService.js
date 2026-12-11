@@ -19,8 +19,8 @@ export async function runAutomaticReviewPublishingShadow({ operationId, workspac
   if (!source?.workspace || String(source.workspace) !== String(workspaceId)) return { outcome: 'SHADOW_BLOCKED', reasonCode: 'workspace_mismatch' };
   const [workspace, review, draft, settings] = await Promise.all([
     Business.findById(workspaceId).select('_id').lean(),
-    GoogleReview.findOne({ reviewId: source.reviewId, workspace: workspaceId, accountId: source.accountId, locationId: source.locationId }).lean(),
-    ReviewReplyDraft.findOne({ _id: source.draft, workspace: workspaceId }).lean(),
+    GoogleReview.findOne({ reviewId: source.reviewId, workspace: workspaceId, googleConnection: source.googleConnection, accountId: source.accountId, locationId: source.locationId }).lean(),
+    ReviewReplyDraft.findOne({ _id: source.draft, workspace: workspaceId, googleConnection: source.googleConnection }).lean(),
     WorkspaceAISettings.findOne({ workspace: workspaceId }).lean(),
   ]);
   const connection = review ? await GoogleConnection.findOne({ _id: review.googleConnection, workspace: workspaceId }).select('_id workspace credentials reconnectRequired disconnectPending').lean() : null;

@@ -69,13 +69,13 @@ export function createAISettingsController() {
     evaluate: async (req, res) => {
       if (req.workspace.role !== 'business_owner') return res.status(403).json({ error: 'Workspace owner access is required.' });
       if (!mongoose.isObjectIdOrHexString(req.body?.reviewId)) return res.status(400).json({ error: 'A valid review ID is required.' });
-      const workspaceId = workspace(req); const review = await GoogleReview.findOne({ _id: req.body.reviewId, workspace: workspaceId }).lean();
+      const workspaceId = workspace(req); const review = await GoogleReview.findOne({ _id: req.body.reviewId, workspace: workspaceId, ...(req.body.connectionId ? { googleConnection: req.body.connectionId } : {}) }).lean();
       if (!review) return res.status(404).json({ error: 'Review not found.' });
       if (req.body.connectionId && String(review.googleConnection) !== String(req.body.connectionId)) return res.status(403).json({ error: 'Review connection does not match the selected connection.' });
       const link = await GoogleLocationLink.findOne({ workspace: workspaceId, googleConnection: review.googleConnection, accountResource: `accounts/${review.accountId}`, locationResource: `accounts/${review.accountId}/locations/${review.locationId}`, status: 'linked' }).select('_id').lean();
       if (!link) return res.status(403).json({ error: 'Review location is not linked to this workspace connection.' });
       const settings = await WorkspaceAISettings.findOne({ workspace: workspaceId }).lean();
-      const draft = await ReviewReplyDraft.findOne({ workspace: workspaceId, accountId: review.accountId, locationId: review.locationId, reviewId: review.reviewId }).sort('-createdAt').lean();
+      const draft = await ReviewReplyDraft.findOne({ workspace: workspaceId, googleConnection: review.googleConnection, accountId: review.accountId, locationId: review.locationId, reviewId: review.reviewId, status: { $in: ['PENDING', 'GENERATED', 'APPROVED', 'PUBLISHED'] } }).sort('-createdAt').lean();
       const reasonCode = suggestionBlockReason(review, settings) || (draft ? 'already_processed' : null);
       const reasons = { ai_generation_disabled: 'AI draft generation is disabled.', already_replied: 'A Google reply already exists.', invalid_review: 'A valid star rating is required.', already_processed: 'An existing draft is available.' };
       return res.json({ eligibility: { eligible: !reasonCode, draftEligible: !reasonCode, automaticEligible: false, approvalRequired: true, reasonCode, reason: reasons[reasonCode] ?? 'This review can receive an AI suggestion for manual approval.' } });
@@ -83,7 +83,7 @@ export function createAISettingsController() {
     process: async (req, res) => {
       if (req.workspace.role !== 'business_owner') return res.status(403).json({ error: 'Workspace owner access is required.' });
       if (!mongoose.isObjectIdOrHexString(req.body?.reviewId)) return res.status(400).json({ error: 'A valid review ID is required.' });
-      const review = await GoogleReview.findOne({ _id: req.body.reviewId, workspace: workspace(req) }).lean();
+      const review = await GoogleReview.findOne({ _id: req.body.reviewId, workspace: workspace(req), ...(req.body.connectionId ? { googleConnection: req.body.connectionId } : {}) }).lean();
       if (!review) return res.status(404).json({ error: 'Review not found.' });
       const scope = { workspace: String(workspace(req)), accountId: review.accountId, locationId: review.locationId, connectionId: String(review.googleConnection), reviewId: review.reviewId };
       if (!await linkedReviewLocation(scope)) return res.status(403).json({ error: 'Review location is not linked to this workspace connection.' });
@@ -104,7 +104,7 @@ export function createAISettingsController() {
       for (const row of rows) {
         const link = await GoogleLocationLink.exists({ workspace: workspaceId, googleConnection: row.googleConnection, accountResource: `accounts/${row.accountId}`, locationResource: `accounts/${row.accountId}/locations/${row.locationId}`, status: 'linked' });
         if (!link) continue;
-        const draft = await ReviewReplyDraft.exists({ workspace: workspaceId, accountId: row.accountId, locationId: row.locationId, reviewId: row.reviewId });
+        const draft = await ReviewReplyDraft.exists({ workspace: workspaceId, googleConnection: row.googleConnection, accountId: row.accountId, locationId: row.locationId, reviewId: row.reviewId, status: { $in: ['PENDING', 'GENERATED', 'APPROVED', 'PUBLISHED'] } });
         results.push({ _id: row._id, reviewerName: row.reviewerName, createTime: row.createTime, reply: row.reply ?? null, hasDraft: Boolean(draft) });
       }
       return res.json({ reviews: results });

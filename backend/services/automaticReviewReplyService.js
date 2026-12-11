@@ -10,6 +10,7 @@ import { acquireReviewProcessingClaim, finishReviewProcessingClaim, releaseRevie
 import { enqueueAutomaticPublishingPreparation } from './jobQueue.js';
 
 export const GENERATION_COOLDOWN_MS = 30_000;
+const activeDraftStatuses = ['PENDING', 'GENERATED', 'APPROVED', 'PUBLISHED'];
 const persistProcessing = async (processing, status, reasonCode) => {
   if (!processing?._id) return;
   await AutomaticReviewReplyProcessing.updateOne({ _id: processing._id }, { $set: { status, reasonCode, updatedAt: new Date() } }).catch(() => {});
@@ -42,7 +43,7 @@ export async function processAutomaticReviewReply({ reviewId, workspaceId, userI
   }
   const scope = { workspace: workspaceId, accountId: review.accountId, locationId: review.locationId, reviewId: review.reviewId };
   const draftScope = { ...scope, googleConnection: review.googleConnection };
-  const findDraft = () => ReviewReplyDraft.findOne(draftScope).sort('-createdAt').lean();
+  const findDraft = () => ReviewReplyDraft.findOne({ ...draftScope, status: { $in: activeDraftStatuses } }).sort('-createdAt').lean();
   const draft = await findDraft();
   const decision = evaluateReviewEligibility({ workspaceId, review, settings, existingDraft: draft });
   const suggestions = draftOnly || decision.reasonCode === 'automation_disabled'
@@ -53,7 +54,7 @@ export async function processAutomaticReviewReply({ reviewId, workspaceId, userI
     await AutomaticReviewReplyProcessing.create({ ...scope, mode, status: 'SKIPPED_INELIGIBLE', reasonCode });
     return { ...decision, status: 'SKIPPED_INELIGIBLE', reasonCode, ...(draft ? { draftId: draft._id } : {}) };
   }
-  const identity = { ...scope, operationVersion: 'v1' };
+  const identity = { ...scope, googleConnection: review.googleConnection, operationVersion: 'v1' };
   const claim = await acquireReviewProcessingClaim(identity, { owner: String(userId) });
   if (!claim) return { ...decision, status: 'SKIPPED_DUPLICATE', reasonCode: 'duplicate_processing' };
   try {

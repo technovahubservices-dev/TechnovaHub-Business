@@ -95,7 +95,7 @@ export function createGoogleReviewSyncController(connection, reviews = googleRev
             counts.totalFetched += 1;
             const values = { workspace, googleConnection: selected.connectionId, accountId, locationId, reviewId, reviewerName: item.reviewer?.displayName ?? null, ...(normalizeGoogleRating(item.starRating) === undefined ? {} : { rating: normalizeGoogleRating(item.starRating) }), reviewText: item.comment ?? '', createTime: item.createTime ? new Date(item.createTime) : undefined, updateTime: item.updateTime ? new Date(item.updateTime) : undefined, reply: item.reviewReply ? { comment: item.reviewReply.comment, updateTime: item.reviewReply.updateTime, state: item.reviewReply.reviewReplyState } : null, lastSyncedAt: new Date() };
             failureStage = 'review_persist'; failurePage = pages;
-            const existing = await GoogleReview.findOne({ workspace, accountId, locationId, reviewId }).lean();
+            const existing = await GoogleReview.findOne({ workspace, googleConnection: selected.connectionId, accountId, locationId, reviewId }).lean();
             if (!existing) { await GoogleReview.create(values); counts.createdCount += 1; void notifySafely({ workspace, recipient: req.user._id, type: 'REVIEW', title: 'New Google review', message: 'A new Google review is ready to review.', relatedResourceType: 'google_review', relatedResourceId: reviewId }); }
             else { const changed = existing.updateTime?.getTime?.() !== values.updateTime?.getTime?.() || existing.reviewText !== values.reviewText || existing.reply?.comment !== values.reply?.comment; await GoogleReview.updateOne({ _id: existing._id }, { $set: values }); changed ? counts.updatedCount += 1 : counts.unchangedCount += 1; }
           }
@@ -166,7 +166,7 @@ export function createGoogleReviewSyncOneController(connection, reviews = google
         lastSyncedAt: new Date(),
       };
       const persisted = await GoogleReview.findOneAndUpdate(
-        { workspace, accountId, locationId, reviewId },
+        { workspace, googleConnection: selected.connectionId, accountId, locationId, reviewId },
         { $set: values, $setOnInsert: { firstSeenAt: new Date() } },
         { upsert: true, returnDocument: 'after', runValidators: true },
       ).select('_id').lean();

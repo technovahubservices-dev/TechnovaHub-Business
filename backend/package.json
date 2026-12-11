@@ -10,7 +10,8 @@
     "worker": "node --import ./scripts/processStreamPreload.js worker.js",
     "start:combined": "node scripts/combinedRunner.js",
     "migrate:workspace": "node scripts/migrateWorkspaceFoundation.js",
-    "migrate:client-report-indexes": "node scripts/migrateClientReportIndexes.js"
+    "migrate:client-report-indexes": "node scripts/migrateClientReportIndexes.js",
+    "migrate:google-review-indexes": "node scripts/migrateGoogleReviewIndexes.js"
   },
   "keywords": [],
   "author": "",

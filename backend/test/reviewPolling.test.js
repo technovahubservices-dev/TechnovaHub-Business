@@ -114,6 +114,9 @@ test('background review mapping propagates account and location from the sync ta
 test('background review sync distinguishes an empty page from a malformed provider response', () => {
   assert.equal(isValidGoogleReviewsPage({}), true);
   assert.equal(isValidGoogleReviewsPage({ reviews: [] }), true);
+  assert.equal(isValidGoogleReviewsPage({ totalSize: 0 }), true);
+  assert.equal(isValidGoogleReviewsPage({ data: { reviews: [] } }), false);
+  assert.equal(isValidGoogleReviewsPage({ unexpected: [] }), false);
   assert.equal(isValidGoogleReviewsPage({ reviews: null }), false);
   assert.equal(isValidGoogleReviewsPage({ reviews: 'not-an-array' }), false);
   assert.equal(isValidGoogleReviewsPage({ nextPageToken: 42 }), false);

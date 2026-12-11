@@ -5,8 +5,8 @@ import ReviewProcessingClaim from '../models/ReviewProcessingClaim.js';
 export const CLAIM_TTL_MS = 5 * 60_000;
 const localClaims = new Map();
 
-const keyFor = ({ workspace, accountId, locationId, reviewId, operationVersion = 'v1' }) =>
-  `${workspace}:${accountId}:${locationId}:${reviewId}:${operationVersion}`;
+const keyFor = ({ workspace, googleConnection, accountId, locationId, reviewId, operationVersion = 'v1' }) =>
+  `${workspace}:${googleConnection ?? 'legacy'}:${accountId}:${locationId}:${reviewId}:${operationVersion}`;
 
 export async function acquireReviewProcessingClaim(identity, { owner = randomUUID(), ttlMs = CLAIM_TTL_MS } = {}) {
   const operationKey = keyFor(identity);

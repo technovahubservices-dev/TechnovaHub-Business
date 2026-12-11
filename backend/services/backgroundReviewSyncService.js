@@ -20,7 +20,14 @@ const safeCode = (error) => {
 };
 export const reviewSyncSkipReason = (error) => error instanceof ReviewSyncLockError ? 'sync_already_running' : undefined;
 export function isValidGoogleReviewsPage(page) {
-  return Boolean(page && typeof page === 'object' && !Array.isArray(page) && (page.reviews === undefined || Array.isArray(page.reviews)) && (page.nextPageToken === undefined || typeof page.nextPageToken === 'string'));
+  if (!page || typeof page !== 'object' || Array.isArray(page)) return false;
+  // The API may omit an empty repeated field and return {}, but wrapped or
+  // otherwise unknown response shapes must not be silently treated as empty.
+  const allowed = new Set(['reviews', 'nextPageToken', 'totalSize']);
+  if (Object.keys(page).some((key) => !allowed.has(key))) return false;
+  return (page.reviews === undefined || Array.isArray(page.reviews))
+    && (page.nextPageToken === undefined || typeof page.nextPageToken === 'string')
+    && (page.totalSize === undefined || Number.isInteger(page.totalSize));
 }
 
 export async function discoverPollableLocations() {
@@ -144,7 +151,7 @@ export async function synchronizeLinkedLocation({ target, connection, reviews = 
           if (!reviewId || typeof item.name !== 'string' || !item.name.startsWith(expectedPrefix)) { skippedReviewCount += 1; continue; }
           counts.totalFetched += 1;
           const values = buildGoogleReviewValues({ target, connectionId: target.connectionId, item, reviewId });
-          const existing = await GoogleReview.findOne({ workspace: target.workspace, accountId: target.accountId, locationId: target.locationId, reviewId }).lean();
+          const existing = await GoogleReview.findOne({ workspace: target.workspace, googleConnection: target.connectionId, accountId: target.accountId, locationId: target.locationId, reviewId }).lean();
           if (!existing) { await GoogleReview.create(values); counts.createdCount += 1; }
           else { const changed = existing.updateTime?.getTime?.() !== values.updateTime?.getTime?.() || existing.reviewText !== values.reviewText || existing.reply?.comment !== values.reply?.comment; await GoogleReview.updateOne({ _id: existing._id }, { $set: values }); changed ? counts.updatedCount += 1 : counts.unchangedCount += 1; }
         }

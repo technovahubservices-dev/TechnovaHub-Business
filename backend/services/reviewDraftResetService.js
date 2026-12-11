@@ -7,8 +7,8 @@ const scopeFilter = ({ workspace, connectionId, accountId, locationId }) => ({ w
 
 async function eligibleFilter(scope) {
   const [operations, claims] = await Promise.all([
-    AutomaticReviewPublishingOperation.find({ workspace: scope.workspace, accountId: scope.accountId, locationId: scope.locationId, status: { $in: protectedStatuses } }).select('draft').lean(),
-    ReviewProcessingClaim.find({ workspace: scope.workspace, accountId: scope.accountId, locationId: scope.locationId, status: 'PROCESSING', claimExpiresAt: { $gt: new Date() } }).select('draft').lean(),
+    AutomaticReviewPublishingOperation.find({ workspace: scope.workspace, googleConnection: scope.connectionId, accountId: scope.accountId, locationId: scope.locationId, status: { $in: protectedStatuses } }).select('draft').lean(),
+    ReviewProcessingClaim.find({ workspace: scope.workspace, googleConnection: scope.connectionId, accountId: scope.accountId, locationId: scope.locationId, status: 'PROCESSING', claimExpiresAt: { $gt: new Date() } }).select('draft').lean(),
   ]);
   return { ...scopeFilter(scope), _id: { $nin: [...operations, ...claims].map(({ draft }) => draft).filter(Boolean) } };
 }

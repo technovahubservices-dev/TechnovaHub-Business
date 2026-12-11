@@ -20,6 +20,7 @@ const recoverableCodes = ['gemini_rate_limited', 'gemini_timeout', 'gemini_unava
 const legacyFailures = ['generation_failed', 'retry_limit_exceeded'];
 const batchSize = 5;
 const retainResults = { age: 7 * 86400, count: 1000 };
+const activeDraftStatuses = new Set(['PENDING', 'GENERATED', 'APPROVED', 'PUBLISHED']);
 
 export function isBackfillCandidate({ status }) {
   return ['MISSING', 'COOLDOWN', 'GENERATION_FAILED'].includes(status);
@@ -52,10 +53,12 @@ export async function loadReviewDraftState(scope) {
   const [reviews, drafts, claims, settings] = await Promise.all([
     GoogleReview.find({ ...filter, googleConnection: scope.connectionId }).select('_id reviewId rating reply updateTime').sort('_id').lean(),
     ReviewReplyDraft.find({ ...filter, googleConnection: scope.connectionId }).sort('-createdAt').lean(),
-    ReviewProcessingClaim.find({ ...filter, operationVersion: 'v1' }).select('reviewId status claimExpiresAt lastErrorCode nextRetryAt completedAt').lean(),
+    ReviewProcessingClaim.find({ ...filter, googleConnection: scope.connectionId, operationVersion: 'v1' }).select('reviewId status claimExpiresAt lastErrorCode nextRetryAt completedAt').lean(),
     WorkspaceAISettings.findOne({ workspace: scope.workspace }).lean(),
   ]);
-  const drafted = new Set(drafts.map((draft) => draft.reviewId));
+  // Failed and rejected drafts are recoverable. Active, approved, published and
+  // pending drafts remain duplicate guards.
+  const drafted = new Set(drafts.filter((draft) => activeDraftStatuses.has(draft.status)).map((draft) => draft.reviewId));
   const claimsByReview = new Map(claims.map((claim) => [claim.reviewId, claim]));
   const undrafted = reviews.filter((review) => !drafted.has(review.reviewId)).map((review) => ({
     review, ...reviewGenerationState(review, settings, claimsByReview.get(review.reviewId)),
@@ -162,6 +165,7 @@ export async function backfillReviewDrafts(scope, {
     startedAt: startedAt.toISOString(),
     generated: progress.generated ?? 0, failed: progress.failed ?? 0, skipped: progress.skipped ?? 0,
     remaining: candidates.length,
+    reasonCounts: { ...(progress.reasonCounts ?? {}) },
     ...(progress.lastFailureCode ? { lastFailureCode: progress.lastFailureCode } : {}),
   };
   counts.total = Math.max(progress.total ?? 0, counts.generated + counts.failed + counts.skipped + counts.remaining);
@@ -179,13 +183,25 @@ export async function backfillReviewDrafts(scope, {
       ai,
     });
     if (result.retryable) return { ...counts, status: 'WAITING', reasonCode: result.reasonCode, nextRetryAt: result.nextRetryAt };
-    if (result.status === 'SKIPPED_DUPLICATE') continue;
-    if (result.status === 'GENERATED') counts.generated += 1;
-    else if (result.status === 'GENERATION_FAILED') {
-      counts.failed += 1;
-      counts.lastFailureCode = result.reasonCode;
+    const resultStatus = result.status ?? 'SKIPPED_INELIGIBLE';
+    const resultReason = result.reasonCode ?? resultStatus.toLowerCase();
+    counts.reasonCounts[resultReason] = (counts.reasonCounts[resultReason] ?? 0) + 1;
+    console.info('Review draft backfill review processed', {
+      workspace: String(scope.workspace), connectionId: String(scope.connectionId),
+      accountId: String(scope.accountId), locationId: String(scope.locationId),
+      reviewId: String(review.reviewId), status: resultStatus, reasonCode: resultReason,
+    });
+    if (resultStatus === 'SKIPPED_DUPLICATE') {
+      counts.skipped += 1;
+      counts.remaining -= 1;
+      await onProgress(counts);
+      continue;
     }
-    else counts.skipped += 1;
+    if (resultStatus === 'GENERATED') counts.generated += 1;
+    else if (resultStatus === 'GENERATION_FAILED') {
+      counts.failed += 1;
+      counts.lastFailureCode = resultReason;
+    } else counts.skipped += 1;
     counts.remaining -= 1;
     await onProgress(counts);
     if (isGeminiConfigurationFailure(result.reasonCode)) return { ...counts, status: 'STOPPED', reasonCode: result.reasonCode };
