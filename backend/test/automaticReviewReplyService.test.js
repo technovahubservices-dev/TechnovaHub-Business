@@ -36,6 +36,28 @@ test('review reply instructions produce natural rating-only and feedback-aware s
   }
 });
 
+test('review eligibility accepts text-only, rating-only, and combined reviews but rejects empty invalid records and existing replies', async () => {
+  const { evaluateReviewEligibility, suggestionBlockReason } = await import('../services/reviewReplyEligibilityService.js');
+  const eligibleSettings = settings({ automaticRepliesEnabled: false });
+  const make = (overrides = {}) => ({ reviewId: 'review-eligibility', rating: 5, reviewText: 'Helpful feedback', reply: null, ...overrides });
+  for (const review of [
+    make({ rating: undefined }),
+    make({ reviewText: '' }),
+    make(),
+  ]) {
+    assert.equal(suggestionBlockReason(review, eligibleSettings), null);
+  }
+  const ratingOnly = evaluateReviewEligibility({ workspaceId: workspace, review: make({ reviewText: '' }), settings: eligibleSettings });
+  assert.equal(ratingOnly.draftEligible, true);
+  assert.equal(ratingOnly.reasonCode, 'automation_disabled');
+  const textOnly = evaluateReviewEligibility({ workspaceId: workspace, review: make({ rating: undefined }), settings: eligibleSettings });
+  assert.equal(textOnly.draftEligible, true);
+  assert.equal(textOnly.reasonCode, 'rating_unavailable');
+  assert.equal(evaluateReviewEligibility({ workspaceId: workspace, review: make({ rating: 9, reviewText: 'Feedback' }), settings: eligibleSettings }).draftEligible, true);
+  assert.equal(suggestionBlockReason(make({ rating: 9, reviewText: '' }), eligibleSettings), 'invalid_review');
+  assert.equal(suggestionBlockReason(make({ reply: { comment: 'Business response' } }), eligibleSettings), 'already_replied');
+});
+
 test('future rating-only suggestions use a neutral support reply without modifying existing drafts', async (t) => {
   const ratingOnly = { ...review, reviewText: '' };
   const existingDraft = { _id: 'existing-generated', status: 'GENERATED', generatedReply: 'Existing approved wording.' };

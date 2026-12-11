@@ -3,18 +3,22 @@ const sensitive = /\b(lawsuit|sue|lawyer|attorney|court|police|fraud|scam|threat
 export function suggestionBlockReason(review, settings) {
   if (settings?.aiDraftGenerationEnabled === false) return 'ai_generation_disabled';
   if (review.reply?.comment || review.reply?.state) return 'already_replied';
-  if (!review.reviewId || !Number.isInteger(review.rating) || review.rating < 1 || review.rating > 5) return 'invalid_review';
+  const hasText = typeof review.reviewText === 'string' && review.reviewText.trim().length > 0;
+  const hasValidRating = Number.isInteger(review.rating) && review.rating >= 1 && review.rating <= 5;
+  if (!review.reviewId || (!hasText && !hasValidRating)) return 'invalid_review';
   return null;
 }
 
 export function evaluateReviewEligibility({ workspaceId, review, settings, existingDraft }) {
   const base = { eligible: false, draftEligible: false, automaticEligible: false, approvalRequired: false, workspaceId, reviewId: review?.reviewId ?? null };
   if (!settings) return { ...base, reasonCode: 'settings_missing', reason: 'AI review settings are not configured.' };
-  if (!review?.reviewId || !Number.isInteger(review.rating) || review.rating < 1 || review.rating > 5) return { ...base, reasonCode: 'invalid_review', reason: 'The review record is incomplete.' };
+  const hasText = typeof review?.reviewText === 'string' && review.reviewText.trim().length > 0;
+  const hasValidRating = Number.isInteger(review?.rating) && review.rating >= 1 && review.rating <= 5;
+  if (!review?.reviewId || (!hasText && !hasValidRating)) return { ...base, reasonCode: 'invalid_review', reason: 'The review record has neither text nor a valid rating.' };
   if (review.reply?.comment || ['PUBLISHED', 'PUBLISHING'].includes(existingDraft?.status)) return { ...base, reasonCode: 'already_replied', reason: 'This review already has a reply or is being published.' };
   if (existingDraft && ['PUBLISHED', 'PUBLISHING', 'APPROVED', 'GENERATED', 'PENDING'].includes(existingDraft.status)) return { ...base, reasonCode: 'already_processed', reason: 'This review is already being processed.' };
-  const text = typeof review.reviewText === 'string' ? review.reviewText.trim() : '';
-  if (!text) return { ...base, reasonCode: 'empty_review', reason: 'Rating-only reviews require human review.' };
+  const text = hasText ? review.reviewText.trim() : '';
+  if (!hasValidRating) return { ...base, draftEligible: true, approvalRequired: true, reasonCode: 'rating_unavailable', reason: 'A valid rating is unavailable, so the reply requires human review.' };
   if (sensitive.test(text)) return { ...base, draftEligible: true, approvalRequired: true, reasonCode: 'human_review_required', reason: 'This review requires human review.' };
 
   const draftEligible = true;
