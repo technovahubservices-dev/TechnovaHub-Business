@@ -86,7 +86,20 @@ export async function publishAutomaticReviewReply({ operationId, workspaceId, us
   if (Number(operation.attemptCount ?? 0) >= MAX_PUBLICATION_ATTEMPTS) {
     await markOperation(operation, workspaceId, 'FAILED', 'retry_exhausted');
     await ReviewReplyDraft.updateOne({ _id: operation.draft, workspace: workspaceId, status: { $in: ['GENERATED', 'APPROVED'] } }, { $set: { status: 'FAILED', failureCode: 'retry_exhausted' } });
-    return { status: 'FAILED', reasonCode: 'retry_exhausted', operationId: operation._id };
+    const lastAttempt = Array.isArray(operation.attemptHistory) ? operation.attemptHistory.at(-1) : undefined;
+    console.warn('Automatic review publishing retry budget exhausted before provider call', {
+      operationId: String(operation._id),
+      workspace: String(workspaceId),
+      operationStatus: operation.status,
+      attemptCount: Number(operation.attemptCount ?? 0),
+      maxAttempts: MAX_PUBLICATION_ATTEMPTS,
+      priorAttempts: Array.isArray(operation.attemptHistory) ? operation.attemptHistory.length : 0,
+      lastProviderStatus: operation.providerStatus ?? lastAttempt?.providerStatus,
+      lastProviderCode: operation.providerCode ?? lastAttempt?.code,
+      lastRetryDecision: lastAttempt?.retryDecision,
+      providerCallMade: false,
+    });
+    return { status: 'FAILED', reasonCode: 'retry_exhausted', operationId: operation._id, providerCallMade: false, priorAttempts: Array.isArray(operation.attemptHistory) ? operation.attemptHistory.length : 0 };
   }
   const reviewLookup = mongoose.isObjectIdOrHexString(operation.reviewId)
     ? { workspace: workspaceId, accountId: operation.accountId, locationId: operation.locationId, $or: [{ reviewId: operation.reviewId }, { _id: operation.reviewId }] }

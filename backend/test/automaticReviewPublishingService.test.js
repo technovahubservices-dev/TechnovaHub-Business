@@ -87,6 +87,7 @@ test('marks retry exhaustion failed instead of leaving a READY operation for rec
   const result = await publishAutomaticReviewReply({ operationId, workspaceId: workspace, connectionService: null });
   assert.equal(result.status, 'FAILED');
   assert.equal(result.reasonCode, 'retry_exhausted');
+  assert.equal(result.providerCallMade, false);
   assert.equal(updates[0].update.$set.status, 'FAILED');
   assert.equal(updates[0].update.$set.errorCode, 'retry_exhausted');
 });

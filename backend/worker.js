@@ -215,7 +215,7 @@ if (!redis) {
             return result;
           }
           const result = await synchronizeLinkedLocation({ target: { ...job.data, userId: record.user }, connection: googleConnection });
-          console.info('Review-sync job processing completed', { jobId: job.id, jobName: job.name, status: result?.status, reasonCode: result?.reasonCode ?? result?.code, totalFetched: result?.totalFetched ?? 0, createdCount: result?.createdCount ?? 0, updatedCount: result?.updatedCount ?? 0, unchangedCount: result?.unchangedCount ?? 0 });
+          console.info('Review-sync job processing completed', { jobId: job.id, jobName: job.name, status: result?.status, reasonCode: result?.reasonCode ?? result?.code, diagnosticCode: result?.diagnosticCode, pagesFetched: result?.pagesFetched, skippedReviewCount: result?.skippedReviewCount, totalFetched: result?.totalFetched ?? 0, createdCount: result?.createdCount ?? 0, updatedCount: result?.updatedCount ?? 0, unchangedCount: result?.unchangedCount ?? 0 });
           return result;
         } catch (error) {
           const safeMessage = String(error?.message ?? 'review sync job failed').replace(/https?:\/\/[^\s]+/gi, '[endpoint]').replace(/bearer\s+[^\s]+/gi, 'Bearer [redacted]').slice(0, 240);

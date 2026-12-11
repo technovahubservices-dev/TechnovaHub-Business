@@ -92,6 +92,8 @@ export async function synchronizeLinkedLocation({ target, connection, reviews = 
   let lock;
   try { lock = await acquireLock(lockTarget); } catch (error) { const reasonCode = reviewSyncSkipReason(error); if (reasonCode) return { status: 'SKIPPED', code: reasonCode, reasonCode }; throw error; }
   const counts = { totalFetched: 0, createdCount: 0, updatedCount: 0, unchangedCount: 0 };
+  let pagesFetched = 0;
+  let skippedReviewCount = 0;
   let leaseLost = false;
   const heartbeat = setInterval(() => { renewLock({ ...lockTarget, owner: lock.owner }).then((renewed) => { if (!renewed) leaseLost = true; }).catch(() => { leaseLost = true; }); }, 60_000);
   let history;
@@ -126,10 +128,20 @@ export async function synchronizeLinkedLocation({ target, connection, reviews = 
         if (!isValidGoogleReviewsPage(page)) {
           throw Object.assign(new Error('Unexpected Google reviews response shape.'), { code: 'unexpected_response_shape' });
         }
+        pagesFetched += 1;
+        console.info('Review sync provider page received', {
+          workspace: String(target.workspace),
+          accountId: String(target.accountId),
+          locationId: String(target.locationId),
+          page: pagesFetched,
+          reviewCount: Array.isArray(page.reviews) ? page.reviews.length : 0,
+          responseKeys: Object.keys(page).slice(0, 12),
+          hasNextPageToken: Boolean(page.nextPageToken),
+        });
         for (const item of page.reviews ?? []) {
           const reviewId = item.name?.split('/').at(-1);
           const expectedPrefix = `accounts/${target.accountId}/locations/${target.locationId}/reviews/`;
-          if (!reviewId || typeof item.name !== 'string' || !item.name.startsWith(expectedPrefix)) continue;
+          if (!reviewId || typeof item.name !== 'string' || !item.name.startsWith(expectedPrefix)) { skippedReviewCount += 1; continue; }
           counts.totalFetched += 1;
           const values = buildGoogleReviewValues({ target, connectionId: target.connectionId, item, reviewId });
           const existing = await GoogleReview.findOne({ workspace: target.workspace, accountId: target.accountId, locationId: target.locationId, reviewId }).lean();
@@ -144,11 +156,11 @@ export async function synchronizeLinkedLocation({ target, connection, reviews = 
     if (result.providerError) { const code = safeCode(result.providerError); await finalize(counts.totalFetched ? 'PARTIAL' : 'FAILED', code, false); return { status: counts.totalFetched ? 'PARTIAL' : 'FAILED', code, ...counts }; }
     await finalize('SUCCESS', undefined, true);
     await queueSyncedReviewDrafts({ ...target, totalFetched: counts.totalFetched });
-    return { status: 'SUCCESS', ...counts };
+    return { status: 'SUCCESS', ...counts, pagesFetched, skippedReviewCount, ...(counts.totalFetched === 0 ? { diagnosticCode: skippedReviewCount ? 'google_reviews_location_mismatch' : 'google_zero_reviews' } : {}) };
   } catch (error) {
     const code = safeCode(error); const status = counts.totalFetched ? 'PARTIAL' : 'FAILED';
     await finalize(status, code, false);
-    return { status, code, ...counts };
+    return { status, code, ...counts, pagesFetched, skippedReviewCount };
   } finally {
     clearInterval(heartbeat);
     try { await releaseLock({ ...lockTarget, owner: lock.owner }); } catch (error) { console.error('Background review sync lock release failed', { code: error?.code ?? 'cleanup_failed' }); }
