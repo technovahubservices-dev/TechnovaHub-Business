@@ -12,6 +12,7 @@ import WorkspaceAISettings from '../models/WorkspaceAISettings.js';
 import { normalizeGoogleRating } from './googleReviewRating.js';
 
 const safeCode = (error) => {
+  if (error?.code === 'unexpected_response_shape') return error.code;
   const status = Number(error?.response?.status ?? error?.cause?.response?.status ?? error?.status);
   if (status === 429) return 'rate_limited';
   if (status === 401 || status === 403) return 'reauthorization_required';
@@ -49,9 +50,13 @@ export function isValidGoogleReviewsPage(page) {
   if (!page || typeof page !== 'object' || Array.isArray(page)) return false;
   // The API may omit an empty repeated field and return {}, but wrapped or
   // otherwise unknown response shapes must not be silently treated as empty.
-  const allowed = new Set(['reviews', 'nextPageToken', 'totalSize']);
+  if (![null, Object.prototype].includes(Object.getPrototypeOf(page))) return false;
+  const allowed = new Set(['reviews', 'nextPageToken', 'averageRating', 'totalReviewCount', 'totalSize']);
   if (Object.keys(page).some((key) => !allowed.has(key))) return false;
-  return (page.reviews === undefined || Array.isArray(page.reviews))
+  return (page.reviews === undefined || (Array.isArray(page.reviews) && page.reviews.every(item => item && typeof item.name === 'string' && item.name.length > 0)))
+    && (page.averageRating === undefined || (Number.isFinite(page.averageRating) && page.averageRating >= 0 && page.averageRating <= 5))
+    && (page.totalReviewCount === undefined || (Number.isSafeInteger(page.totalReviewCount) && page.totalReviewCount >= 0))
+    && (!(page.totalReviewCount > 0) || page.reviews?.length > 0 || Boolean(page.nextPageToken))
     && (page.nextPageToken === undefined || typeof page.nextPageToken === 'string')
     && (page.totalSize === undefined || Number.isInteger(page.totalSize));
 }
@@ -161,7 +166,7 @@ export async function synchronizeLinkedLocation({ target, connection, reviews = 
         try {
           providerResponse = await reviews.list(token, `accounts/${target.accountId}/locations/${target.locationId}`, { pageSize: 50, pageToken, orderBy: 'updateTime desc' });
         } catch (error) {
-          console.warn('Review sync provider request failed', { workspace: String(target.workspace), accountId: String(target.accountId), locationId: String(target.locationId), page: pages + 1, ...providerResponseDiagnostics(error) });
+          console.warn('Review sync provider request failed', { workspace: String(target.workspace), accountId: String(target.accountId), locationId: String(target.locationId), page: pagesFetched + 1, ...providerResponseDiagnostics(error) });
           throw error;
         }
         const { page, diagnostics } = normalizeGoogleReviewsResponse(providerResponse);

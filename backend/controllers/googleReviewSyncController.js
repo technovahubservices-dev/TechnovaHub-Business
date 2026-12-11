@@ -92,7 +92,7 @@ export function createGoogleReviewSyncController(connection, reviews = googleRev
             throw Object.assign(new Error('Unexpected Google reviews response shape.'), { code: 'unexpected_response_shape' });
           }
           pages += 1;
-          providerReviewCount += page.reviews.length;
+          providerReviewCount += page.reviews?.length ?? 0;
           for (const item of page.reviews ?? []) {
             const reviewId = item.name?.split('/').at(-1);
             if (!reviewId) { invalidReviewCount += 1; continue; }
@@ -108,7 +108,13 @@ export function createGoogleReviewSyncController(connection, reviews = googleRev
         return counts;
       }, { workspace, connectionId: selected.connectionId });
       if (result?.connectionStatus) { await finalize('FAILED', result.connectionStatus, false); return res.status(409).json({ error: 'Google connection is unavailable.', code: result.connectionStatus }); }
-      if (result?.providerError) { failure = result.providerError; incomplete = pages > 0; failureStage = 'google_reviews_list'; failurePage = pages + 1; }
+      if (result?.providerError) {
+        failureStage = 'google_reviews_list';
+        failurePage = pages + 1;
+        if (!pages) throw result.providerError;
+        failure = result.providerError;
+        incomplete = true;
+      }
       const status = incomplete ? 'PARTIAL' : 'SUCCESS';
       await finalize(status, incomplete ? errorCode(failure) : null, !incomplete);
       if (!incomplete) await queueSyncedReviewDrafts({ workspace, accountId, locationId, connectionId: selected.connectionId, totalFetched: counts.totalFetched });
