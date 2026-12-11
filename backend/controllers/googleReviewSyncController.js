@@ -7,6 +7,7 @@ import { notifySafely } from '../services/notificationService.js';
 import { googleReviewsClient } from '../services/googleReviewsClient.js';
 import { normalizeGoogleRating } from '../services/googleReviewRating.js';
 import { queueSyncedReviewDrafts } from '../services/reviewReplyBackfillService.js';
+import { isValidGoogleReviewsPage, normalizeGoogleReviewsResponse } from '../services/backgroundReviewSyncService.js';
 const validPart = (value) => /^[A-Za-z0-9_-]{1,128}$/.test(value ?? '');
 export { normalizeGoogleRating } from '../services/googleReviewRating.js';
 const errorCode = (error) => {
@@ -84,7 +85,10 @@ export function createGoogleReviewSyncController(connection, reviews = googleRev
           let page;
           try { page = await reviews.list(token, `accounts/${accountId}/locations/${locationId}`, { pageSize: 50, pageToken, orderBy: 'updateTime desc' }); }
           catch (error) { if (pages > 0) { incomplete = true; failure = error; failureStage = 'google_reviews_list'; failurePage = pages + 1; break; } throw error; }
-          if (!page || typeof page !== 'object' || Array.isArray(page) || !Array.isArray(page.reviews)) {
+          const normalized = normalizeGoogleReviewsResponse(page);
+          page = normalized.page;
+          if (!isValidGoogleReviewsPage(page)) {
+            console.warn('Review sync provider response shape rejected', { workspace: String(workspace), accountId: String(accountId), locationId: String(locationId), status: normalized.diagnostics.status, contentType: normalized.diagnostics.contentType, responseKeys: normalized.diagnostics.responseKeys, nestedKeys: normalized.diagnostics.nestedKeys });
             throw Object.assign(new Error('Unexpected Google reviews response shape.'), { code: 'unexpected_response_shape' });
           }
           pages += 1;

@@ -3,7 +3,7 @@ import test from 'node:test';
 import { configureReviewPolling, pollingEnabled, pollingIntervalMs } from '../services/reviewPollingScheduler.js';
 import { reviewProcessingJobId, automaticPublishingJobId, reviewSyncJobId } from '../services/jobQueue.js';
 import GoogleLocationLink from '../models/GoogleLocationLink.js';
-import { buildGoogleReviewValues, discoverPollableLocations, isValidGoogleReviewsPage, reviewSyncSkipReason } from '../services/backgroundReviewSyncService.js';
+import { buildGoogleReviewValues, discoverPollableLocations, isValidGoogleReviewsPage, normalizeGoogleReviewsResponse, reviewSyncSkipReason } from '../services/backgroundReviewSyncService.js';
 import { ReviewSyncLockError } from '../services/reviewSyncLockService.js';
 import { enqueueReviewSync, getJobQueueCounts, getReviewPollingSchedulerMetadata, reviewSyncJobPayload, sanitizeJobError } from '../services/jobQueue.js';
 
@@ -120,6 +120,22 @@ test('background review sync distinguishes an empty page from a malformed provid
   assert.equal(isValidGoogleReviewsPage({ reviews: null }), false);
   assert.equal(isValidGoogleReviewsPage({ reviews: 'not-an-array' }), false);
   assert.equal(isValidGoogleReviewsPage({ nextPageToken: 42 }), false);
+});
+
+test('Google review response normalization handles provider data, Axios wrappers and pagination metadata', () => {
+  const review = { name: 'accounts/a/locations/l/reviews/r1', comment: 'Good' };
+  const direct = normalizeGoogleReviewsResponse({ reviews: [review], nextPageToken: 'next' });
+  assert.deepEqual(direct.page.reviews, [review]);
+  assert.equal(direct.page.nextPageToken, 'next');
+  const wrapped = normalizeGoogleReviewsResponse({ status: 200, headers: { 'content-type': 'application/json' }, data: { reviews: [review] } });
+  assert.deepEqual(wrapped.page.reviews, [review]);
+  assert.equal(wrapped.diagnostics.status, 200);
+  assert.equal(wrapped.diagnostics.contentType, 'application/json');
+  const empty = normalizeGoogleReviewsResponse({ status: 200, data: {} });
+  assert.deepEqual(empty.page, {});
+  assert.equal(isValidGoogleReviewsPage(empty.page), true);
+  const malformed = normalizeGoogleReviewsResponse({ status: 200, data: { payload: { reviews: [] } } });
+  assert.equal(isValidGoogleReviewsPage(malformed.page), false);
 });
 
 test('review sync enqueue deduplicates active jobs and recreates terminal jobs', async () => {

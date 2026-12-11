@@ -19,6 +19,32 @@ const safeCode = (error) => {
   return 'sync_failed';
 };
 export const reviewSyncSkipReason = (error) => error instanceof ReviewSyncLockError ? 'sync_already_running' : undefined;
+export function normalizeGoogleReviewsResponse(response) {
+  const providerMeta = response?.__providerMeta ?? {};
+  const isAxiosWrapper = response && typeof response === 'object' && !Array.isArray(response)
+    && response.data && (typeof response.status === 'number' || response.headers || response.config || response.request);
+  const page = isAxiosWrapper ? response.data : response;
+  const nested = page && typeof page === 'object' && page.data && (typeof page.status === 'number' || page.headers);
+  return {
+    page: nested ? page.data : page,
+    diagnostics: {
+      status: Number.isInteger(response?.status) ? response.status : providerMeta.status,
+      contentType: response?.headers?.['content-type'] ?? response?.headers?.get?.('content-type') ?? providerMeta.contentType ?? null,
+      responseKeys: Object.keys(response ?? {}).slice(0, 12),
+      nestedKeys: Object.keys((isAxiosWrapper ? response.data : response?.data) ?? {}).slice(0, 12),
+    },
+  };
+}
+function providerResponseDiagnostics(error) {
+  const response = error?.response ?? error?.cause?.response;
+  const data = response?.data;
+  return {
+    status: response?.status ?? error?.status,
+    contentType: response?.headers?.['content-type'] ?? response?.headers?.get?.('content-type') ?? null,
+    responseKeys: Object.keys(data ?? {}).slice(0, 12),
+    nestedKeys: Object.keys(data?.error ?? data?.data ?? {}).slice(0, 12),
+  };
+}
 export function isValidGoogleReviewsPage(page) {
   if (!page || typeof page !== 'object' || Array.isArray(page)) return false;
   // The API may omit an empty repeated field and return {}, but wrapped or
@@ -131,8 +157,16 @@ export async function synchronizeLinkedLocation({ target, connection, reviews = 
       let pageToken;
       do {
         if (leaseLost || !await renewLock({ ...lockTarget, owner: lock.owner })) throw Object.assign(new Error('Review synchronization lock lease was lost.'), { code: 'sync_lock_lease_lost' });
-        const page = await reviews.list(token, `accounts/${target.accountId}/locations/${target.locationId}`, { pageSize: 50, pageToken, orderBy: 'updateTime desc' });
+        let providerResponse;
+        try {
+          providerResponse = await reviews.list(token, `accounts/${target.accountId}/locations/${target.locationId}`, { pageSize: 50, pageToken, orderBy: 'updateTime desc' });
+        } catch (error) {
+          console.warn('Review sync provider request failed', { workspace: String(target.workspace), accountId: String(target.accountId), locationId: String(target.locationId), page: pages + 1, ...providerResponseDiagnostics(error) });
+          throw error;
+        }
+        const { page, diagnostics } = normalizeGoogleReviewsResponse(providerResponse);
         if (!isValidGoogleReviewsPage(page)) {
+          console.warn('Review sync provider response shape rejected', { workspace: String(target.workspace), accountId: String(target.accountId), locationId: String(target.locationId), status: diagnostics.status, contentType: diagnostics.contentType, responseKeys: diagnostics.responseKeys, nestedKeys: diagnostics.nestedKeys });
           throw Object.assign(new Error('Unexpected Google reviews response shape.'), { code: 'unexpected_response_shape' });
         }
         pagesFetched += 1;
@@ -142,7 +176,10 @@ export async function synchronizeLinkedLocation({ target, connection, reviews = 
           locationId: String(target.locationId),
           page: pagesFetched,
           reviewCount: Array.isArray(page.reviews) ? page.reviews.length : 0,
-          responseKeys: Object.keys(page).slice(0, 12),
+          responseKeys: diagnostics.responseKeys,
+          nestedKeys: diagnostics.nestedKeys,
+          status: diagnostics.status,
+          contentType: diagnostics.contentType,
           hasNextPageToken: Boolean(page.nextPageToken),
         });
         for (const item of page.reviews ?? []) {
