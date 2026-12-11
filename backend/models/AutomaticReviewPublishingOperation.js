@@ -12,6 +12,7 @@ const schema = new mongoose.Schema({
   errorCode: String, auditEvent: { type: mongoose.Schema.Types.ObjectId, ref: 'AuditEvent' },
   consentVersion: String, initiatedBy: String, providerStatus: Number, providerCode: String, lastAttemptAt: Date,
   completedAt: Date,
+  attemptHistory: { type: [{ attempt: Number, at: Date, status: String, code: String, providerStatus: Number, retryDecision: String }], default: [] },
   shadowOutcome: { type: String, enum: ['SHADOW_WOULD_PUBLISH', 'SHADOW_BLOCKED', 'SHADOW_DISABLED', 'SHADOW_DUPLICATE', 'SHADOW_FAILED'] },
   shadowMode: { type: Boolean, default: false },
 }, { timestamps: true });

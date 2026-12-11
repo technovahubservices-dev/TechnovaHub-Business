@@ -22,9 +22,11 @@ export function evaluateAutomaticPublishingEligibility({ workspaceId, workspace,
 }
 
 export function operationKey(identity) { return [identity.workspace, identity.accountId, identity.locationId, identity.reviewId, identity.draft, identity.policyVersion ?? 'v1'].join(':'); }
-export async function reserveAutomaticPublishingOperation(identity, { owner = randomUUID(), ttlMs = 300000 } = {}) {
+export async function reserveAutomaticPublishingOperation(identity, { owner = randomUUID(), ttlMs = 300000, incrementAttempt = false } = {}) {
   const key = operationKey(identity); const now = new Date();
-  try { return await AutomaticReviewPublishingOperation.findOneAndUpdate({ operationKey: key, $or: [{ status: { $in: ['ELIGIBILITY_CHECK', 'READY', 'BLOCKED', 'DISABLED', 'FAILED'] } }, { status: 'RESERVED', reservationExpiresAt: { $lte: now } }] }, { $set: { ...identity, operationKey: key, owner, reservationToken: randomUUID(), reservationExpiresAt: new Date(now.getTime() + ttlMs), status: 'RESERVED' }, $inc: { attemptCount: 1 } }, { upsert: true, returnDocument: 'after', setDefaultsOnInsert: true, runValidators: true }).lean(); }
+  const update = { $set: { ...identity, operationKey: key, owner, reservationToken: randomUUID(), reservationExpiresAt: new Date(now.getTime() + ttlMs), status: 'RESERVED' } };
+  if (incrementAttempt) update.$inc = { attemptCount: 1 };
+  try { return await AutomaticReviewPublishingOperation.findOneAndUpdate({ operationKey: key, $or: [{ status: { $in: ['ELIGIBILITY_CHECK', 'READY', 'BLOCKED', 'DISABLED', 'FAILED'] } }, { status: 'RESERVED', reservationExpiresAt: { $lte: now } }] }, update, { upsert: true, returnDocument: 'after', setDefaultsOnInsert: true, runValidators: true }).lean(); }
   catch (error) { if (error?.code === 11000) return null; throw error; }
 }
 export async function recordPublishingDisabled(identity) {

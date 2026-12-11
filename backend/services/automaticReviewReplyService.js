@@ -105,7 +105,8 @@ export async function processAutomaticReviewReply({ reviewId, workspaceId, userI
         console.error('Automatic review publishing preparation enqueue failed', { workspace: String(workspaceId), reviewId: String(review.reviewId), draftId: String(created._id), errorName: error?.name, code: error?.code ?? 'publishing_prepare_enqueue_failed' });
       }
     }
-    void Promise.resolve(notify({ workspace: workspaceId, recipient: userId, type: 'DRAFT_APPROVAL', title: 'AI review draft generated', message: 'An AI review reply draft is ready for approval.', relatedResourceType: 'review_reply_draft', relatedResourceId: String(created._id) })).catch(() => {});
+    const automaticQueued = decision.automaticEligible && !draftOnly;
+    void Promise.resolve(notify({ workspace: workspaceId, recipient: userId, type: automaticQueued ? 'REVIEW' : 'DRAFT_APPROVAL', title: automaticQueued ? 'AI review reply queued for publishing' : 'AI review draft generated', message: automaticQueued ? 'An eligible AI review reply was queued for automatic publishing.' : 'An AI review reply draft is ready for approval.', relatedResourceType: 'review_reply_draft', relatedResourceId: String(created._id) })).catch(() => {});
     return { ...decision, status: 'GENERATED', draftId: created._id };
   } catch (error) {
     await releaseReviewProcessingClaim(claim, 'RECOVERABLE', { lastErrorCode: 'processing_failed' });

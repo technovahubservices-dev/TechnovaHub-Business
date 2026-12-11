@@ -23,6 +23,7 @@ import AutomaticReviewPublishingOperation from './models/AutomaticReviewPublishi
 import { publishAutomaticReviewReply, reconcileUncertainAutomaticReviewReply } from './services/automaticReviewPublishingService.js';
 import { reserveAutomaticPublishingOperation } from './services/automaticReviewReplyEligibilityService.js';
 import { enqueueAutomaticPublishingExecution } from './services/jobQueue.js';
+import { recoverAutomaticReviewPublishingOperations } from './services/automaticReviewPublishingRecoveryService.js';
 import { executeGooglePostPublicationJob, synchronizeScheduledAction } from './services/googlePostPublishingService.js';
 import GooglePostPublicationOperation from './models/GooglePostPublicationOperation.js';
 import { recoverStaleGooglePostOperations, startGooglePostRecoveryScheduler, discoverEligibleGooglePostWorkspaces, dispatchWorkspaceRecovery, acquireRecoveryLock, renewRecoveryLock, releaseRecoveryLock } from './services/googlePostRecoveryService.js';
@@ -140,6 +141,15 @@ if (!redis) {
     await ensureGooglePostGenerationIndexes();
     await Promise.all([ReviewProcessingClaim.init(), ReviewReplyDraft.init()]);
     const queue = await getJobQueue();
+    try {
+      await recoverAutomaticReviewPublishingOperations({ queue });
+    } catch (error) {
+      console.warn('Automatic review publishing startup recovery failed; worker will continue', { errorName: error?.name, code: error?.code ?? 'recovery_failed' });
+    }
+    const automaticPublishingRecovery = setInterval(() => {
+      recoverAutomaticReviewPublishingOperations({ queue }).catch((error) => console.warn('Automatic review publishing recovery failed', { errorName: error?.name, code: error?.code ?? 'recovery_failed' }));
+    }, 60_000);
+    automaticPublishingRecovery.unref?.();
     const reviewAiConfig = readAiConfig();
     const ai = createReviewGemini(reviewAiConfig, await queue.getBackend().client);
     console.info('Review suggestion worker configuration', { model: reviewAiConfig.model, geminiKeyConfigured: Boolean(reviewAiConfig.apiKey) });
@@ -225,7 +235,7 @@ if (!redis) {
           console.info('Automatic review publishing preparation blocked', { jobId: job.id, workspace: String(d.workspace), reviewId: String(d.googleReviewId), draftId: String(d.draftId), reasonCode: result.reasonCode, reviewFound: Boolean(review), draftFound: Boolean(draft) });
           return result;
         }
-        const operation = await reserveAutomaticPublishingOperation({ workspace: d.workspace, googleConnection: review.googleConnection, accountId: review.accountId, locationId: review.locationId, reviewId: review.reviewId, draft: draft._id, policyVersion: d.policyVersion ?? 'v1' }, { owner: 'automatic-preparation' });
+        const operation = await reserveAutomaticPublishingOperation({ workspace: d.workspace, googleConnection: review.googleConnection, accountId: review.accountId, locationId: review.locationId, reviewId: review.reviewId, draft: draft._id, policyVersion: d.policyVersion ?? 'v1' }, { owner: 'automatic-preparation', incrementAttempt: false });
         if (!operation) { await AutomaticReviewReplyProcessing.updateOne({ workspace: d.workspace, accountId: d.accountId, locationId: d.locationId, reviewId: d.googleReviewId, draft: d.draftId }, { $set: { status: 'PUBLISHING_QUEUED', reasonCode: 'operation_duplicate', updatedAt: new Date() } }).catch(() => {}); console.info('Automatic review publishing preparation deduplicated', { jobId: job.id, workspace: String(d.workspace), reviewId: String(d.googleReviewId), draftId: String(d.draftId) }); return { status: 'DUPLICATE' }; }
         await AutomaticReviewPublishingOperation.updateOne({ _id: operation._id }, { $set: { status: 'READY' }, $unset: { reservationToken: 1, reservationExpiresAt: 1 } });
         const executionJob = await enqueueAutomaticPublishingExecution({ operationId: operation._id, workspace: d.workspace });
@@ -288,7 +298,7 @@ if (!redis) {
     worker.on('error', (error) => console.error('BullMQ worker error', { name: error.name, code: error.code ?? 'worker_error' }));
     await worker.waitUntilReady();
     console.info('BullMQ worker ready', { queue: queueName });
-    const shutdown = async () => { postRecoveryScheduler?.stop(); postGenerationScheduler?.stop(); oneTimePostScheduler?.stop(); managementTaskScheduler?.stop(); await worker.close(); await closeJobQueue(); await disconnectDatabase(); };
+    const shutdown = async () => { clearInterval(automaticPublishingRecovery); postRecoveryScheduler?.stop(); postGenerationScheduler?.stop(); oneTimePostScheduler?.stop(); managementTaskScheduler?.stop(); await worker.close(); await closeJobQueue(); await disconnectDatabase(); };
     process.on('SIGTERM', shutdown); process.on('SIGINT', shutdown);
   };
   // Keep importing this module side-effect free for worker-level tests and
