@@ -34,12 +34,15 @@ test('operation identities are deterministic and credential-free', () => {
 
 test('preparation reservation does not consume a publication attempt, while publication reservation does', async (t) => {
   const updates = [];
-  t.mock.method(AutomaticReviewPublishingOperation, 'findOneAndUpdate', (_filter, update) => { updates.push(update); return { lean: async () => ({ attemptCount: update.$inc?.attemptCount ?? 0 }) }; });
+  const filters = [];
+  t.mock.method(AutomaticReviewPublishingOperation, 'findOneAndUpdate', (filter, update) => { filters.push(filter); updates.push(update); return { lean: async () => ({ attemptCount: update.$inc?.attemptCount ?? 0 }) }; });
   const identity = { workspace, googleConnection: 'connection', accountId: 'a', locationId: 'l', reviewId: 'r', draft: 'd', policyVersion: 'v1' };
   await reserveAutomaticPublishingOperation(identity, { incrementAttempt: false });
   await reserveAutomaticPublishingOperation(identity, { incrementAttempt: true });
   assert.equal(updates[0].$inc, undefined);
   assert.deepEqual(updates[1].$inc, { attemptCount: 1 });
+  assert.deepEqual(filters[0].$or[0].status.$in, ['ELIGIBILITY_CHECK', 'READY']);
+  assert.deepEqual(filters[1].$or[0].status.$in, ['ELIGIBILITY_CHECK', 'READY', 'BLOCKED', 'DISABLED', 'FAILED']);
 });
 
 test('single-review publishing fence fails closed and expires', () => {

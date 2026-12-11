@@ -245,7 +245,7 @@ if (!redis) {
         return { status: 'READY', operationId: operation._id };
       }
       if (job.name === 'AUTOMATIC_REVIEW_PUBLISH') {
-        if (!googleConnection) return { status: 'DISABLED', reasonCode: 'google_not_configured' };
+        if (!googleConnection) console.warn('Automatic review publishing connection unavailable', { jobId: job.id, operationId: String(job.data.operationId), workspace: String(job.data.workspace), reasonCode: 'google_not_configured' });
         console.info('Automatic review publishing execution received', { jobId: job.id, operationId: String(job.data.operationId), workspace: String(job.data.workspace) });
         let result;
         try { result = await publishAutomaticReviewReply({ operationId: job.data.operationId, workspaceId: job.data.workspace, connectionService: googleConnection }); }
@@ -256,7 +256,7 @@ if (!redis) {
           } else throw error;
         }
         const operation = await AutomaticReviewPublishingOperation.findOne({ _id: job.data.operationId, workspace: job.data.workspace }).select('accountId locationId reviewId draft').lean().catch(() => null);
-        if (operation) await AutomaticReviewReplyProcessing.updateOne({ workspace: job.data.workspace, accountId: operation.accountId, locationId: operation.locationId, reviewId: operation.reviewId, draft: operation.draft }, { $set: { status: result?.status === 'PUBLISHED' ? 'PUBLISHED' : result?.status === 'BLOCKED' ? 'PUBLISHING_BLOCKED' : result?.status === 'FAILED' ? 'PUBLISHING_FAILED' : 'PUBLISHING', reasonCode: result?.reasonCode ?? result?.status?.toLowerCase(), updatedAt: new Date() } }).catch(() => {});
+        if (operation) await AutomaticReviewReplyProcessing.updateOne({ workspace: job.data.workspace, accountId: operation.accountId, locationId: operation.locationId, reviewId: operation.reviewId, draft: operation.draft }, { $set: { status: result?.status === 'PUBLISHED' ? 'PUBLISHED' : ['BLOCKED', 'DISABLED'].includes(result?.status) ? 'PUBLISHING_BLOCKED' : result?.status === 'FAILED' ? 'PUBLISHING_FAILED' : 'PUBLISHING', reasonCode: result?.reasonCode ?? result?.status?.toLowerCase(), updatedAt: new Date() } }).catch(() => {});
         console.info('Automatic review publishing execution completed', { jobId: job.id, operationId: String(job.data.operationId), workspace: String(job.data.workspace), status: result?.status, reasonCode: result?.reasonCode });
         return result;
       }

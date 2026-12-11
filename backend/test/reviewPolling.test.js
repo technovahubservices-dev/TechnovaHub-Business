@@ -3,7 +3,7 @@ import test from 'node:test';
 import { configureReviewPolling, pollingEnabled, pollingIntervalMs } from '../services/reviewPollingScheduler.js';
 import { reviewProcessingJobId, automaticPublishingJobId, reviewSyncJobId } from '../services/jobQueue.js';
 import GoogleLocationLink from '../models/GoogleLocationLink.js';
-import { buildGoogleReviewValues, discoverPollableLocations, reviewSyncSkipReason } from '../services/backgroundReviewSyncService.js';
+import { buildGoogleReviewValues, discoverPollableLocations, isValidGoogleReviewsPage, reviewSyncSkipReason } from '../services/backgroundReviewSyncService.js';
 import { ReviewSyncLockError } from '../services/reviewSyncLockService.js';
 import { enqueueReviewSync, getJobQueueCounts, getReviewPollingSchedulerMetadata, reviewSyncJobPayload, sanitizeJobError } from '../services/jobQueue.js';
 
@@ -108,6 +108,14 @@ test('background review mapping propagates account and location from the sync ta
   assert.equal(values.locationId, 'location-1');
   assert.equal(values.rating, 5);
   assert.equal(values.googleConnection, 'connection-1');
+});
+
+test('background review sync distinguishes an empty page from a malformed provider response', () => {
+  assert.equal(isValidGoogleReviewsPage({}), true);
+  assert.equal(isValidGoogleReviewsPage({ reviews: [] }), true);
+  assert.equal(isValidGoogleReviewsPage({ reviews: null }), false);
+  assert.equal(isValidGoogleReviewsPage({ reviews: 'not-an-array' }), false);
+  assert.equal(isValidGoogleReviewsPage({ nextPageToken: 42 }), false);
 });
 
 test('review sync enqueue deduplicates active jobs and recreates terminal jobs', async () => {

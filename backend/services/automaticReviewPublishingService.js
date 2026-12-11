@@ -18,13 +18,47 @@ export class AutomaticReviewPublishingError extends Error {
 }
 
 const safeProviderCode = (error) => {
-  const status = Number(error?.response?.status ?? error?.status);
+  const status = providerDiagnostics(error).status;
   if (status === 401 || status === 403) return 'reauthorization_required';
   if (status === 429) return 'rate_limited';
   if (status >= 500) return 'provider_unavailable';
   if (error?.code === 'ECONNABORTED' || error?.code === 'ETIMEDOUT') return 'provider_timeout';
   return 'provider_failed';
 };
+
+const sanitizeMessage = (value) => String(value ?? '')
+  .replace(/https?:\/\/[^\s]+/gi, '[endpoint]')
+  .replace(/bearer\s+[^\s]+/gi, 'Bearer [redacted]')
+  .replace(/(token|secret|password|credential)\s*[:=]\s*[^\s,;]+/gi, '$1=[redacted]')
+  .replace(/[\w.+-]+@[\w.-]+\.[A-Za-z]{2,}/g, '[email]')
+  .replace(/accounts\/[^\s/]+(?:\/locations\/[^\s/]+)?/gi, '[resource]')
+  .slice(0, 240);
+
+function providerDiagnostics(error) {
+  let current = error;
+  const seen = new Set();
+  for (let depth = 0; current && depth < 5 && !seen.has(current); depth += 1) {
+    seen.add(current);
+    if (current.response) {
+      const body = current.response.data?.error ?? current.response.data?.errors?.[0] ?? current.response.data;
+      return {
+        status: Number(current.response.status ?? current.status) || undefined,
+        code: body?.status ?? body?.reason ?? body?.code ?? current.code,
+        message: sanitizeMessage(body?.message ?? current.message),
+      };
+    }
+    current = current.cause;
+  }
+  return { status: Number(error?.status) || undefined, code: error?.code, message: sanitizeMessage(error?.message) };
+}
+
+async function markOperation(operation, workspaceId, status, errorCode, extra = {}) {
+  if (!operation?._id) return;
+  await AutomaticReviewPublishingOperation.updateOne(
+    { _id: operation._id, workspace: workspaceId, status: { $in: ['ELIGIBILITY_CHECK', 'READY', 'RESERVED', 'FAILED', 'BLOCKED', 'DISABLED'] } },
+    { $set: { status, errorCode, completedAt: new Date(), ...extra }, $unset: { reservationToken: 1, reservationExpiresAt: 1 } },
+  );
+}
 // A reply write is not safely repeatable after authorization, validation or
 // provider errors. Only an explicit rate-limit response is retried; timeouts
 // and 5xx responses remain UNCERTAIN and must be reconciled first.
@@ -34,14 +68,26 @@ export const MAX_PUBLICATION_ATTEMPTS = 3;
 const operationUpdate = async (operation, filter, update) => AutomaticReviewPublishingOperation.updateOne({ _id: operation._id, owner: operation.owner, reservationToken: operation.reservationToken, status: 'RESERVED', ...filter }, update);
 
 export async function publishAutomaticReviewReply({ operationId, workspaceId, userId, connectionService, reviews = googleReviewsClient, now = new Date() }) {
-  if (!automaticPublishingEnabled()) { console.info('Automatic review publishing disabled by server gate', { workspace: String(workspaceId), operationId: String(operationId), reasonCode: 'publishing_disabled' }); return { status: 'DISABLED', reasonCode: 'publishing_disabled' }; }
   if (!mongoose.isObjectIdOrHexString(workspaceId) || !mongoose.isObjectIdOrHexString(operationId)) throw new AutomaticReviewPublishingError('invalid_operation', 'The publishing operation is invalid.', 400);
 
   const operation = await AutomaticReviewPublishingOperation.findOne({ _id: operationId, workspace: workspaceId }).lean();
   if (!operation) throw new AutomaticReviewPublishingError('operation_not_found', 'The publishing operation was not found.', 404);
-  if (!singleReviewTestAllows(operation.reviewId, process.env, now.getTime()) || (process.env.AUTOMATIC_REVIEW_PUBLISH_SINGLE_WORKSPACE_ID && String(operation.workspace) !== String(process.env.AUTOMATIC_REVIEW_PUBLISH_SINGLE_WORKSPACE_ID))) { console.info('Automatic review publishing blocked by test fence', { workspace: String(workspaceId), operationId: String(operationId), reviewId: String(operation.reviewId), reasonCode: 'single_review_test_fence' }); return { status: 'BLOCKED', reasonCode: 'single_review_test_fence' }; }
   if (['PUBLISHED', 'UNCERTAIN'].includes(operation.status)) return { status: operation.status, operationId: operation._id };
-  if (Number(operation.attemptCount ?? 0) >= MAX_PUBLICATION_ATTEMPTS) return { status: 'FAILED', reasonCode: 'retry_exhausted', operationId: operation._id };
+  if (!automaticPublishingEnabled()) {
+    await markOperation(operation, workspaceId, 'DISABLED', 'publishing_disabled');
+    console.info('Automatic review publishing disabled by server gate', { workspace: String(workspaceId), operationId: String(operationId), reasonCode: 'publishing_disabled' });
+    return { status: 'DISABLED', reasonCode: 'publishing_disabled', operationId: operation._id };
+  }
+  if (!singleReviewTestAllows(operation.reviewId, process.env, now.getTime()) || (process.env.AUTOMATIC_REVIEW_PUBLISH_SINGLE_WORKSPACE_ID && String(operation.workspace) !== String(process.env.AUTOMATIC_REVIEW_PUBLISH_SINGLE_WORKSPACE_ID))) {
+    await markOperation(operation, workspaceId, 'BLOCKED', 'single_review_test_fence');
+    console.info('Automatic review publishing blocked by test fence', { workspace: String(workspaceId), operationId: String(operationId), reviewId: String(operation.reviewId), reasonCode: 'single_review_test_fence' });
+    return { status: 'BLOCKED', reasonCode: 'single_review_test_fence', operationId: operation._id };
+  }
+  if (Number(operation.attemptCount ?? 0) >= MAX_PUBLICATION_ATTEMPTS) {
+    await markOperation(operation, workspaceId, 'FAILED', 'retry_exhausted');
+    await ReviewReplyDraft.updateOne({ _id: operation.draft, workspace: workspaceId, status: { $in: ['GENERATED', 'APPROVED'] } }, { $set: { status: 'FAILED', failureCode: 'retry_exhausted' } });
+    return { status: 'FAILED', reasonCode: 'retry_exhausted', operationId: operation._id };
+  }
   const reviewLookup = mongoose.isObjectIdOrHexString(operation.reviewId)
     ? { workspace: workspaceId, accountId: operation.accountId, locationId: operation.locationId, $or: [{ reviewId: operation.reviewId }, { _id: operation.reviewId }] }
     : { reviewId: operation.reviewId, workspace: workspaceId, accountId: operation.accountId, locationId: operation.locationId };
@@ -60,8 +106,9 @@ export async function publishAutomaticReviewReply({ operationId, workspaceId, us
   const link = review ? await GoogleLocationLink.findOne({ workspace: workspaceId, googleConnection: operation.googleConnection, accountResource: `accounts/${review.accountId}`, locationResource: `accounts/${review.accountId}/locations/${review.locationId}`, status: 'linked' }).lean() : null;
   const decision = evaluateAutomaticPublishingEligibility({ workspaceId, workspace, connection, link, review, draft: resolvedDraft, settings, allowGenerated: true });
   if (!decision.eligible) {
+    await markOperation(operation, workspaceId, 'BLOCKED', decision.reasonCode);
     console.info('Automatic review publishing blocked by eligibility', { workspace: String(workspaceId), operationId: String(operationId), reviewId: String(reviewId), reasonCode: decision.reasonCode });
-    return { status: 'BLOCKED', reasonCode: decision.reasonCode };
+    return { status: 'BLOCKED', reasonCode: decision.reasonCode, operationId: operation._id };
   }
   const owner = `automatic-worker:${randomUUID()}`;
   if (String(operation.reviewId) !== String(reviewId)) {
@@ -74,10 +121,10 @@ export async function publishAutomaticReviewReply({ operationId, workspaceId, us
   }
   const reserved = await reserveAutomaticPublishingOperation({ workspace: workspaceId, googleConnection: operation.googleConnection, accountId: operation.accountId, locationId: operation.locationId, reviewId, draft: operation.draft, policyVersion: operation.policyVersion ?? 'v1', consentVersion: settings.consentVersion, initiatedBy: userId ?? 'automatic-worker', lastAttemptAt: now }, { owner, incrementAttempt: true });
   if (!reserved) return { status: 'DUPLICATE', reasonCode: 'operation_reserved' };
-  if (!connectionService?.withAccessToken) throw new AutomaticReviewPublishingError('connection_unavailable', 'The Google connection is unavailable.', 409);
   const parent = `accounts/${review.accountId}/locations/${review.locationId}`;
-  const replyText = resolvedDraft.editedReply || resolvedDraft.generatedReply;
   try {
+    if (!connectionService?.withAccessToken) throw new AutomaticReviewPublishingError('connection_unavailable', 'The Google connection is unavailable.', 409);
+    const replyText = resolvedDraft.editedReply || resolvedDraft.generatedReply;
     const result = await connectionService.withAccessToken(connection.user, async (token) => {
       const current = await reviews.get(token, parent, reviewId);
       if (current?.name !== `${parent}/reviews/${reviewId}`) throw new AutomaticReviewPublishingError('review_mismatch', 'The review does not belong to the linked location.', 409);
@@ -92,12 +139,15 @@ export async function publishAutomaticReviewReply({ operationId, workspaceId, us
     void notifySafely({ workspace: workspaceId, recipient: userId ?? workspace.owner, type: 'REVIEW', title: 'AI review reply published', message: 'An eligible review reply was published automatically.', relatedResourceType: 'review_reply_draft', relatedResourceId: String(resolvedDraft._id) }).catch(() => {});
     return { status: 'PUBLISHED', operationId: operation._id, draftId: resolvedDraft._id };
   } catch (error) {
+    const diagnostics = providerDiagnostics(error);
     const code = error instanceof AutomaticReviewPublishingError ? error.code : safeProviderCode(error);
     const uncertain = code === 'provider_timeout' || code === 'provider_unavailable' || error?.code === 'ECONNRESET' || error?.code === 'EPIPE';
-    const safeRetry = !uncertain && confirmedSafeToRetry(code, error?.response?.status ?? error?.status);
-    const providerStatus = Number(error?.response?.status ?? error?.status) || undefined;
+    const safeRetry = !uncertain && confirmedSafeToRetry(code, diagnostics.status) && Number(reserved.attemptCount ?? 0) < MAX_PUBLICATION_ATTEMPTS;
+    const providerStatus = diagnostics.status;
+    const providerCode = diagnostics.code ?? error?.code;
     const retryDecision = uncertain ? 'reconcile' : safeRetry ? 'retry' : 'stop';
-    await operationUpdate(reserved, {}, { $set: { status: uncertain ? 'UNCERTAIN' : 'FAILED', errorCode: code, completedAt: now, providerStatus, providerCode: error?.code }, $push: { attemptHistory: { attempt: reserved.attemptCount, at: now, status: uncertain ? 'UNCERTAIN' : 'FAILED', code, providerStatus, retryDecision } }, $unset: { reservationToken: 1, reservationExpiresAt: 1 } });
+    await operationUpdate(reserved, {}, { $set: { status: uncertain ? 'UNCERTAIN' : 'FAILED', errorCode: code, completedAt: now, providerStatus, providerCode, providerMessage: diagnostics.message }, $push: { attemptHistory: { attempt: reserved.attemptCount, at: now, status: uncertain ? 'UNCERTAIN' : 'FAILED', code, providerStatus, retryDecision } }, $unset: { reservationToken: 1, reservationExpiresAt: 1 } });
+    console.warn('Automatic review publishing failed', { operationId: String(operation._id), workspace: String(workspaceId), attempt: reserved.attemptCount, providerStatus, providerCode, providerMessage: diagnostics.message, failureCategory: code, retryDecision });
     if (!safeRetry) await ReviewReplyDraft.updateOne({ _id: resolvedDraft._id, workspace: workspaceId, status: { $in: ['GENERATED', 'APPROVED'] } }, { $set: { status: 'FAILED', failureCode: code } });
     if (error instanceof AutomaticReviewPublishingError) throw error;
     throw Object.assign(new AutomaticReviewPublishingError(code, 'Google did not confirm the automatic reply.', 502), { safeRetry });

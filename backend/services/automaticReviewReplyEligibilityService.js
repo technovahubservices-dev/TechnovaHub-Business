@@ -26,7 +26,8 @@ export async function reserveAutomaticPublishingOperation(identity, { owner = ra
   const key = operationKey(identity); const now = new Date();
   const update = { $set: { ...identity, operationKey: key, owner, reservationToken: randomUUID(), reservationExpiresAt: new Date(now.getTime() + ttlMs), status: 'RESERVED' } };
   if (incrementAttempt) update.$inc = { attemptCount: 1 };
-  try { return await AutomaticReviewPublishingOperation.findOneAndUpdate({ operationKey: key, $or: [{ status: { $in: ['ELIGIBILITY_CHECK', 'READY', 'BLOCKED', 'DISABLED', 'FAILED'] } }, { status: 'RESERVED', reservationExpiresAt: { $lte: now } }] }, update, { upsert: true, returnDocument: 'after', setDefaultsOnInsert: true, runValidators: true }).lean(); }
+  const statuses = incrementAttempt ? ['ELIGIBILITY_CHECK', 'READY', 'BLOCKED', 'DISABLED', 'FAILED'] : ['ELIGIBILITY_CHECK', 'READY'];
+  try { return await AutomaticReviewPublishingOperation.findOneAndUpdate({ operationKey: key, $or: [{ status: { $in: statuses } }, { status: 'RESERVED', reservationExpiresAt: { $lte: now } }] }, update, { upsert: true, returnDocument: 'after', setDefaultsOnInsert: true, runValidators: true }).lean(); }
   catch (error) { if (error?.code === 11000) return null; throw error; }
 }
 export async function recordPublishingDisabled(identity) {

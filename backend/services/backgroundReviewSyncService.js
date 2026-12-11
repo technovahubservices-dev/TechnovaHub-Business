@@ -12,13 +12,16 @@ import WorkspaceAISettings from '../models/WorkspaceAISettings.js';
 import { normalizeGoogleRating } from './googleReviewRating.js';
 
 const safeCode = (error) => {
-  const status = error?.response?.status;
+  const status = Number(error?.response?.status ?? error?.cause?.response?.status ?? error?.status);
   if (status === 429) return 'rate_limited';
   if (status === 401 || status === 403) return 'reauthorization_required';
   if (status >= 500) return 'provider_unavailable';
   return 'sync_failed';
 };
 export const reviewSyncSkipReason = (error) => error instanceof ReviewSyncLockError ? 'sync_already_running' : undefined;
+export function isValidGoogleReviewsPage(page) {
+  return Boolean(page && typeof page === 'object' && !Array.isArray(page) && (page.reviews === undefined || Array.isArray(page.reviews)) && (page.nextPageToken === undefined || typeof page.nextPageToken === 'string'));
+}
 
 export async function discoverPollableLocations() {
   const links = await GoogleLocationLink.find({ status: 'linked' }).select('workspace googleConnection accountResource locationResource').lean();
@@ -120,9 +123,13 @@ export async function synchronizeLinkedLocation({ target, connection, reviews = 
       do {
         if (leaseLost || !await renewLock({ ...lockTarget, owner: lock.owner })) throw Object.assign(new Error('Review synchronization lock lease was lost.'), { code: 'sync_lock_lease_lost' });
         const page = await reviews.list(token, `accounts/${target.accountId}/locations/${target.locationId}`, { pageSize: 50, pageToken, orderBy: 'updateTime desc' });
+        if (!isValidGoogleReviewsPage(page)) {
+          throw Object.assign(new Error('Unexpected Google reviews response shape.'), { code: 'unexpected_response_shape' });
+        }
         for (const item of page.reviews ?? []) {
           const reviewId = item.name?.split('/').at(-1);
-          if (!reviewId) continue;
+          const expectedPrefix = `accounts/${target.accountId}/locations/${target.locationId}/reviews/`;
+          if (!reviewId || typeof item.name !== 'string' || !item.name.startsWith(expectedPrefix)) continue;
           counts.totalFetched += 1;
           const values = buildGoogleReviewValues({ target, connectionId: target.connectionId, item, reviewId });
           const existing = await GoogleReview.findOne({ workspace: target.workspace, accountId: target.accountId, locationId: target.locationId, reviewId }).lean();
