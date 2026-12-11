@@ -20,6 +20,11 @@ const safeCode = (error) => {
   return 'sync_failed';
 };
 export const reviewSyncSkipReason = (error) => error instanceof ReviewSyncLockError ? 'sync_already_running' : undefined;
+export function reviewSyncRecoveryDecision({ emptyResponsePage = false, totalFetched = 0, skippedReviewCount = 0 } = {}) {
+  if (emptyResponsePage) return { shouldQueue: false, diagnosticCode: 'google_empty_response_unconfirmed' };
+  if (totalFetched === 0) return { shouldQueue: true, diagnosticCode: skippedReviewCount ? 'google_reviews_location_mismatch' : 'google_zero_reviews' };
+  return { shouldQueue: true };
+}
 export function normalizeGoogleReviewsResponse(response) {
   const providerMeta = response?.__providerMeta ?? {};
   const isAxiosWrapper = response && typeof response === 'object' && !Array.isArray(response)
@@ -33,6 +38,7 @@ export function normalizeGoogleReviewsResponse(response) {
       contentType: response?.headers?.['content-type'] ?? response?.headers?.get?.('content-type') ?? providerMeta.contentType ?? null,
       responseKeys: Object.keys(response ?? {}).slice(0, 12),
       nestedKeys: Object.keys((isAxiosWrapper ? response.data : response?.data) ?? {}).slice(0, 12),
+      emptyResponse: Boolean(page && typeof page === 'object' && !Array.isArray(page) && Object.keys(page).length === 0),
     },
   };
 }
@@ -132,6 +138,7 @@ export async function synchronizeLinkedLocation({ target, connection, reviews = 
   const counts = { totalFetched: 0, createdCount: 0, updatedCount: 0, unchangedCount: 0 };
   let pagesFetched = 0;
   let skippedReviewCount = 0;
+  let emptyResponsePage = false;
   let leaseLost = false;
   const heartbeat = setInterval(() => { renewLock({ ...lockTarget, owner: lock.owner }).then((renewed) => { if (!renewed) leaseLost = true; }).catch(() => { leaseLost = true; }); }, 60_000);
   let history;
@@ -175,6 +182,7 @@ export async function synchronizeLinkedLocation({ target, connection, reviews = 
           throw Object.assign(new Error('Unexpected Google reviews response shape.'), { code: 'unexpected_response_shape' });
         }
         pagesFetched += 1;
+        emptyResponsePage ||= diagnostics.emptyResponse === true;
         console.info('Review sync provider page received', {
           workspace: String(target.workspace),
           accountId: String(target.accountId),
@@ -185,6 +193,7 @@ export async function synchronizeLinkedLocation({ target, connection, reviews = 
           nestedKeys: diagnostics.nestedKeys,
           status: diagnostics.status,
           contentType: diagnostics.contentType,
+          emptyResponse: diagnostics.emptyResponse,
           hasNextPageToken: Boolean(page.nextPageToken),
         });
         for (const item of page.reviews ?? []) {
@@ -204,8 +213,9 @@ export async function synchronizeLinkedLocation({ target, connection, reviews = 
     if (result.connectionStatus) { await finalize(counts.totalFetched ? 'PARTIAL' : 'FAILED', result.connectionStatus, false); return { status: counts.totalFetched ? 'PARTIAL' : 'FAILED', code: result.connectionStatus, ...counts }; }
     if (result.providerError) { const code = safeCode(result.providerError); await finalize(counts.totalFetched ? 'PARTIAL' : 'FAILED', code, false); return { status: counts.totalFetched ? 'PARTIAL' : 'FAILED', code, ...counts }; }
     await finalize('SUCCESS', undefined, true);
-    await queueSyncedReviewDrafts({ ...target, totalFetched: counts.totalFetched });
-    return { status: 'SUCCESS', ...counts, pagesFetched, skippedReviewCount, ...(counts.totalFetched === 0 ? { diagnosticCode: skippedReviewCount ? 'google_reviews_location_mismatch' : 'google_zero_reviews' } : {}) };
+    const recovery = reviewSyncRecoveryDecision({ emptyResponsePage, totalFetched: counts.totalFetched, skippedReviewCount });
+    if (recovery.shouldQueue) await queueSyncedReviewDrafts({ ...target, totalFetched: counts.totalFetched });
+    return { status: 'SUCCESS', ...counts, pagesFetched, skippedReviewCount, ...(recovery.diagnosticCode ? { diagnosticCode: recovery.diagnosticCode } : {}) };
   } catch (error) {
     const code = safeCode(error); const status = counts.totalFetched ? 'PARTIAL' : 'FAILED';
     await finalize(status, code, false);

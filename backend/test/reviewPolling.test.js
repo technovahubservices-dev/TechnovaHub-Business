@@ -3,7 +3,7 @@ import test from 'node:test';
 import { configureReviewPolling, pollingEnabled, pollingIntervalMs } from '../services/reviewPollingScheduler.js';
 import { reviewProcessingJobId, automaticPublishingJobId, reviewSyncJobId } from '../services/jobQueue.js';
 import GoogleLocationLink from '../models/GoogleLocationLink.js';
-import { buildGoogleReviewValues, discoverPollableLocations, isValidGoogleReviewsPage, normalizeGoogleReviewsResponse, reviewSyncSkipReason } from '../services/backgroundReviewSyncService.js';
+import { buildGoogleReviewValues, discoverPollableLocations, isValidGoogleReviewsPage, normalizeGoogleReviewsResponse, reviewSyncRecoveryDecision, reviewSyncSkipReason } from '../services/backgroundReviewSyncService.js';
 import { ReviewSyncLockError } from '../services/reviewSyncLockService.js';
 import { enqueueReviewSync, getJobQueueCounts, getReviewPollingSchedulerMetadata, reviewSyncJobPayload, sanitizeJobError } from '../services/jobQueue.js';
 
@@ -133,9 +133,36 @@ test('Google review response normalization handles provider data, Axios wrappers
   assert.equal(wrapped.diagnostics.contentType, 'application/json');
   const empty = normalizeGoogleReviewsResponse({ status: 200, data: {} });
   assert.deepEqual(empty.page, {});
+  assert.equal(empty.diagnostics.emptyResponse, true);
   assert.equal(isValidGoogleReviewsPage(empty.page), true);
+  const explicitEmpty = normalizeGoogleReviewsResponse({ status: 200, data: { reviews: [] } });
+  assert.equal(explicitEmpty.diagnostics.emptyResponse, false);
+  assert.equal(reviewSyncRecoveryDecision({ totalFetched: explicitEmpty.page.reviews.length }).shouldQueue, true);
+  const explicitTotal = normalizeGoogleReviewsResponse({ status: 200, data: { totalSize: 0 } });
+  assert.equal(explicitTotal.diagnostics.emptyResponse, false);
+  assert.equal(reviewSyncRecoveryDecision({ totalFetched: 0 }).shouldQueue, true);
   const malformed = normalizeGoogleReviewsResponse({ status: 200, data: { payload: { reviews: [] } } });
   assert.equal(isValidGoogleReviewsPage(malformed.page), false);
+});
+
+test('review recovery distinguishes ambiguous empty pages from explicit empty and valid pages', () => {
+  assert.deepEqual(reviewSyncRecoveryDecision({ emptyResponsePage: true }), {
+    shouldQueue: false,
+    diagnosticCode: 'google_empty_response_unconfirmed',
+  });
+  assert.deepEqual(reviewSyncRecoveryDecision({ totalFetched: 0 }), {
+    shouldQueue: true,
+    diagnosticCode: 'google_zero_reviews',
+  });
+  assert.deepEqual(reviewSyncRecoveryDecision({ totalFetched: 0, skippedReviewCount: 2 }), {
+    shouldQueue: true,
+    diagnosticCode: 'google_reviews_location_mismatch',
+  });
+  assert.deepEqual(reviewSyncRecoveryDecision({ totalFetched: 4 }), { shouldQueue: true });
+  assert.deepEqual(reviewSyncRecoveryDecision({ emptyResponsePage: true, totalFetched: 4 }), {
+    shouldQueue: false,
+    diagnosticCode: 'google_empty_response_unconfirmed',
+  });
 });
 
 test('review sync enqueue deduplicates active jobs and recreates terminal jobs', async () => {
