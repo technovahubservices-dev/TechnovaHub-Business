@@ -32,7 +32,21 @@ function responseShape(data) {
   };
 }
 
-function responseMetadata(response, context, startedAt) {
+function sanitizedRequestMetadata({ method, resource, options }) {
+  const params = options?.params && typeof options.params === 'object' ? options.params : {};
+  return {
+    apiVersion: 'v4',
+    method,
+    endpoint: baseUrl + resource,
+    query: {
+      pageSize: Number.isSafeInteger(Number(params.pageSize)) ? Number(params.pageSize) : undefined,
+      orderBy: typeof params.orderBy === 'string' ? params.orderBy.slice(0, 32) : undefined,
+      hasPageToken: typeof params.pageToken === 'string' && params.pageToken.length > 0,
+    },
+  };
+}
+
+function responseMetadata(response, context, startedAt, request) {
   const data = response?.data;
   const rawBody = response?.body;
   const rawBodyByteLength = typeof rawBody === 'string' ? Buffer.byteLength(rawBody) : Buffer.isBuffer(rawBody) ? rawBody.byteLength : null;
@@ -43,6 +57,7 @@ function responseMetadata(response, context, startedAt) {
     rawBodyByteLength,
     headers: safeHeaders(response?.headers),
     elapsedMs: Date.now() - startedAt,
+    ...request,
     scope: context ? {
       workspace: context.workspace == null ? undefined : String(context.workspace),
       connectionId: context.connectionId == null ? undefined : String(context.connectionId),
@@ -60,13 +75,14 @@ function attachMetadata(data, metadata) {
 
 export async function googleBusinessV4Request(token, method, resource, options = {}, context) {
   const startedAt = Date.now();
+  const requestMetadata = sanitizedRequestMetadata({ method, resource, options });
   try {
     const response = await authorization(token).request({
       url: baseUrl + resource, method, timeout: 7_000, retry: false, redirect: 'error', ...options,
     });
-    return attachMetadata(response.data, responseMetadata(response, context, startedAt));
+    return attachMetadata(response.data, responseMetadata(response, context, startedAt, requestMetadata));
   } catch (error) {
-    try { Object.defineProperty(error, 'googleProviderMeta', { value: responseMetadata(error?.response, context, startedAt), enumerable: false, configurable: true }); } catch { /* immutable error */ }
+    try { Object.defineProperty(error, 'googleProviderMeta', { value: responseMetadata(error?.response, context, startedAt, requestMetadata), enumerable: false, configurable: true }); } catch { /* immutable error */ }
     throw error;
   }
 }

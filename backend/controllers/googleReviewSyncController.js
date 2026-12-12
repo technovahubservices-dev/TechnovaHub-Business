@@ -7,10 +7,11 @@ import { notifySafely } from '../services/notificationService.js';
 import { googleReviewsClient } from '../services/googleReviewsClient.js';
 import { normalizeGoogleRating } from '../services/googleReviewRating.js';
 import { queueSyncedReviewDrafts } from '../services/reviewReplyBackfillService.js';
-import { isValidGoogleReviewsPage, normalizeGoogleReviewsResponse } from '../services/backgroundReviewSyncService.js';
+import { isValidGoogleReviewsPage, normalizeGoogleReviewsResponse, reviewSyncDiagnosticsForLog } from '../services/backgroundReviewSyncService.js';
 const validPart = (value) => /^[A-Za-z0-9_-]{1,128}$/.test(value ?? '');
 export { normalizeGoogleRating } from '../services/googleReviewRating.js';
 const errorCode = (error) => {
+  if (error?.code === 'google_empty_response_unconfirmed') return error.code;
   if (error?.code === 'unexpected_response_shape') return error.code;
   const status = error?.response?.status;
   if (status === 429) return 'rate_limited';
@@ -22,12 +23,20 @@ const errorCode = (error) => {
 function safeProviderDiagnostics(error) {
   const response = error?.response ?? error?.cause?.response;
   const details = response?.data?.error ?? response?.data?.errors?.[0] ?? error?.errors?.[0];
+  const providerMeta = error?.googleProviderMeta ?? {};
   const statusValue = response?.status ?? error?.status ?? (typeof details?.code === 'number' ? details.code : undefined);
   const numericStatus = Number(statusValue);
   const providerStatus = Number.isInteger(numericStatus) ? numericStatus : undefined;
   const providerCode = [details?.status, details?.reason, details?.code, error?.code]
     .find((value) => (typeof value === 'string' && value.trim()) || typeof value === 'number');
-  return { ...(providerStatus === undefined ? {} : { providerStatus }), ...(providerCode === undefined ? {} : { providerCode: String(providerCode) }) };
+  return {
+    ...(providerStatus === undefined ? {} : { providerStatus }),
+    ...(providerCode === undefined ? {} : { providerCode: String(providerCode) }),
+    ...(providerMeta.apiVersion ? { providerApiVersion: providerMeta.apiVersion } : {}),
+    ...(providerMeta.endpoint ? { providerEndpoint: providerMeta.endpoint } : {}),
+    ...(providerMeta.query ? { providerRequest: providerMeta.query } : {}),
+    ...(providerMeta.headers ? { providerHeaders: providerMeta.headers } : {}),
+  };
 }
 const safeErrorMessage = (error) => String(error?.message ?? 'provider request failed')
   .replace(/https?:\/\/[^\s]+/gi, '[endpoint]')
@@ -89,8 +98,9 @@ export function createGoogleReviewSyncController(connection, reviews = googleRev
           const normalized = normalizeGoogleReviewsResponse(page);
           page = normalized.page;
           if (!isValidGoogleReviewsPage(page)) {
-            console.warn('Review sync provider response shape rejected', { workspace: String(workspace), accountId: String(accountId), locationId: String(locationId), status: normalized.diagnostics.status, contentType: normalized.diagnostics.contentType, responseKeys: normalized.diagnostics.responseKeys, nestedKeys: normalized.diagnostics.nestedKeys });
-            throw Object.assign(new Error('Unexpected Google reviews response shape.'), { code: 'unexpected_response_shape' });
+            const responseCode = normalized.diagnostics.emptyResponse ? 'google_empty_response_unconfirmed' : 'unexpected_response_shape';
+            console.warn('Review sync provider response shape rejected', { workspace: String(workspace), accountId: String(accountId), locationId: String(locationId), status: normalized.diagnostics.status, contentType: normalized.diagnostics.contentType, responseKeys: normalized.diagnostics.responseKeys, nestedKeys: normalized.diagnostics.nestedKeys, ...reviewSyncDiagnosticsForLog(normalized.diagnostics) });
+            throw Object.assign(new Error(normalized.diagnostics.emptyResponse ? 'Google returned an ambiguous empty review response.' : 'Unexpected Google reviews response shape.'), { code: responseCode });
           }
           pages += 1;
           providerReviewCount += page.reviews?.length ?? 0;

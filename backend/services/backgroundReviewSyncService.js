@@ -12,6 +12,7 @@ import WorkspaceAISettings from '../models/WorkspaceAISettings.js';
 import { normalizeGoogleRating } from './googleReviewRating.js';
 
 const safeCode = (error) => {
+  if (error?.code === 'google_empty_response_unconfirmed') return error.code;
   if (error?.code === 'unexpected_response_shape') return error.code;
   const status = Number(error?.response?.status ?? error?.cause?.response?.status ?? error?.status);
   if (status === 429) return 'rate_limited';
@@ -46,6 +47,9 @@ export function normalizeGoogleReviewsResponse(response) {
       headers: providerMeta.headers ?? {},
       elapsedMs: providerMeta.elapsedMs,
       scope: providerMeta.scope,
+      apiVersion: providerMeta.apiVersion,
+      endpoint: providerMeta.endpoint,
+      query: providerMeta.query,
       emptyResponse: Boolean(page && typeof page === 'object' && !Array.isArray(page) && Object.keys(page).length === 0),
     },
   };
@@ -60,6 +64,9 @@ export function reviewSyncDiagnosticsForLog(diagnostics = {}) {
     responseHeaders: diagnostics.headers ?? {},
     providerElapsedMs: diagnostics.elapsedMs,
     diagnosticScope: diagnostics.scope,
+    ...(diagnostics.apiVersion ? { providerApiVersion: diagnostics.apiVersion } : {}),
+    ...(diagnostics.endpoint ? { providerEndpoint: diagnostics.endpoint } : {}),
+    ...(diagnostics.query ? { providerRequest: diagnostics.query } : {}),
   };
 }
 function providerResponseDiagnostics(error) {
@@ -202,6 +209,7 @@ export async function synchronizeLinkedLocation({ target, connection, reviews = 
         }
         const { page, diagnostics } = normalizeGoogleReviewsResponse(providerResponse);
         if (!isValidGoogleReviewsPage(page)) {
+          const responseCode = diagnostics.emptyResponse ? 'google_empty_response_unconfirmed' : 'unexpected_response_shape';
           console.warn('Review sync provider response shape rejected', {
             workspace: String(target.workspace),
             accountId: String(target.accountId),
@@ -212,7 +220,7 @@ export async function synchronizeLinkedLocation({ target, connection, reviews = 
             nestedKeys: diagnostics.nestedKeys,
             ...reviewSyncDiagnosticsForLog(diagnostics),
           });
-          throw Object.assign(new Error('Unexpected Google reviews response shape.'), { code: 'unexpected_response_shape' });
+          throw Object.assign(new Error(diagnostics.emptyResponse ? 'Google returned an ambiguous empty review response.' : 'Unexpected Google reviews response shape.'), { code: responseCode });
         }
         pagesFetched += 1;
         emptyResponsePage ||= diagnostics.emptyResponse === true;

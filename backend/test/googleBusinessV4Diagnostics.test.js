@@ -76,6 +76,10 @@ test('v4 client attaches sanitized metadata for a review response', async (t) =>
   assert.equal(meta.nestedKeys.length, 0);
   assert.equal(meta.rawBodyByteLength, null);
   assert.equal(meta.serializedResponseByteLength, Buffer.byteLength(JSON.stringify(result)));
+  assert.equal(meta.apiVersion, 'v4');
+  assert.equal(meta.method, 'GET');
+  assert.equal(meta.endpoint, 'https://mybusiness.googleapis.com/v4/accounts/a/locations/l/reviews');
+  assert.deepEqual(meta.query, { pageSize: 50, orderBy: undefined, hasPageToken: false });
   assert.equal(meta.headers['x-goog-request-id'], 'trace-123');
   assert.equal(meta.headers.authorization, undefined);
   assert.equal(meta.headers.cookie, undefined);
@@ -94,6 +98,7 @@ test('v4 client records empty and explicit-empty response shapes without changin
   const explicit = await googleBusinessV4Request('token', 'GET', 'accounts/a/locations/l/reviews');
   assert.deepEqual(empty, {});
   assert.equal(empty.__providerMeta.topLevelKeys.length, 0);
+  assert.equal(empty.__providerMeta.apiVersion, 'v4');
   assert.deepEqual(explicit.reviews, []);
   assert.equal(explicit.__providerMeta.responseType, 'object');
   assert.deepEqual(explicit.__providerMeta.headers, {});

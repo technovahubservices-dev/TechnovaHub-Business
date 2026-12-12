@@ -197,7 +197,7 @@ test('sync rejection logger receives provider metadata for an ambiguous empty re
     connection: { withAccessToken: async (_userId, operation) => ({ data: await operation('token') }) },
   });
   assert.equal(provider.mock.callCount(), 1);
-  assert.equal(result.code, 'unexpected_response_shape');
+  assert.equal(result.code, 'google_empty_response_unconfirmed');
   const diagnostic = warnings.find(([message]) => message === 'Review sync provider response shape rejected')?.[1];
   assert.equal(diagnostic.responseType, 'object');
   assert.equal(diagnostic.responseIsNull, false);
@@ -205,6 +205,9 @@ test('sync rejection logger receives provider metadata for an ambiguous empty re
   assert.equal(diagnostic.serializedResponseByteLength, 2);
   assert.equal(diagnostic.rawBodyByteLength, null);
   assert.equal(diagnostic.responseHeaders['x-goog-request-id'], 'trace-ambiguous');
+  assert.equal(diagnostic.providerApiVersion, 'v4');
+  assert.equal(diagnostic.providerEndpoint, 'https://mybusiness.googleapis.com/v4/accounts/a/locations/l/reviews');
+  assert.deepEqual(diagnostic.providerRequest, { pageSize: 50, orderBy: 'updateTime desc', hasPageToken: false });
   assert.ok(Number.isFinite(diagnostic.providerElapsedMs) && diagnostic.providerElapsedMs >= 0);
   assert.deepEqual(diagnostic.diagnosticScope, { workspace: 'w', connectionId: 'c', accountId: 'a', locationId: 'l' });
 });
