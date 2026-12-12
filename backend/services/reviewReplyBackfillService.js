@@ -35,9 +35,16 @@ export function linkedReviewLocation(scope) {
   });
 }
 
-export function reviewGenerationState(review, settings, claim, now = new Date()) {
+export function reviewGenerationState(review, settings, claim, now = new Date(), linkedDraft) {
   const reasonCode = suggestionBlockReason(review, settings);
   if (reasonCode) return { status: 'INELIGIBLE', reasonCode };
+  if (claim?.status === 'SKIPPED' && claim.lastErrorCode === 'duplicate_draft') {
+    if (linkedDraft && String(linkedDraft.reviewId) !== String(review.reviewId)) return { status: 'INCONSISTENT', reasonCode: 'duplicate_draft_reference_mismatch' };
+    if (linkedDraft && activeDraftStatuses.has(linkedDraft.status)) return { status: 'DUPLICATE_DRAFT_GUARDED', reasonCode: 'duplicate_draft' };
+    if (!claim.draft || !linkedDraft) return { status: 'INCONSISTENT', reasonCode: 'duplicate_draft_reference_missing' };
+    // FAILED and REJECTED drafts are intentionally recoverable.
+    if (!['FAILED', 'REJECTED'].includes(linkedDraft.status)) return { status: 'INCONSISTENT', reasonCode: 'duplicate_draft_status_unrecognized' };
+  }
   if (claim?.status === 'PROCESSING' && claim.claimExpiresAt > now) return { status: 'GENERATING' };
   if (claim?.status === 'RECOVERABLE' && claim.nextRetryAt > now) {
     return { status: 'COOLDOWN', reasonCode: claim.lastErrorCode, nextRetryAt: claim.nextRetryAt };
@@ -53,16 +60,19 @@ export async function loadReviewDraftState(scope) {
   const [reviews, drafts, claims, settings] = await Promise.all([
     GoogleReview.find({ ...filter, googleConnection: scope.connectionId }).select('_id reviewId rating reply updateTime').sort('_id').lean(),
     ReviewReplyDraft.find({ ...filter, googleConnection: scope.connectionId }).sort('-createdAt').lean(),
-    ReviewProcessingClaim.find({ ...filter, googleConnection: scope.connectionId, operationVersion: 'v1' }).select('reviewId status claimExpiresAt lastErrorCode nextRetryAt completedAt').lean(),
+    ReviewProcessingClaim.find({ ...filter, googleConnection: scope.connectionId, operationVersion: 'v1' }).select('reviewId status claimExpiresAt lastErrorCode nextRetryAt completedAt draft').lean(),
     WorkspaceAISettings.findOne({ workspace: scope.workspace }).lean(),
   ]);
   // Failed and rejected drafts are recoverable. Active, approved, published and
   // pending drafts remain duplicate guards.
   const drafted = new Set(drafts.filter((draft) => activeDraftStatuses.has(draft.status)).map((draft) => draft.reviewId));
   const claimsByReview = new Map(claims.map((claim) => [claim.reviewId, claim]));
-  const undrafted = reviews.filter((review) => !drafted.has(review.reviewId)).map((review) => ({
-    review, ...reviewGenerationState(review, settings, claimsByReview.get(review.reviewId)),
-  }));
+  const draftsById = new Map(drafts.map((draft) => [String(draft._id), draft]));
+  const undrafted = reviews.filter((review) => !drafted.has(review.reviewId)).map((review) => {
+    const claim = claimsByReview.get(review.reviewId);
+    const linkedDraft = claim?.draft ? draftsById.get(String(claim.draft)) : undefined;
+    return { review, ...reviewGenerationState(review, settings, claim, new Date(), linkedDraft) };
+  });
   return { drafts, undrafted, enabled: settings?.aiDraftGenerationEnabled !== false };
 }
 
@@ -127,6 +137,8 @@ export async function queueSyncedReviewDrafts(scope) {
   console.info('Review draft recovery started', context);
   try {
     const { undrafted, drafts } = await loadReviewDraftState(automaticScope);
+    const inconsistent = undrafted.filter((item) => item.status === 'INCONSISTENT');
+    if (inconsistent.length) console.warn('Review draft recovery found unresolved duplicate-draft references', { ...context, count: inconsistent.length, reviewIds: inconsistent.slice(0, 20).map((item) => String(item.review.reviewId)) });
     const candidates = undrafted.filter((item) => candidate(item, automaticScope));
     console.info('Review draft recovery unanswered reviews discovered', { ...context, withoutDraft: candidates.length });
     if (candidates.length) {
@@ -160,11 +172,14 @@ export async function backfillReviewDrafts(scope, {
   const startedAt = progress.startedAt ? new Date(progress.startedAt) : new Date();
   const { undrafted, enabled } = await loadReviewDraftState(scope);
   if (!enabled) return { status: 'SKIPPED', reasonCode: 'ai_generation_disabled' };
+  const inconsistencies = undrafted.filter((item) => item.status === 'INCONSISTENT');
   const candidates = undrafted.filter((item) => candidate(item, scope, startedAt));
   const counts = {
     startedAt: startedAt.toISOString(),
     generated: progress.generated ?? 0, failed: progress.failed ?? 0, skipped: progress.skipped ?? 0,
     remaining: candidates.length,
+    inconsistentCount: inconsistencies.length,
+    ...(inconsistencies.length ? { inconsistencyReviewIds: inconsistencies.slice(0, 20).map((item) => String(item.review.reviewId)) } : {}),
     reasonCounts: { ...(progress.reasonCounts ?? {}) },
     ...(progress.lastFailureCode ? { lastFailureCode: progress.lastFailureCode } : {}),
   };
@@ -217,7 +232,9 @@ export async function backfillReviewDrafts(scope, {
     if (!otherWork && waiting) return { ...counts, status: 'WAITING', reasonCode: waiting.reasonCode, nextRetryAt: waiting.nextRetryAt };
     return { ...counts, status: 'CONTINUING', nextRetryAt: new Date(Date.now() + 1000) };
   }
-  return { ...counts, status: 'COMPLETED' };
+  return inconsistencies.length
+    ? { ...counts, status: 'INCONSISTENT', reasonCode: 'duplicate_draft_reference_missing' }
+    : { ...counts, status: 'COMPLETED' };
 }
 
 export async function processReviewDraftJob(job, token, { ai, processReview, pause } = {}) {

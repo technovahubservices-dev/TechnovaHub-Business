@@ -111,6 +111,69 @@ test('failed and rejected drafts are recoverable while active drafts remain dupl
   assert.deepEqual(result.reasonCounts, { generated: 2 });
 });
 
+test('duplicate-draft claims with active linked drafts are guarded and not requeued', async (t) => {
+  const review = makeReview('duplicate-active');
+  const drafts = [{ _id: 'active-draft', reviewId: review.reviewId, status: 'PUBLISHED' }];
+  const claims = [{ reviewId: review.reviewId, status: 'SKIPPED', lastErrorCode: 'duplicate_draft', draft: 'active-draft' }];
+  mockStorage(t, [review], drafts, claims);
+  assert.equal(reviewGenerationState(review, null, claims[0], new Date(), drafts[0]).status, 'DUPLICATE_DRAFT_GUARDED');
+  let calls = 0;
+  const state = await loadReviewDraftState(scope);
+  assert.equal(state.undrafted.length, 0);
+  const result = await backfillReviewDrafts(scope, { processReview: async () => { calls += 1; }, pause: async () => {} });
+  assert.equal(result.generated, 0);
+  assert.equal(calls, 0);
+});
+
+test('duplicate-draft claims with failed or rejected linked drafts remain recoverable', async (t) => {
+  for (const status of ['FAILED', 'REJECTED']) {
+    const review = makeReview(`duplicate-${status.toLowerCase()}`);
+    const drafts = [{ _id: `draft-${status}`, reviewId: review.reviewId, status }];
+    const claims = [{ reviewId: review.reviewId, status: 'SKIPPED', lastErrorCode: 'duplicate_draft', draft: `draft-${status}` }];
+    mockStorage(t, [review], drafts, claims);
+    const state = await loadReviewDraftState(scope);
+    assert.equal(state.undrafted[0].status, 'MISSING');
+    let processed = false;
+    const result = await backfillReviewDrafts(scope, { processReview: async () => { processed = true; return { status: 'GENERATED', reasonCode: 'generated' }; }, pause: async () => {} });
+    assert.equal(result.generated, 1);
+    assert.equal(processed, true);
+  }
+});
+
+test('duplicate-draft claims with missing linked drafts become explicit inconsistencies and are not requeued', async (t) => {
+  const review = makeReview('duplicate-missing');
+  const claims = [{ reviewId: review.reviewId, status: 'SKIPPED', lastErrorCode: 'duplicate_draft', draft: 'missing-draft' }];
+  mockStorage(t, [review], [], claims);
+  assert.equal(reviewGenerationState(review, null, claims[0], new Date()).status, 'INCONSISTENT');
+  const state = await loadReviewDraftState(scope);
+  assert.equal(state.undrafted[0].status, 'INCONSISTENT');
+  assert.equal(state.undrafted[0].reasonCode, 'duplicate_draft_reference_missing');
+  let calls = 0;
+  const result = await backfillReviewDrafts(scope, { processReview: async () => { calls += 1; }, pause: async () => {} });
+  assert.equal(result.status, 'INCONSISTENT');
+  assert.equal(result.generated, 0);
+  assert.equal(calls, 0);
+});
+
+test('unrelated skipped claims retain normal missing-review behavior', async (t) => {
+  const review = makeReview('skipped-other');
+  mockStorage(t, [review], [], [{ reviewId: review.reviewId, status: 'SKIPPED', lastErrorCode: 'some_other_reason' }]);
+  const state = await loadReviewDraftState(scope);
+  assert.equal(state.undrafted[0].status, 'MISSING');
+});
+
+test('duplicate-draft claims with an unknown linked draft status are held for investigation', () => {
+  const review = makeReview('duplicate-unknown');
+  const claim = { reviewId: review.reviewId, status: 'SKIPPED', lastErrorCode: 'duplicate_draft', draft: 'unknown-draft' };
+  assert.equal(reviewGenerationState(review, null, claim, new Date(), { _id: 'unknown-draft', status: 'LEGACY' }).status, 'INCONSISTENT');
+});
+
+test('duplicate-draft claims with a draft for another review are held for investigation', () => {
+  const review = makeReview('duplicate-mismatch');
+  const claim = { reviewId: review.reviewId, status: 'SKIPPED', lastErrorCode: 'duplicate_draft', draft: 'other-draft' };
+  assert.equal(reviewGenerationState(review, null, claim, new Date(), { _id: 'other-draft', reviewId: 'different-review', status: 'PUBLISHED' }).reasonCode, 'duplicate_draft_reference_mismatch');
+});
+
 test('backfill records per-review skip reasons and does not leave duplicate skips pending', async (t) => {
   const reviews = [makeReview('blocked')];
   mockStorage(t, reviews, []);
