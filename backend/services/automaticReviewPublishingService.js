@@ -55,7 +55,7 @@ function providerDiagnostics(error) {
 async function markOperation(operation, workspaceId, status, errorCode, extra = {}) {
   if (!operation?._id) return;
   await AutomaticReviewPublishingOperation.updateOne(
-    { _id: operation._id, workspace: workspaceId, status: { $in: ['ELIGIBILITY_CHECK', 'READY', 'RESERVED', 'FAILED', 'BLOCKED', 'DISABLED'] } },
+    { _id: operation._id, workspace: workspaceId, status: { $in: ['ELIGIBILITY_CHECK', 'READY', 'FAILED', 'BLOCKED', 'DISABLED'] } },
     { $set: { status, errorCode, completedAt: new Date(), ...extra }, $unset: { reservationToken: 1, reservationExpiresAt: 1 } },
   );
 }
@@ -87,6 +87,9 @@ export async function publishAutomaticReviewReply({ operationId, workspaceId, us
   const operation = await AutomaticReviewPublishingOperation.findOne({ _id: operationId, workspace: workspaceId }).lean();
   if (!operation) throw new AutomaticReviewPublishingError('operation_not_found', 'The publishing operation was not found.', 404);
   if (['PUBLISHED', 'UNCERTAIN'].includes(operation.status)) return { status: operation.status, operationId: operation._id };
+  if (operation.status === 'RESERVED' && Number(operation.attemptCount) > 0) {
+    return { status: 'DUPLICATE', reasonCode: 'operation_reserved', operationId: operation._id };
+  }
   if (!automaticPublishingEnabled()) {
     await markOperation(operation, workspaceId, 'DISABLED', 'publishing_disabled');
     console.info('Automatic review publishing disabled by server gate', { workspace: String(workspaceId), operationId: String(operationId), reasonCode: 'publishing_disabled' });
@@ -155,7 +158,14 @@ export async function publishAutomaticReviewReply({ operationId, workspaceId, us
     const providerResult = await connectionService.withAccessToken(connection.user, async (token) => {
       const current = await reviews.get(token, parent, reviewId);
       if (current?.name !== `${parent}/reviews/${reviewId}`) throw new AutomaticReviewPublishingError('review_mismatch', 'The review does not belong to the linked location.', 409);
-      if (current.reviewReply?.comment) throw new AutomaticReviewPublishingError('review_already_replied', 'The review already has a reply.', 409);
+      if (current.reviewReply?.comment || current.reviewReply?.reviewReplyState) {
+        throw new AutomaticReviewPublishingError('review_already_replied', 'The review already has a reply.', 409);
+      }
+      const currentSettings = await WorkspaceAISettings.findOne({ workspace: workspaceId }).lean();
+      const currentDecision = evaluateAutomaticPublishingEligibility({ workspaceId, workspace, connection, link, review, draft: resolvedDraft, settings: currentSettings, allowGenerated: true });
+      if (!currentDecision.eligible || currentSettings.consentVersion !== settings.consentVersion) {
+        throw new AutomaticReviewPublishingError('publishing_settings_changed', 'Automatic publishing settings changed before the reply could be sent.', 409);
+      }
       return reviews.updateReply(token, parent, reviewId, replyText);
     }, { workspace: workspaceId, connectionId: String(connection._id) });
     if (providerResult?.connectionStatus) throw new AutomaticReviewPublishingError(providerResult.connectionStatus, 'The Google connection requires attention.', 409);
@@ -168,6 +178,10 @@ export async function publishAutomaticReviewReply({ operationId, workspaceId, us
   } catch (error) {
     const diagnostics = providerDiagnostics(error);
     const code = error instanceof AutomaticReviewPublishingError ? error.code : safeProviderCode(error);
+    if (code === 'publishing_settings_changed') {
+      await operationUpdate(reserved, {}, { $set: { status: 'BLOCKED', errorCode: code, completedAt: now }, $unset: { reservationToken: 1, reservationExpiresAt: 1 } });
+      return { status: 'BLOCKED', reasonCode: code, operationId: operation._id };
+    }
     // A successful PUT whose response does not contain the submitted reply is
     // ambiguous: Google may have applied the write before returning an
     // incomplete response. Preserve the operation for read-only

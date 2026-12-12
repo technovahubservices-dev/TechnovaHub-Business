@@ -39,6 +39,23 @@ test('publishes using the external Google review ID and complete location link',
   const result = await publishAutomaticReviewReply({ operationId, workspaceId: workspace, connectionService: { withAccessToken: async (_user, fn) => ({ data: await fn('token', {}) }), }, reviews: { get: async (_token, parent, id) => { calls.push(['get', parent, id]); return { name: `accounts/acct/locations/loc/reviews/${externalReviewId}` }; }, updateReply: async (_token, parent, id, text) => { calls.push(['update', parent, id, text]); return { reviewReply: { comment: text } }; } } });
   assert.equal(result.status, 'PUBLISHED');
   assert.deepEqual(calls, [['get', 'accounts/acct/locations/loc', externalReviewId], ['update', 'accounts/acct/locations/loc', externalReviewId, 'Thank you.']]);
+  const beforeRevocation = ReviewReplyDraft.updateOne.mock.callCount();
+  const blocked = await publishAutomaticReviewReply({
+    operationId, workspaceId: workspace,
+    connectionService: { withAccessToken: async (_user, fn) => {
+      try { return { data: await fn('token') }; } catch (providerError) { return { providerError }; }
+    } },
+    reviews: {
+      get: async () => {
+        settings.consentStatus = 'REVOKED';
+        return { name: `accounts/acct/locations/loc/reviews/${externalReviewId}` };
+      },
+      updateReply: async () => { assert.fail('Revoked consent must prevent the PUT'); },
+    },
+  });
+  assert.equal(blocked.status, 'BLOCKED');
+  assert.equal(blocked.reasonCode, 'publishing_settings_changed');
+  assert.equal(ReviewReplyDraft.updateOne.mock.callCount(), beforeRevocation);
 });
 
 test('does not mark a publication successful when Google returns no confirmed reply', async (t) => {
@@ -88,7 +105,9 @@ test('does not write when the live Google review already has a reply', async (t)
   t.mock.method(GoogleConnection, 'findOne', () => ({ select: () => chain({ _id: connectionId, workspace, user: 'google-user', credentials: {}, reconnectRequired: false, disconnectPending: false }) }));
   t.mock.method(GoogleLocationLink, 'findOne', () => chain({ workspace, googleConnection: connectionId, status: 'linked', accountResource: 'accounts/acct', locationResource: 'accounts/acct/locations/loc' }));
   let writes = 0;
-  await assert.rejects(() => publishAutomaticReviewReply({ operationId, workspaceId: workspace, connectionService: { withAccessToken: async (_user, fn) => fn('token', {}) }, reviews: { get: async () => ({ name: `accounts/acct/locations/loc/reviews/${externalReviewId}`, reviewReply: { comment: 'Existing reply' } }), updateReply: async () => { writes += 1; } } }), { code: 'review_already_replied' });
+  for (const reply of [{ comment: 'Existing reply' }, { reviewReplyState: 'PENDING' }]) {
+    await assert.rejects(() => publishAutomaticReviewReply({ operationId, workspaceId: workspace, connectionService: { withAccessToken: async (_user, fn) => fn('token', {}) }, reviews: { get: async () => ({ name: `accounts/acct/locations/loc/reviews/${externalReviewId}`, reviewReply: reply }), updateReply: async () => { writes += 1; } } }), { code: 'review_already_replied' });
+  }
   assert.equal(writes, 0);
 });
 

@@ -50,15 +50,28 @@ export function normalizeGoogleReviewsResponse(response) {
     },
   };
 }
+export function reviewSyncDiagnosticsForLog(diagnostics = {}) {
+  return {
+    responseType: diagnostics.responseType,
+    responseIsNull: diagnostics.responseIsNull,
+    responseIsArray: diagnostics.responseIsArray,
+    serializedResponseByteLength: diagnostics.serializedResponseByteLength ?? null,
+    rawBodyByteLength: diagnostics.rawBodyByteLength ?? null,
+    responseHeaders: diagnostics.headers ?? {},
+    providerElapsedMs: diagnostics.elapsedMs,
+    diagnosticScope: diagnostics.scope,
+  };
+}
 function providerResponseDiagnostics(error) {
   const response = error?.response ?? error?.cause?.response;
   const data = response?.data;
+  const providerMeta = error?.googleProviderMeta ?? {};
   return {
-    ...(error?.googleProviderMeta ?? {}),
-    status: response?.status ?? error?.status,
-    contentType: response?.headers?.['content-type'] ?? response?.headers?.get?.('content-type') ?? null,
-    responseKeys: Object.keys(data ?? {}).slice(0, 12),
-    nestedKeys: Object.keys(data?.error ?? data?.data ?? {}).slice(0, 12),
+    ...providerMeta,
+    status: response?.status ?? error?.status ?? providerMeta.status,
+    contentType: response?.headers?.['content-type'] ?? response?.headers?.get?.('content-type') ?? providerMeta.contentType ?? null,
+    responseKeys: data && typeof data === 'object' ? Object.keys(data).slice(0, 12) : (providerMeta.topLevelKeys ?? []),
+    nestedKeys: data && typeof data === 'object' ? Object.keys(data.error ?? data.data ?? {}).slice(0, 12) : (providerMeta.nestedKeys ?? []),
   };
 }
 export function isValidGoogleReviewsPage(page) {
@@ -189,7 +202,16 @@ export async function synchronizeLinkedLocation({ target, connection, reviews = 
         }
         const { page, diagnostics } = normalizeGoogleReviewsResponse(providerResponse);
         if (!isValidGoogleReviewsPage(page)) {
-          console.warn('Review sync provider response shape rejected', { workspace: String(target.workspace), accountId: String(target.accountId), locationId: String(target.locationId), status: diagnostics.status, contentType: diagnostics.contentType, responseKeys: diagnostics.responseKeys, nestedKeys: diagnostics.nestedKeys });
+          console.warn('Review sync provider response shape rejected', {
+            workspace: String(target.workspace),
+            accountId: String(target.accountId),
+            locationId: String(target.locationId),
+            status: diagnostics.status,
+            contentType: diagnostics.contentType,
+            responseKeys: diagnostics.responseKeys,
+            nestedKeys: diagnostics.nestedKeys,
+            ...reviewSyncDiagnosticsForLog(diagnostics),
+          });
           throw Object.assign(new Error('Unexpected Google reviews response shape.'), { code: 'unexpected_response_shape' });
         }
         pagesFetched += 1;
@@ -204,15 +226,8 @@ export async function synchronizeLinkedLocation({ target, connection, reviews = 
           nestedKeys: diagnostics.nestedKeys,
           status: diagnostics.status,
           contentType: diagnostics.contentType,
-          responseType: diagnostics.responseType,
-          responseIsNull: diagnostics.responseIsNull,
-          responseIsArray: diagnostics.responseIsArray,
+          ...reviewSyncDiagnosticsForLog(diagnostics),
           emptyResponse: diagnostics.emptyResponse,
-          serializedResponseByteLength: diagnostics.serializedResponseByteLength,
-          rawBodyByteLength: diagnostics.rawBodyByteLength,
-          responseHeaders: diagnostics.headers,
-          providerElapsedMs: diagnostics.elapsedMs,
-          diagnosticScope: diagnostics.scope,
           hasNextPageToken: Boolean(page.nextPageToken),
         });
         for (const item of page.reviews ?? []) {

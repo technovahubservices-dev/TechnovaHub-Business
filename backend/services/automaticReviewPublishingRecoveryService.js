@@ -47,8 +47,25 @@ async function markReconciliationExhausted(operation, maximum, now, logger) {
 // reconciliations; they are never sent directly back to Google for another write.
 export async function recoverAutomaticReviewPublishingOperations({ queue, limit = 100, logger = console, maximumReconciliationAttempts = maxReconciliationAttempts() } = {}) {
   if (!queue) return { ready: 0, uncertain: 0, queued: 0, reconciliations: 0 };
-  const operations = await AutomaticReviewPublishingOperation.find({ status: { $in: ['READY', 'UNCERTAIN'] } })
-    .select('_id workspace status attemptCount reconciliationAttemptCount reconciliationLeaseUntil').sort('updatedAt').limit(limit).lean();
+  const expiredPublication = { status: 'RESERVED', attemptCount: { $gt: 0 }, reservationExpiresAt: { $lte: new Date() } };
+  const candidates = await AutomaticReviewPublishingOperation.find({ $or: [{ status: { $in: ['READY', 'UNCERTAIN'] } }, expiredPublication] })
+    .select('_id workspace status reservationToken attemptCount reconciliationAttemptCount reconciliationLeaseUntil').sort('updatedAt').limit(limit).lean();
+  const operations = [];
+  for (const candidate of candidates) {
+    if (candidate.status !== 'RESERVED') {
+      operations.push(candidate);
+      continue;
+    }
+    // The worker may have stopped after sending the PUT. Fence the old lease
+    // and allow only read-only reconciliation.
+    const interrupted = await AutomaticReviewPublishingOperation.findOneAndUpdate({
+      ...expiredPublication, _id: candidate._id, workspace: candidate.workspace, reservationToken: candidate.reservationToken,
+    }, {
+      $set: { status: 'UNCERTAIN', errorCode: 'publication_reservation_expired' },
+      $unset: { reservationToken: 1, reservationExpiresAt: 1 },
+    }, { returnDocument: 'after' }).lean();
+    if (interrupted) operations.push(interrupted);
+  }
   let queued = 0;
   let reconciliations = 0;
   let reconciliationExhausted = 0;

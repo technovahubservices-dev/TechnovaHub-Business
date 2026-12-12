@@ -83,7 +83,8 @@ export function createGoogleReviewSyncController(connection, reviews = googleRev
         let pageToken;
         do {
           let page;
-          try { page = await reviews.list(token, `accounts/${accountId}/locations/${locationId}`, { pageSize: 50, pageToken, orderBy: 'updateTime desc' }); }
+          const parent = `accounts/${accountId}/locations/${locationId}`;
+          try { page = await reviews.list(token, parent, { pageSize: 50, pageToken, orderBy: 'updateTime desc' }); }
           catch (error) { if (pages > 0) { incomplete = true; failure = error; failureStage = 'google_reviews_list'; failurePage = pages + 1; break; } throw error; }
           const normalized = normalizeGoogleReviewsResponse(page);
           page = normalized.page;
@@ -95,7 +96,7 @@ export function createGoogleReviewSyncController(connection, reviews = googleRev
           providerReviewCount += page.reviews?.length ?? 0;
           for (const item of page.reviews ?? []) {
             const reviewId = item.name?.split('/').at(-1);
-            if (!reviewId) { invalidReviewCount += 1; continue; }
+            if (!reviewId || !item.name.startsWith(`${parent}/reviews/`) || item.name !== `${parent}/reviews/${reviewId}`) { invalidReviewCount += 1; continue; }
             counts.totalFetched += 1;
             const values = { workspace, googleConnection: selected.connectionId, accountId, locationId, reviewId, reviewerName: item.reviewer?.displayName ?? null, ...(normalizeGoogleRating(item.starRating) === undefined ? {} : { rating: normalizeGoogleRating(item.starRating) }), reviewText: item.comment ?? '', createTime: item.createTime ? new Date(item.createTime) : undefined, updateTime: item.updateTime ? new Date(item.updateTime) : undefined, reply: item.reviewReply ? { comment: item.reviewReply.comment, updateTime: item.reviewReply.updateTime, state: item.reviewReply.reviewReplyState } : null, lastSyncedAt: new Date() };
             failureStage = 'review_persist'; failurePage = pages;

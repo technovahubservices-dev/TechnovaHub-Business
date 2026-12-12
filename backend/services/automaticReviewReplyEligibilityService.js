@@ -12,7 +12,7 @@ export function evaluateAutomaticPublishingEligibility({ workspaceId, workspace,
   if (!draft || String(draft.workspace) !== String(workspaceId)) return blocked('DRAFT_INVALID', 'The reply draft is not associated with this workspace.');
   if (!connection || String(connection.workspace) !== String(workspaceId) || connection.reconnectRequired || connection.disconnectPending || !connection.credentials) return blocked('CONNECTION_INVALID', 'The Google connection is unavailable.');
   if (!link || link.status !== 'linked' || String(link.workspace) !== String(workspaceId) || String(link.googleConnection) !== String(connection._id) || link.accountResource !== `accounts/${review.accountId}` || link.locationResource !== `accounts/${review.accountId}/locations/${review.locationId}`) return blocked('LOCATION_LINK_INVALID', 'The Google location link could not be verified.');
-  if (review.reply?.comment) return blocked('REVIEW_ALREADY_REPLIED', 'The review already has an owner reply.');
+  if (review.reply?.comment || review.reply?.state) return blocked('REVIEW_ALREADY_REPLIED', 'The review already has an owner reply.');
   if (draft.status === 'PUBLISHED') return blocked('DRAFT_ALREADY_PUBLISHED', 'The reply draft has already been published.');
   if (draft.status !== 'APPROVED' && !(allowGenerated && draft.status === 'GENERATED')) return blocked('DRAFT_NOT_APPROVED', 'The reply draft requires explicit approval.');
   const policy = evaluateReviewEligibility({ workspaceId, review, settings, existingDraft: null });
@@ -27,7 +27,8 @@ export async function reserveAutomaticPublishingOperation(identity, { owner = ra
   const update = { $set: { ...identity, operationKey: key, owner, reservationToken: randomUUID(), reservationExpiresAt: new Date(now.getTime() + ttlMs), status: 'RESERVED' } };
   if (incrementAttempt) update.$inc = { attemptCount: 1 };
   const statuses = incrementAttempt ? ['ELIGIBILITY_CHECK', 'READY', 'BLOCKED', 'DISABLED', 'FAILED'] : ['ELIGIBILITY_CHECK', 'READY'];
-  try { return await AutomaticReviewPublishingOperation.findOneAndUpdate({ operationKey: key, $or: [{ status: { $in: statuses } }, { status: 'RESERVED', reservationExpiresAt: { $lte: now } }] }, update, { upsert: true, returnDocument: 'after', setDefaultsOnInsert: true, runValidators: true }).lean(); }
+  const expiredPreparation = { status: 'RESERVED', reservationExpiresAt: { $lte: now }, lastAttemptAt: { $exists: false }, attemptCount: 0 };
+  try { return await AutomaticReviewPublishingOperation.findOneAndUpdate({ operationKey: key, $or: [{ status: { $in: statuses } }, expiredPreparation] }, update, { upsert: true, returnDocument: 'after', setDefaultsOnInsert: true, runValidators: true }).lean(); }
   catch (error) { if (error?.code === 11000) return null; throw error; }
 }
 export async function recordPublishingDisabled(identity) {

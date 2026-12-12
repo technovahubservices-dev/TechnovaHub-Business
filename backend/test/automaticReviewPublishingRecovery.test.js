@@ -43,6 +43,35 @@ test('recovery does not enqueue after the persisted reconciliation budget is exh
   assert.equal(exhaustedUpdate.$set.errorCode, 'reconciliation_exhausted');
 });
 
+test('recovery fences an expired publication lease and queues only reconciliation', async (t) => {
+  const operation = { _id: new mongoose.Types.ObjectId(), workspace: new mongoose.Types.ObjectId(), status: 'RESERVED', attemptCount: 1, reservationToken: 'old-lease' };
+  t.mock.method(AutomaticReviewPublishingOperation, 'find', (filter) => {
+    assert.equal(filter.$or[1].status, 'RESERVED');
+    assert.deepEqual(filter.$or[1].attemptCount, { $gt: 0 });
+    return chain([operation]);
+  });
+  t.mock.method(AutomaticReviewPublishingOperation, 'findOneAndUpdate', (filter, update) => {
+    assert.equal(filter.workspace, operation.workspace);
+    if (filter.status === 'RESERVED') {
+      assert.equal(filter.reservationToken, 'old-lease');
+      assert.ok(filter.reservationExpiresAt.$lte instanceof Date);
+      assert.equal(update.$set.status, 'UNCERTAIN');
+      assert.equal(update.$inc, undefined);
+      return chain({ ...operation, status: 'UNCERTAIN' });
+    }
+    assert.equal(filter.status, 'UNCERTAIN');
+    assert.deepEqual(update.$inc, { reconciliationAttemptCount: 1 });
+    return chain(operation);
+  });
+  const jobs = [];
+  const result = await recoverAutomaticReviewPublishingOperations({
+    queue: { getJob: async () => null, add: async (name) => jobs.push(name) },
+  });
+  assert.deepEqual(jobs, ['AUTOMATIC_REVIEW_PUBLISH_RECONCILE']);
+  assert.equal(result.reconciliations, 1);
+  assert.equal(result.queued, 0);
+});
+
 test('concurrent-style recovery claims only one reconciliation while its lease is active', async (t) => {
   const workspace = new mongoose.Types.ObjectId();
   const operation = { _id: new mongoose.Types.ObjectId(), workspace, status: 'UNCERTAIN', reconciliationAttemptCount: 0 };

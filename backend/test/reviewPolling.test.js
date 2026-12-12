@@ -1,9 +1,12 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { google } from 'googleapis';
 import { configureReviewPolling, pollingEnabled, pollingIntervalMs } from '../services/reviewPollingScheduler.js';
 import { reviewProcessingJobId, automaticPublishingJobId, reviewSyncJobId } from '../services/jobQueue.js';
 import GoogleLocationLink from '../models/GoogleLocationLink.js';
-import { buildGoogleReviewValues, discoverPollableLocations, isValidGoogleReviewsPage, normalizeGoogleReviewsResponse, reviewSyncRecoveryDecision, reviewSyncSkipReason } from '../services/backgroundReviewSyncService.js';
+import ReviewSyncHistory from '../models/ReviewSyncHistory.js';
+import ReviewSyncLock from '../models/ReviewSyncLock.js';
+import { buildGoogleReviewValues, discoverPollableLocations, isValidGoogleReviewsPage, normalizeGoogleReviewsResponse, reviewSyncDiagnosticsForLog, reviewSyncRecoveryDecision, reviewSyncSkipReason, synchronizeLinkedLocation } from '../services/backgroundReviewSyncService.js';
 import { ReviewSyncLockError } from '../services/reviewSyncLockService.js';
 import { enqueueReviewSync, getJobQueueCounts, getReviewPollingSchedulerMetadata, reviewSyncJobPayload, sanitizeJobError } from '../services/jobQueue.js';
 
@@ -143,6 +146,67 @@ test('Google review response normalization handles provider data, Axios wrappers
   assert.equal(reviewSyncRecoveryDecision({ totalFetched: 0 }).shouldQueue, true);
   const malformed = normalizeGoogleReviewsResponse({ status: 200, data: { payload: { reviews: [] } } });
   assert.equal(isValidGoogleReviewsPage(malformed.page), false);
+});
+
+test('rejected response diagnostics preserve complete provider metadata for the sync logger', () => {
+  const normalized = normalizeGoogleReviewsResponse({
+    __providerMeta: {
+      status: 200,
+      contentType: 'application/json; charset=UTF-8',
+      responseType: 'object',
+      responseIsNull: false,
+      responseIsArray: false,
+      topLevelKeys: [],
+      nestedKeys: [],
+      serializedResponseByteLength: 2,
+      rawBodyByteLength: 2,
+      headers: { 'x-goog-request-id': 'trace-id' },
+      elapsedMs: 31,
+      scope: { workspace: 'w', connectionId: 'c', accountId: 'a', locationId: 'l' },
+    },
+  });
+  assert.equal(isValidGoogleReviewsPage(normalized.page), false);
+  assert.deepEqual(reviewSyncDiagnosticsForLog(normalized.diagnostics), {
+    responseType: 'object',
+    responseIsNull: false,
+    responseIsArray: false,
+    serializedResponseByteLength: 2,
+    rawBodyByteLength: 2,
+    responseHeaders: { 'x-goog-request-id': 'trace-id' },
+    providerElapsedMs: 31,
+    diagnosticScope: { workspace: 'w', connectionId: 'c', accountId: 'a', locationId: 'l' },
+  });
+});
+
+test('sync rejection logger receives provider metadata for an ambiguous empty response', async (t) => {
+  t.mock.method(ReviewSyncLock, 'create', async () => ({ owner: 'owner' }));
+  t.mock.method(ReviewSyncLock, 'findOneAndUpdate', () => ({ lean: async () => ({ owner: 'owner' }) }));
+  t.mock.method(ReviewSyncLock, 'deleteOne', async () => ({ deletedCount: 1 }));
+  t.mock.method(ReviewSyncHistory, 'create', async () => ({ _id: 'history-id' }));
+  t.mock.method(ReviewSyncHistory, 'updateOne', async () => ({ modifiedCount: 1 }));
+  const transport = Object.getPrototypeOf(new google.auth.OAuth2().transporter);
+  const provider = t.mock.method(transport, 'request', async () => ({
+    status: 200,
+    headers: { 'content-type': 'application/json', 'x-goog-request-id': 'trace-ambiguous' },
+    data: {},
+  }));
+  const warnings = [];
+  t.mock.method(console, 'warn', (...args) => warnings.push(args));
+  const result = await synchronizeLinkedLocation({
+    target: { workspace: 'w', connectionId: 'c', userId: 'u', accountId: 'a', locationId: 'l' },
+    connection: { withAccessToken: async (_userId, operation) => ({ data: await operation('token') }) },
+  });
+  assert.equal(provider.mock.callCount(), 1);
+  assert.equal(result.code, 'unexpected_response_shape');
+  const diagnostic = warnings.find(([message]) => message === 'Review sync provider response shape rejected')?.[1];
+  assert.equal(diagnostic.responseType, 'object');
+  assert.equal(diagnostic.responseIsNull, false);
+  assert.equal(diagnostic.responseIsArray, false);
+  assert.equal(diagnostic.serializedResponseByteLength, 2);
+  assert.equal(diagnostic.rawBodyByteLength, null);
+  assert.equal(diagnostic.responseHeaders['x-goog-request-id'], 'trace-ambiguous');
+  assert.ok(Number.isFinite(diagnostic.providerElapsedMs) && diagnostic.providerElapsedMs >= 0);
+  assert.deepEqual(diagnostic.diagnosticScope, { workspace: 'w', connectionId: 'c', accountId: 'a', locationId: 'l' });
 });
 
 test('review recovery distinguishes ambiguous empty pages from explicit empty and valid pages', () => {
