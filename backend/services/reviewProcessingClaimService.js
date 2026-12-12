@@ -8,6 +8,16 @@ const localClaims = new Map();
 const keyFor = ({ workspace, googleConnection, accountId, locationId, reviewId, operationVersion = 'v1' }) =>
   `${workspace}:${googleConnection ?? 'legacy'}:${accountId}:${locationId}:${reviewId}:${operationVersion}`;
 
+const asDate = (value) => {
+  if (value === null || value === undefined || value === '') return null;
+  const date = value instanceof Date ? new Date(value.getTime()) : new Date(value);
+  return Number.isNaN(date.getTime()) ? null : date;
+};
+const futureDate = (value, now) => {
+  const date = asDate(value);
+  return date && date.getTime() > now.getTime() ? date : null;
+};
+
 export async function acquireReviewProcessingClaimResult(identity, { owner = randomUUID(), ttlMs = CLAIM_TTL_MS } = {}) {
   const operationKey = keyFor(identity);
   const now = new Date();
@@ -15,8 +25,8 @@ export async function acquireReviewProcessingClaimResult(identity, { owner = ran
   const token = randomUUID();
   if (mongoose.connection.readyState !== 1) {
     const existing = localClaims.get(operationKey);
-    const retryAt = existing?.nextRetryAt > now ? existing.nextRetryAt : existing?.claimExpiresAt;
-    if (existing && ((existing.nextRetryAt > now) || (existing.claimExpiresAt > now && existing.status === 'PROCESSING'))) return { claim: null, contention: true, retryAt };
+    const retryAt = futureDate(existing?.nextRetryAt, now) ?? asDate(existing?.claimExpiresAt);
+    if (existing && (Boolean(futureDate(existing.nextRetryAt, now)) || (existing.status === 'PROCESSING' && Boolean(futureDate(existing.claimExpiresAt, now))))) return { claim: null, contention: true, retryAt };
     const claim = { ...identity, operationKey, owner, token, status: 'PROCESSING', attemptCount: 1, claimedAt: now, claimExpiresAt };
     localClaims.set(operationKey, claim);
     return { claim, contention: false };
@@ -53,9 +63,9 @@ export async function acquireReviewProcessingClaimResult(identity, { owner = ran
           },
         ],
       }).select('operationKey workspace googleConnection accountId locationId reviewId operationVersion status claimExpiresAt nextRetryAt').lean();
-      const retryAt = persisted?.nextRetryAt > now ? persisted.nextRetryAt : persisted?.claimExpiresAt;
-      const activeLease = persisted?.status === 'PROCESSING' && persisted.claimExpiresAt > now;
-      const futureRetry = persisted?.nextRetryAt > now;
+      const retryAt = futureDate(persisted?.nextRetryAt, now) ?? asDate(persisted?.claimExpiresAt);
+      const activeLease = persisted?.status === 'PROCESSING' && Boolean(futureDate(persisted.claimExpiresAt, now));
+      const futureRetry = Boolean(futureDate(persisted?.nextRetryAt, now));
       const contention = Boolean(activeLease || futureRetry);
       console.warn('Review processing claim duplicate key classified', {
         workspace: String(identity.workspace),
@@ -66,8 +76,8 @@ export async function acquireReviewProcessingClaimResult(identity, { owner = ran
         operationVersion: identity.operationVersion ?? 'v1',
         duplicateIndexFields: Object.keys(error.keyPattern ?? {}).slice(0, 8),
         persistedStatus: persisted?.status ?? 'missing',
-        persistedClaimExpiresAt: persisted?.claimExpiresAt?.toISOString?.() ?? null,
-        persistedNextRetryAt: persisted?.nextRetryAt?.toISOString?.() ?? null,
+        persistedClaimExpiresAt: asDate(persisted?.claimExpiresAt)?.toISOString() ?? null,
+        persistedNextRetryAt: asDate(persisted?.nextRetryAt)?.toISOString() ?? null,
         persistedOperationKeyMatches: persisted?.operationKey === operationKey,
         contention,
         classification: contention ? 'temporary_contention' : 'terminal_or_unresolved_duplicate',

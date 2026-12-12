@@ -218,3 +218,30 @@ test('active claim contention is deferred and existing active drafts are genuine
   assert.equal(duplicate.reasonCode, 'already_processed');
   assert.equal(generated, 0);
 });
+
+test('a future retry window is deferred instead of being reported as a duplicate', async (t) => {
+  const mongoose = (await import('mongoose')).default;
+  const previousReadyState = mongoose.connection.readyState;
+  mongoose.connection.readyState = 0;
+  t.after(() => { mongoose.connection.readyState = previousReadyState; });
+  const retryReview = { ...review, _id: 'future-retry-document', reviewId: 'future-retry-review' };
+  commonMocks(t, retryReview, settings());
+  const { acquireReviewProcessingClaim, finishReviewProcessingClaim } = await import('../services/reviewProcessingClaimService.js');
+  const identity = {
+    workspace, googleConnection: retryReview.googleConnection, accountId: retryReview.accountId,
+    locationId: retryReview.locationId, reviewId: retryReview.reviewId, operationVersion: 'v1',
+  };
+  const claim = await acquireReviewProcessingClaim(identity, { owner: 'worker-a' });
+  await finishReviewProcessingClaim(claim, 'RECOVERABLE', { nextRetryAt: new Date(Date.now() + 60_000), lastErrorCode: 'gemini_rate_limited' });
+  let generated = 0;
+  const result = await processAutomaticReviewReply({
+    reviewId: retryReview._id,
+    workspaceId: workspace,
+    userId: 'worker-b',
+    ai: { generate: async () => { generated += 1; return 'must not generate during retry window'; } },
+  });
+  assert.equal(result.status, 'DEFERRED');
+  assert.equal(result.reasonCode, 'processing_claim_active');
+  assert.equal(generated, 0);
+  assert.ok(result.retryAt instanceof Date);
+});

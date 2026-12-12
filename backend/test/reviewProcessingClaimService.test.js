@@ -52,32 +52,71 @@ test('expired claims can be recovered and stale owners cannot finish the replace
   assert.equal(await finishReviewProcessingClaim(replacement, 'GENERATED'), true);
 });
 
-test('duplicate-key races classify active leases and future retries as temporary contention', async (t) => {
+function mockDuplicateKeyLookup(t, persisted) {
+  t.mock.method(ReviewProcessingClaim, 'findOneAndUpdate', () => ({ lean: async () => {
+    throw Object.assign(new Error('duplicate key'), {
+      code: 11000,
+      keyPattern: { workspace: 1, accountId: 1, locationId: 1, reviewId: 1, operationVersion: 1 },
+    });
+  } }));
+  t.mock.method(ReviewProcessingClaim, 'findOne', () => ({ select: () => ({ lean: async () => persisted }) }));
+}
+
+test('duplicate-key active PROCESSING claims are temporary contention', async (t) => {
   const previous = mongoose.connection.readyState;
   mongoose.connection.readyState = 1;
   t.after(() => { mongoose.connection.readyState = previous; });
-  let persisted = null;
   const diagnostics = [];
   t.mock.method(console, 'warn', (...args) => { diagnostics.push(args); });
-  t.mock.method(ReviewProcessingClaim, 'findOneAndUpdate', () => ({ lean: async () => { throw Object.assign(new Error('duplicate key'), { code: 11000, keyPattern: { workspace: 1, accountId: 1, locationId: 1, reviewId: 1, operationVersion: 1 } }); } }));
-  t.mock.method(ReviewProcessingClaim, 'findOne', () => ({ select: () => ({ lean: async () => persisted }) }));
   const future = new Date(Date.now() + 60_000);
+  mockDuplicateKeyLookup(t, { status: 'PROCESSING', claimExpiresAt: future });
+  const result = await acquireReviewProcessingClaimResult({ ...identity, reviewId: 'duplicate-active' }, { owner: 'worker-b' });
+  assert.equal(result.claim, null);
+  assert.equal(result.contention, true);
+  assert.equal(result.retryAt.getTime(), future.getTime());
+  assert.equal(diagnostics[0][1].classification, 'temporary_contention');
+});
+
+test('duplicate-key RECOVERABLE claims with a future retry time are temporary contention', async (t) => {
+  const previous = mongoose.connection.readyState;
+  mongoose.connection.readyState = 1;
+  t.after(() => { mongoose.connection.readyState = previous; });
+  const future = new Date(Date.now() + 60_000);
+  mockDuplicateKeyLookup(t, { status: 'RECOVERABLE', nextRetryAt: future });
+  const result = await acquireReviewProcessingClaimResult({ ...identity, reviewId: 'duplicate-retry-window' }, { owner: 'worker-b' });
+  assert.equal(result.claim, null);
+  assert.equal(result.contention, true);
+  assert.equal(result.retryAt.getTime(), future.getTime());
+});
+
+test('duplicate-key retry dates serialized as strings are normalized safely', async (t) => {
+  const previous = mongoose.connection.readyState;
+  mongoose.connection.readyState = 1;
+  t.after(() => { mongoose.connection.readyState = previous; });
+  const future = new Date(Date.now() + 60_000);
+  mockDuplicateKeyLookup(t, { status: 'RECOVERABLE', nextRetryAt: future.toISOString() });
+  const result = await acquireReviewProcessingClaimResult({ ...identity, reviewId: 'duplicate-serialized-retry' }, { owner: 'worker-b' });
+  assert.equal(result.claim, null);
+  assert.equal(result.contention, true);
+  assert.ok(result.retryAt instanceof Date);
+  assert.equal(result.retryAt.getTime(), future.getTime());
+});
+
+test('duplicate-key terminal and expired claims preserve non-contention behavior', async (t) => {
+  const previous = mongoose.connection.readyState;
+  mongoose.connection.readyState = 1;
+  t.after(() => { mongoose.connection.readyState = previous; });
   const cases = [
-    [{ status: 'PROCESSING', claimExpiresAt: future }, true, future],
-    [{ status: 'RECOVERABLE', nextRetryAt: future }, true, future],
-    [{ status: 'RECOVERABLE', nextRetryAt: new Date(Date.now() - 1) }, false, undefined],
-    [{ status: 'PROCESSING', claimExpiresAt: new Date(Date.now() - 1) }, false, undefined],
-    [null, false, undefined],
+    ['recoverable-retry-passed', { status: 'RECOVERABLE', nextRetryAt: new Date(Date.now() - 1) }],
+    ['expired-processing', { status: 'PROCESSING', claimExpiresAt: new Date(Date.now() - 1) }],
+    ['terminal-generated', { status: 'GENERATED' }],
+    ['missing-claim', null],
   ];
-  for (const [value, contention, retryAt] of cases) {
-    persisted = value;
-    const result = await acquireReviewProcessingClaimResult({ ...identity, reviewId: 'duplicate-' + (contention ? 'contention' : 'terminal') }, { owner: 'worker-b' });
-    assert.equal(result.contention, contention);
+  for (const [reviewId, persisted] of cases) {
+    mockDuplicateKeyLookup(t, persisted);
+    const result = await acquireReviewProcessingClaimResult({ ...identity, reviewId }, { owner: 'worker-b' });
     assert.equal(result.claim, null);
-    if (retryAt) assert.equal(result.retryAt.getTime(), retryAt.getTime());
-    else assert.equal(result.retryAt, undefined);
+    assert.equal(result.contention, false);
+    assert.equal(result.retryAt, undefined);
   }
-  const futureRetryDiagnostic = diagnostics.find(([, details]) => details?.persistedStatus === 'RECOVERABLE');
-  assert.equal(futureRetryDiagnostic[1].contention, true);
-  assert.deepEqual(futureRetryDiagnostic[1].duplicateIndexFields, ['workspace', 'accountId', 'locationId', 'reviewId', 'operationVersion']);
 });
