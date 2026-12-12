@@ -20,8 +20,12 @@ const schema = new mongoose.Schema({
   lastErrorCode: String,
   nextRetryAt: Date,
   draft: { type: mongoose.Schema.Types.ObjectId, ref: 'ReviewReplyDraft' },
-}, { timestamps: true });
+}, { timestamps: true, autoIndex: false });
 
-schema.index({ workspace: 1, accountId: 1, locationId: 1, reviewId: 1, operationVersion: 1 }, { unique: true });
+export const REVIEW_PROCESSING_CLAIM_IDENTITY_INDEX = 'workspace_1_googleConnection_1_accountId_1_locationId_1_reviewId_1_operationVersion_1';
+schema.index(
+  { workspace: 1, googleConnection: 1, accountId: 1, locationId: 1, reviewId: 1, operationVersion: 1 },
+  { unique: true, name: REVIEW_PROCESSING_CLAIM_IDENTITY_INDEX },
+);
 
 export default mongoose.model('ReviewProcessingClaim', schema);

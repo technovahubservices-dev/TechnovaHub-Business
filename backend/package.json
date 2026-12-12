@@ -11,7 +11,8 @@
     "start:combined": "node scripts/combinedRunner.js",
     "migrate:workspace": "node scripts/migrateWorkspaceFoundation.js",
     "migrate:client-report-indexes": "node scripts/migrateClientReportIndexes.js",
-    "migrate:google-review-indexes": "node scripts/migrateGoogleReviewIndexes.js"
+    "migrate:google-review-indexes": "node scripts/migrateGoogleReviewIndexes.js",
+    "migrate:review-processing-claim-indexes": "node scripts/migrateReviewProcessingClaimIndexes.js"
   },
   "keywords": [],
   "author": "",
