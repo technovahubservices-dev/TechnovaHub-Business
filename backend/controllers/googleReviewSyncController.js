@@ -8,6 +8,7 @@ import { googleReviewsClient } from '../services/googleReviewsClient.js';
 import { normalizeGoogleRating } from '../services/googleReviewRating.js';
 import { queueSyncedReviewDrafts } from '../services/reviewReplyBackfillService.js';
 import { isValidGoogleReviewsPage, normalizeGoogleReviewsResponse, reviewSyncDiagnosticsForLog } from '../services/backgroundReviewSyncService.js';
+import { upsertGoogleReview } from '../services/googleReviewPersistenceService.js';
 const validPart = (value) => /^[A-Za-z0-9_-]{1,128}$/.test(value ?? '');
 export { normalizeGoogleRating } from '../services/googleReviewRating.js';
 const errorCode = (error) => {
@@ -55,7 +56,7 @@ export function createGoogleReviewSyncController(connection, reviews = googleRev
       throw error;
     }
     const workspace = req.tenant?.businessId ?? req.user.activeWorkspace;
-    const link = await GoogleLocationLink.findOne({ workspace, googleConnection: selected.connectionId, locationResource: `accounts/${accountId}/locations/${locationId}`, status: 'linked' }).select('_id').lean();
+    const link = await GoogleLocationLink.findOne({ workspace, googleConnection: selected.connectionId, accountResource: `accounts/${accountId}`, locationResource: `accounts/${accountId}/locations/${locationId}`, status: 'linked' }).select('_id').lean();
     if (!link) return res.status(409).json({ error: 'The selected Google connection is not linked to this location.', code: 'connection_location_mismatch' });
 
     const target = { workspace, googleConnection: selected.connectionId, accountId, locationId };
@@ -110,9 +111,10 @@ export function createGoogleReviewSyncController(connection, reviews = googleRev
             counts.totalFetched += 1;
             const values = { workspace, googleConnection: selected.connectionId, accountId, locationId, reviewId, reviewerName: item.reviewer?.displayName ?? null, ...(normalizeGoogleRating(item.starRating) === undefined ? {} : { rating: normalizeGoogleRating(item.starRating) }), reviewText: item.comment ?? '', createTime: item.createTime ? new Date(item.createTime) : undefined, updateTime: item.updateTime ? new Date(item.updateTime) : undefined, reply: item.reviewReply ? { comment: item.reviewReply.comment, updateTime: item.reviewReply.updateTime, state: item.reviewReply.reviewReplyState } : null, lastSyncedAt: new Date() };
             failureStage = 'review_persist'; failurePage = pages;
-            const existing = await GoogleReview.findOne({ workspace, googleConnection: selected.connectionId, accountId, locationId, reviewId }).lean();
-            if (!existing) { await GoogleReview.create(values); counts.createdCount += 1; void notifySafely({ workspace, recipient: req.user._id, type: 'REVIEW', title: 'New Google review', message: 'A new Google review is ready to review.', relatedResourceType: 'google_review', relatedResourceId: reviewId }); }
-            else { const changed = existing.updateTime?.getTime?.() !== values.updateTime?.getTime?.() || existing.reviewText !== values.reviewText || existing.reply?.comment !== values.reply?.comment; await GoogleReview.updateOne({ _id: existing._id }, { $set: values }); changed ? counts.updatedCount += 1 : counts.unchangedCount += 1; }
+            const persisted = await upsertGoogleReview({ model: GoogleReview, values });
+            if (persisted.created) { counts.createdCount += 1; void notifySafely({ workspace, recipient: req.user._id, type: 'REVIEW', title: 'New Google review', message: 'A new Google review is ready to review.', relatedResourceType: 'google_review', relatedResourceId: reviewId }); }
+            else if (persisted.changed) counts.updatedCount += 1;
+            else counts.unchangedCount += 1;
           }
           pageToken = page.nextPageToken;
         } while (pageToken);

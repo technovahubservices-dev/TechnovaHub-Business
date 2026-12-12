@@ -6,7 +6,7 @@ import { reviewProcessingJobId, automaticPublishingJobId, reviewSyncJobId } from
 import GoogleLocationLink from '../models/GoogleLocationLink.js';
 import ReviewSyncHistory from '../models/ReviewSyncHistory.js';
 import ReviewSyncLock from '../models/ReviewSyncLock.js';
-import { buildGoogleReviewValues, discoverPollableLocations, isValidGoogleReviewsPage, normalizeGoogleReviewsResponse, reviewSyncDiagnosticsForLog, reviewSyncRecoveryDecision, reviewSyncSkipReason, synchronizeLinkedLocation } from '../services/backgroundReviewSyncService.js';
+import { buildGoogleReviewValues, discoverPollableLocations, isValidGoogleReviewsPage, normalizeGoogleReviewsResponse, parseConsistentLocationLink, reviewSyncDiagnosticsForLog, reviewSyncRecoveryDecision, reviewSyncSkipReason, synchronizeLinkedLocation } from '../services/backgroundReviewSyncService.js';
 import { ReviewSyncLockError } from '../services/reviewSyncLockService.js';
 import { enqueueReviewSync, getJobQueueCounts, getReviewPollingSchedulerMetadata, reviewSyncJobPayload, sanitizeJobError } from '../services/jobQueue.js';
 
@@ -48,6 +48,11 @@ test('automatic publishing preparation IDs retain both review identities and the
 test('polling skips malformed linked-location identifiers safely', async (t) => {
   t.mock.method(GoogleLocationLink, 'find', () => ({ select: () => ({ lean: async () => [{ workspace: 'not-an-object-id', googleConnection: 'also-invalid', accountResource: 'accounts/a', locationResource: 'accounts/a/locations/l' }] }) }));
   assert.deepEqual(await discoverPollableLocations(), []);
+});
+
+test('polling rejects a link whose account resource does not match its location resource', () => {
+  assert.equal(parseConsistentLocationLink({ accountResource: 'accounts/account-a', locationResource: 'accounts/account-b/locations/location-1' }), null);
+  assert.deepEqual(parseConsistentLocationLink({ accountResource: 'accounts/account-a', locationResource: 'accounts/account-a/locations/location-1' }), { accountId: 'account-a', locationId: 'location-1' });
 });
 
 test('review sync enqueue rejects incomplete identities before Redis access', async () => {

@@ -10,6 +10,7 @@ import ReviewSyncHistory from '../models/ReviewSyncHistory.js';
 import mongoose from 'mongoose';
 import WorkspaceAISettings from '../models/WorkspaceAISettings.js';
 import { normalizeGoogleRating } from './googleReviewRating.js';
+import { upsertGoogleReview } from './googleReviewPersistenceService.js';
 
 const safeCode = (error) => {
   if (error?.code === 'google_empty_response_unconfirmed') return error.code;
@@ -69,6 +70,11 @@ export function reviewSyncDiagnosticsForLog(diagnostics = {}) {
     ...(diagnostics.query ? { providerRequest: diagnostics.query } : {}),
   };
 }
+export function parseConsistentLocationLink(link) {
+  const [, accountId, locationId] = String(link?.locationResource ?? '').match(/^accounts\/([^/]+)\/locations\/([^/]+)$/) || [];
+  if (!accountId || !locationId || link?.accountResource !== `accounts/${accountId}`) return null;
+  return { accountId, locationId };
+}
 function providerResponseDiagnostics(error) {
   const response = error?.response ?? error?.cause?.response;
   const data = response?.data;
@@ -114,8 +120,12 @@ export async function discoverPollableLocations() {
     if (!connection) continue;
     const owner = await Business.findById(link.workspace).select('owner').lean();
     if (!owner) continue;
-    const [, accountId, locationId] = link.locationResource.match(/^accounts\/([^/]+)\/locations\/([^/]+)$/) || [];
-    if (!accountId || !locationId) continue;
+    const parsed = parseConsistentLocationLink(link);
+    if (!parsed) {
+      console.warn('Review polling target skipped', { stage: 'location_link_integrity', workspace: String(link.workspace), connectionId: String(link.googleConnection), code: 'account_location_resource_mismatch' });
+      continue;
+    }
+    const { accountId, locationId } = parsed;
     results.push({ workspace: link.workspace, connectionId: connection._id, userId: connection.user, accountId, locationId });
   }
   return results;
@@ -244,9 +254,10 @@ export async function synchronizeLinkedLocation({ target, connection, reviews = 
           if (!reviewId || typeof item.name !== 'string' || !item.name.startsWith(expectedPrefix)) { skippedReviewCount += 1; continue; }
           counts.totalFetched += 1;
           const values = buildGoogleReviewValues({ target, connectionId: target.connectionId, item, reviewId });
-          const existing = await GoogleReview.findOne({ workspace: target.workspace, googleConnection: target.connectionId, accountId: target.accountId, locationId: target.locationId, reviewId }).lean();
-          if (!existing) { await GoogleReview.create(values); counts.createdCount += 1; }
-          else { const changed = existing.updateTime?.getTime?.() !== values.updateTime?.getTime?.() || existing.reviewText !== values.reviewText || existing.reply?.comment !== values.reply?.comment; await GoogleReview.updateOne({ _id: existing._id }, { $set: values }); changed ? counts.updatedCount += 1 : counts.unchangedCount += 1; }
+          const persisted = await upsertGoogleReview({ model: GoogleReview, values });
+          if (persisted.created) counts.createdCount += 1;
+          else if (persisted.changed) counts.updatedCount += 1;
+          else counts.unchangedCount += 1;
         }
         pageToken = page.nextPageToken;
       } while (pageToken);
