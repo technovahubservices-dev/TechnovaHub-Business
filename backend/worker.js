@@ -185,6 +185,10 @@ if (!redis) {
           console.info('Review draft job completed', { jobId: job.id, jobName: job.name, workspace: String(job.data?.workspace), status: result?.status, reasonCode: result?.reasonCode, generated: result?.generated, failed: result?.failed, skipped: result?.skipped, remaining: result?.remaining });
           return result;
         } catch (error) {
+          if (error?.name === 'DelayedError') {
+            console.info('Review draft job delayed', { jobId: job.id, jobName: job.name, workspace: String(job.data?.workspace), reasonCode: 'retry_scheduled' });
+            throw error;
+          }
           const safeMessage = String(error?.message ?? 'review draft job failed').replace(/https?:\/\/[^\s]+/gi, '[endpoint]').replace(/bearer\s+[^\s]+/gi, 'Bearer [redacted]').slice(0, 240);
           console.error('Review draft job failed', { jobId: job.id, jobName: job.name, workspace: String(job.data?.workspace), errorName: error?.name, errorMessage: safeMessage, code: error?.code ?? 'review_draft_job_failed' });
           throw error;

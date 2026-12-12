@@ -33,11 +33,46 @@ export async function acquireReviewProcessingClaimResult(identity, { owner = ran
     return { claim, contention: false };
   } catch (error) {
     if (error?.code === 11000) {
-      const persisted = await ReviewProcessingClaim.findOne({ operationKey }).select('status claimExpiresAt nextRetryAt').lean();
+      const persisted = await ReviewProcessingClaim.findOne({
+        $or: [
+          { operationKey },
+          {
+            workspace: identity.workspace,
+            googleConnection: identity.googleConnection,
+            accountId: identity.accountId,
+            locationId: identity.locationId,
+            reviewId: identity.reviewId,
+            operationVersion: identity.operationVersion ?? 'v1',
+          },
+          {
+            workspace: identity.workspace,
+            accountId: identity.accountId,
+            locationId: identity.locationId,
+            reviewId: identity.reviewId,
+            operationVersion: identity.operationVersion ?? 'v1',
+          },
+        ],
+      }).select('operationKey workspace googleConnection accountId locationId reviewId operationVersion status claimExpiresAt nextRetryAt').lean();
       const retryAt = persisted?.nextRetryAt > now ? persisted.nextRetryAt : persisted?.claimExpiresAt;
-      if ((persisted?.status === 'PROCESSING' && persisted.claimExpiresAt > now) || persisted?.nextRetryAt > now) {
-        return { claim: null, contention: true, retryAt };
-      }
+      const activeLease = persisted?.status === 'PROCESSING' && persisted.claimExpiresAt > now;
+      const futureRetry = persisted?.nextRetryAt > now;
+      const contention = Boolean(activeLease || futureRetry);
+      console.warn('Review processing claim duplicate key classified', {
+        workspace: String(identity.workspace),
+        googleConnection: identity.googleConnection ? String(identity.googleConnection) : 'legacy',
+        accountId: String(identity.accountId),
+        locationId: String(identity.locationId),
+        reviewId: String(identity.reviewId),
+        operationVersion: identity.operationVersion ?? 'v1',
+        duplicateIndexFields: Object.keys(error.keyPattern ?? {}).slice(0, 8),
+        persistedStatus: persisted?.status ?? 'missing',
+        persistedClaimExpiresAt: persisted?.claimExpiresAt?.toISOString?.() ?? null,
+        persistedNextRetryAt: persisted?.nextRetryAt?.toISOString?.() ?? null,
+        persistedOperationKeyMatches: persisted?.operationKey === operationKey,
+        contention,
+        classification: contention ? 'temporary_contention' : 'terminal_or_unresolved_duplicate',
+      });
+      if (contention) return { claim: null, contention: true, retryAt };
       return { claim: null, contention: false };
     }
     throw error;

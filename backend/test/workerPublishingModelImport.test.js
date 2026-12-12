@@ -25,3 +25,10 @@ test('processing lifecycle model binding can execute the updates used by publish
 test('stored job diagnostics are explicitly distinguishable from current worker failures', () => {
   assert.equal(sanitizeJobError(new Error('AutomaticReviewReplyProcessing is not defined')), 'Error: AutomaticReviewReplyProcessing is not defined');
 });
+
+test('delayed review backfill jobs are logged as scheduled retries, not ordinary failures', async () => {
+  const source = await fs.readFile(new URL('../worker.js', import.meta.url), 'utf8');
+  assert.match(source, /error\?\.name === 'DelayedError'/);
+  assert.match(source, /Review draft job delayed/);
+  assert.match(source, /reasonCode: 'retry_scheduled'/);
+});

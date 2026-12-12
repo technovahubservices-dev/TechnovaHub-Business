@@ -57,7 +57,9 @@ test('duplicate-key races classify active leases and future retries as temporary
   mongoose.connection.readyState = 1;
   t.after(() => { mongoose.connection.readyState = previous; });
   let persisted = null;
-  t.mock.method(ReviewProcessingClaim, 'findOneAndUpdate', () => ({ lean: async () => { throw Object.assign(new Error('duplicate key'), { code: 11000 }); } }));
+  const diagnostics = [];
+  t.mock.method(console, 'warn', (...args) => { diagnostics.push(args); });
+  t.mock.method(ReviewProcessingClaim, 'findOneAndUpdate', () => ({ lean: async () => { throw Object.assign(new Error('duplicate key'), { code: 11000, keyPattern: { workspace: 1, accountId: 1, locationId: 1, reviewId: 1, operationVersion: 1 } }); } }));
   t.mock.method(ReviewProcessingClaim, 'findOne', () => ({ select: () => ({ lean: async () => persisted }) }));
   const future = new Date(Date.now() + 60_000);
   const cases = [
@@ -75,4 +77,7 @@ test('duplicate-key races classify active leases and future retries as temporary
     if (retryAt) assert.equal(result.retryAt.getTime(), retryAt.getTime());
     else assert.equal(result.retryAt, undefined);
   }
+  const futureRetryDiagnostic = diagnostics.find(([, details]) => details?.persistedStatus === 'RECOVERABLE');
+  assert.equal(futureRetryDiagnostic[1].contention, true);
+  assert.deepEqual(futureRetryDiagnostic[1].duplicateIndexFields, ['workspace', 'accountId', 'locationId', 'reviewId', 'operationVersion']);
 });
