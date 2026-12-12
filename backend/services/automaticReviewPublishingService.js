@@ -168,14 +168,18 @@ export async function publishAutomaticReviewReply({ operationId, workspaceId, us
   } catch (error) {
     const diagnostics = providerDiagnostics(error);
     const code = error instanceof AutomaticReviewPublishingError ? error.code : safeProviderCode(error);
-    const uncertain = code === 'provider_timeout' || code === 'provider_unavailable' || error?.code === 'ECONNRESET' || error?.code === 'EPIPE';
+    // A successful PUT whose response does not contain the submitted reply is
+    // ambiguous: Google may have applied the write before returning an
+    // incomplete response. Preserve the operation for read-only
+    // reconciliation instead of failing the draft or issuing another PUT.
+    const uncertain = code === 'reply_not_confirmed' || code === 'provider_timeout' || code === 'provider_unavailable' || error?.code === 'ECONNRESET' || error?.code === 'EPIPE';
     const safeRetry = !uncertain && confirmedSafeToRetry(code, diagnostics.status) && Number(reserved.attemptCount ?? 0) < MAX_PUBLICATION_ATTEMPTS;
     const providerStatus = diagnostics.status;
     const providerCode = diagnostics.code ?? error?.code;
     const retryDecision = uncertain ? 'reconcile' : safeRetry ? 'retry' : 'stop';
     await operationUpdate(reserved, {}, { $set: { status: uncertain ? 'UNCERTAIN' : 'FAILED', errorCode: code, completedAt: now, providerStatus, providerCode, providerMessage: diagnostics.message }, $push: { attemptHistory: { attempt: reserved.attemptCount, at: now, status: uncertain ? 'UNCERTAIN' : 'FAILED', code, providerStatus, retryDecision } }, $unset: { reservationToken: 1, reservationExpiresAt: 1 } });
     console.warn('Automatic review publishing failed', { operationId: String(operation._id), workspace: String(workspaceId), attempt: reserved.attemptCount, providerStatus, providerCode, providerMessage: diagnostics.message, failureCategory: code, retryDecision });
-    if (!safeRetry) await ReviewReplyDraft.updateOne({ _id: resolvedDraft._id, workspace: workspaceId, status: { $in: ['GENERATED', 'APPROVED'] } }, { $set: { status: 'FAILED', failureCode: code } });
+    if (!safeRetry && !uncertain) await ReviewReplyDraft.updateOne({ _id: resolvedDraft._id, workspace: workspaceId, status: { $in: ['GENERATED', 'APPROVED'] } }, { $set: { status: 'FAILED', failureCode: code } });
     if (error instanceof AutomaticReviewPublishingError) throw error;
     throw Object.assign(new AutomaticReviewPublishingError(code, 'Google did not confirm the automatic reply.', 502), { safeRetry });
   }

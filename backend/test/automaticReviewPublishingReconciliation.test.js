@@ -54,6 +54,17 @@ test('UNCERTAIN reconciliation remains unresolved when Google has no reply and r
   assert.equal(values.operation.attemptCount, 3);
 });
 
+test('UNCERTAIN reconciliation blocks a conflicting existing Google reply without writing', async (t) => {
+  const values = fixture();
+  const updates = [];
+  mockModels(t, values, updates);
+  let writes = 0;
+  const result = await reconcileUncertainAutomaticReviewReply({ operationId, workspaceId: workspace, connectionService: { withAccessToken: async (_user, fn) => fn('token') }, reviews: { get: async () => ({ reviewReply: { comment: 'Different reply' } }), updateReply: async () => { writes += 1; } } });
+  assert.deepEqual(result, { status: 'BLOCKED', reasonCode: 'conflicting_existing_reply' });
+  assert.equal(writes, 0);
+  assert.ok(updates.some(({ model, update }) => model === 'operation' && update.$set.status === 'BLOCKED'));
+});
+
 test('UNCERTAIN reconciliation is connection-scoped and does not cross a workspace connection', async (t) => {
   const values = fixture();
   values.review.googleConnection = new mongoose.Types.ObjectId();

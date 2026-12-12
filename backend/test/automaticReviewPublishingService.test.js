@@ -49,13 +49,15 @@ test('does not mark a publication successful when Google returns no confirmed re
   const review = { workspace, googleConnection: connectionId, accountId: 'acct', locationId: 'loc', reviewId: externalReviewId, rating: 5, reviewText: 'Excellent service.' };
   const draft = { _id: draftId, workspace, accountId: 'acct', locationId: 'loc', reviewId: externalReviewId, status: 'APPROVED', generatedReply: 'Thank you.' };
   const settings = { automaticRepliesEnabled: true, reviewReplyMode: 'AUTOMATIC', consentStatus: 'GRANTED', consentAcceptedBy: 'owner', consentAcceptedAt: new Date(), consentVersion: 'v1', eligibleRatings: [4, 5], excludedReviewConditions: [] };
+  const operationUpdates = [];
+  const draftUpdates = [];
   t.mock.method(AutomaticReviewPublishingOperation, 'findOne', () => chain(operation));
   t.mock.method(AutomaticReviewPublishingOperation, 'findOneAndUpdate', () => chain({ ...operation, owner: 'automatic-worker:test', reservationToken: 'reservation', attemptCount: 1 }));
-  t.mock.method(AutomaticReviewPublishingOperation, 'updateOne', async () => ({ acknowledged: true }));
+  t.mock.method(AutomaticReviewPublishingOperation, 'updateOne', async (_filter, update) => { operationUpdates.push(update); return { acknowledged: true }; });
   t.mock.method(Business, 'findById', () => ({ select: () => chain({ _id: workspace, owner: 'owner' }) }));
   t.mock.method(GoogleReview, 'findOne', () => chain(review));
   t.mock.method(ReviewReplyDraft, 'findOne', () => chain(draft));
-  t.mock.method(ReviewReplyDraft, 'updateOne', async () => ({ acknowledged: true }));
+  t.mock.method(ReviewReplyDraft, 'updateOne', async (_filter, update) => { draftUpdates.push(update); return { acknowledged: true }; });
   t.mock.method(WorkspaceAISettings, 'findOne', () => chain(settings));
   t.mock.method(GoogleConnection, 'findOne', () => ({ select: () => chain({ _id: connectionId, workspace, user: 'google-user', credentials: {}, reconnectRequired: false, disconnectPending: false }) }));
   t.mock.method(GoogleLocationLink, 'findOne', () => chain({ workspace, googleConnection: connectionId, status: 'linked', accountResource: 'accounts/acct', locationResource: 'accounts/acct/locations/loc' }));
@@ -67,6 +69,9 @@ test('does not mark a publication successful when Google returns no confirmed re
       updateReply: async () => ({})
     },
   }), { code: 'reply_not_confirmed' });
+  assert.equal(operationUpdates.at(-1).$set.status, 'UNCERTAIN');
+  assert.equal(operationUpdates.at(-1).$set.errorCode, 'reply_not_confirmed');
+  assert.equal(draftUpdates.length, 0);
 });
 
 test('does not write when the live Google review already has a reply', async (t) => {

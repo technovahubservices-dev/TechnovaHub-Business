@@ -112,7 +112,7 @@ test('background review mapping propagates account and location from the sync ta
 });
 
 test('background review sync distinguishes an empty page from a malformed provider response', () => {
-  assert.equal(isValidGoogleReviewsPage({}), true);
+  assert.equal(isValidGoogleReviewsPage({}), false);
   assert.equal(isValidGoogleReviewsPage({ reviews: [] }), true);
   assert.equal(isValidGoogleReviewsPage({ totalSize: 0 }), true);
   assert.equal(isValidGoogleReviewsPage({ data: { reviews: [] } }), false);
@@ -134,7 +134,7 @@ test('Google review response normalization handles provider data, Axios wrappers
   const empty = normalizeGoogleReviewsResponse({ status: 200, data: {} });
   assert.deepEqual(empty.page, {});
   assert.equal(empty.diagnostics.emptyResponse, true);
-  assert.equal(isValidGoogleReviewsPage(empty.page), true);
+  assert.equal(isValidGoogleReviewsPage(empty.page), false);
   const explicitEmpty = normalizeGoogleReviewsResponse({ status: 200, data: { reviews: [] } });
   assert.equal(explicitEmpty.diagnostics.emptyResponse, false);
   assert.equal(reviewSyncRecoveryDecision({ totalFetched: explicitEmpty.page.reviews.length }).shouldQueue, true);

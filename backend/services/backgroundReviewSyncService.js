@@ -54,11 +54,13 @@ function providerResponseDiagnostics(error) {
 }
 export function isValidGoogleReviewsPage(page) {
   if (!page || typeof page !== 'object' || Array.isArray(page)) return false;
-  // The API may omit an empty repeated field and return {}, but wrapped or
-  // otherwise unknown response shapes must not be silently treated as empty.
   if (![null, Object.prototype].includes(Object.getPrototypeOf(page))) return false;
   const allowed = new Set(['reviews', 'nextPageToken', 'averageRating', 'totalReviewCount', 'totalSize']);
-  if (Object.keys(page).some((key) => !allowed.has(key))) return false;
+  const keys = Object.keys(page);
+  // An empty object has no provider-declared indication that the location is
+  // empty. Treat it as ambiguous so a malformed/unwrapped response cannot
+  // trigger draft recovery or be reported as a successful empty sync.
+  if (!keys.length || keys.some((key) => !allowed.has(key))) return false;
   return (page.reviews === undefined || (Array.isArray(page.reviews) && page.reviews.every(item => item && typeof item.name === 'string' && item.name.length > 0)))
     && (page.averageRating === undefined || (Number.isFinite(page.averageRating) && page.averageRating >= 0 && page.averageRating <= 5))
     && (page.totalReviewCount === undefined || (Number.isSafeInteger(page.totalReviewCount) && page.totalReviewCount >= 0))
