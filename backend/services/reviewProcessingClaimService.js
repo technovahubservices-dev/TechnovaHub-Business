@@ -15,7 +15,8 @@ export async function acquireReviewProcessingClaimResult(identity, { owner = ran
   const token = randomUUID();
   if (mongoose.connection.readyState !== 1) {
     const existing = localClaims.get(operationKey);
-    if (existing && (existing.nextRetryAt > now || (existing.claimExpiresAt > now && existing.status === 'PROCESSING'))) return { claim: null, contention: true, retryAt: existing.claimExpiresAt };
+    const retryAt = existing?.nextRetryAt > now ? existing.nextRetryAt : existing?.claimExpiresAt;
+    if (existing && ((existing.nextRetryAt > now) || (existing.claimExpiresAt > now && existing.status === 'PROCESSING'))) return { claim: null, contention: true, retryAt };
     const claim = { ...identity, operationKey, owner, token, status: 'PROCESSING', attemptCount: 1, claimedAt: now, claimExpiresAt };
     localClaims.set(operationKey, claim);
     return { claim, contention: false };
@@ -33,7 +34,10 @@ export async function acquireReviewProcessingClaimResult(identity, { owner = ran
   } catch (error) {
     if (error?.code === 11000) {
       const persisted = await ReviewProcessingClaim.findOne({ operationKey }).select('status claimExpiresAt nextRetryAt').lean();
-      if (persisted?.status === 'PROCESSING' && persisted.claimExpiresAt > now) return { claim: null, contention: true, retryAt: persisted.claimExpiresAt };
+      const retryAt = persisted?.nextRetryAt > now ? persisted.nextRetryAt : persisted?.claimExpiresAt;
+      if ((persisted?.status === 'PROCESSING' && persisted.claimExpiresAt > now) || persisted?.nextRetryAt > now) {
+        return { claim: null, contention: true, retryAt };
+      }
       return { claim: null, contention: false };
     }
     throw error;

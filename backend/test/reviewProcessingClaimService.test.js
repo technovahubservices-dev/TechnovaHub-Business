@@ -51,3 +51,28 @@ test('expired claims can be recovered and stale owners cannot finish the replace
   assert.equal(await finishReviewProcessingClaim(first, 'FAILED'), false);
   assert.equal(await finishReviewProcessingClaim(replacement, 'GENERATED'), true);
 });
+
+test('duplicate-key races classify active leases and future retries as temporary contention', async (t) => {
+  const previous = mongoose.connection.readyState;
+  mongoose.connection.readyState = 1;
+  t.after(() => { mongoose.connection.readyState = previous; });
+  let persisted = null;
+  t.mock.method(ReviewProcessingClaim, 'findOneAndUpdate', () => ({ lean: async () => { throw Object.assign(new Error('duplicate key'), { code: 11000 }); } }));
+  t.mock.method(ReviewProcessingClaim, 'findOne', () => ({ select: () => ({ lean: async () => persisted }) }));
+  const future = new Date(Date.now() + 60_000);
+  const cases = [
+    [{ status: 'PROCESSING', claimExpiresAt: future }, true, future],
+    [{ status: 'RECOVERABLE', nextRetryAt: future }, true, future],
+    [{ status: 'RECOVERABLE', nextRetryAt: new Date(Date.now() - 1) }, false, undefined],
+    [{ status: 'PROCESSING', claimExpiresAt: new Date(Date.now() - 1) }, false, undefined],
+    [null, false, undefined],
+  ];
+  for (const [value, contention, retryAt] of cases) {
+    persisted = value;
+    const result = await acquireReviewProcessingClaimResult({ ...identity, reviewId: 'duplicate-' + (contention ? 'contention' : 'terminal') }, { owner: 'worker-b' });
+    assert.equal(result.contention, contention);
+    assert.equal(result.claim, null);
+    if (retryAt) assert.equal(result.retryAt.getTime(), retryAt.getTime());
+    else assert.equal(result.retryAt, undefined);
+  }
+});

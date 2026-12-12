@@ -141,6 +141,21 @@ test('manual generation racing a backfill shares the claim and creates one draft
   assert.ok(ReviewReplyDraft.schema.indexes().some(([fields, options]) => fields.generationKey && options.unique));
 });
 
+test('temporary claim contention defers backfill without consuming the review', async (t) => {
+  const review = makeReview('deferred-review');
+  mockStorage(t, [review], []);
+  const retryAt = new Date(Date.now() + 1000);
+  const result = await backfillReviewDrafts(scope, {
+    processReview: async () => ({ status: 'DEFERRED', reasonCode: 'processing_claim_active', retryAt }),
+    pause: async () => {},
+  });
+  assert.equal(result.status, 'WAITING');
+  assert.equal(result.reasonCode, 'processing_claim_active');
+  assert.equal(result.remaining, 1);
+  assert.equal(result.skipped, 0);
+  assert.equal(result.nextRetryAt.getTime(), retryAt.getTime());
+});
+
 test('automatic backfill keeps publishing enabled and queues preparation after generating a new draft', async (t) => {
   const review = makeReview('automatic-review');
   const drafts = [];
