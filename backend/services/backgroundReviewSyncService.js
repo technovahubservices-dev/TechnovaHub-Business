@@ -36,8 +36,16 @@ export function normalizeGoogleReviewsResponse(response) {
     diagnostics: {
       status: Number.isInteger(response?.status) ? response.status : providerMeta.status,
       contentType: response?.headers?.['content-type'] ?? response?.headers?.get?.('content-type') ?? providerMeta.contentType ?? null,
-      responseKeys: Object.keys(response ?? {}).slice(0, 12),
-      nestedKeys: Object.keys((isAxiosWrapper ? response.data : response?.data) ?? {}).slice(0, 12),
+      responseType: providerMeta.responseType ?? (response === null ? 'null' : Array.isArray(response) ? 'array' : typeof response),
+      responseIsNull: providerMeta.responseIsNull ?? response === null,
+      responseIsArray: providerMeta.responseIsArray ?? Array.isArray(response),
+      responseKeys: providerMeta.topLevelKeys ?? Object.keys(response ?? {}).slice(0, 12),
+      nestedKeys: providerMeta.nestedKeys ?? Object.keys((isAxiosWrapper ? response.data : response?.data) ?? {}).slice(0, 12),
+      serializedResponseByteLength: providerMeta.serializedResponseByteLength ?? null,
+      rawBodyByteLength: providerMeta.rawBodyByteLength ?? null,
+      headers: providerMeta.headers ?? {},
+      elapsedMs: providerMeta.elapsedMs,
+      scope: providerMeta.scope,
       emptyResponse: Boolean(page && typeof page === 'object' && !Array.isArray(page) && Object.keys(page).length === 0),
     },
   };
@@ -46,6 +54,7 @@ function providerResponseDiagnostics(error) {
   const response = error?.response ?? error?.cause?.response;
   const data = response?.data;
   return {
+    ...(error?.googleProviderMeta ?? {}),
     status: response?.status ?? error?.status,
     contentType: response?.headers?.['content-type'] ?? response?.headers?.get?.('content-type') ?? null,
     responseKeys: Object.keys(data ?? {}).slice(0, 12),
@@ -173,7 +182,7 @@ export async function synchronizeLinkedLocation({ target, connection, reviews = 
         if (leaseLost || !await renewLock({ ...lockTarget, owner: lock.owner })) throw Object.assign(new Error('Review synchronization lock lease was lost.'), { code: 'sync_lock_lease_lost' });
         let providerResponse;
         try {
-          providerResponse = await reviews.list(token, `accounts/${target.accountId}/locations/${target.locationId}`, { pageSize: 50, pageToken, orderBy: 'updateTime desc' });
+          providerResponse = await reviews.list(token, `accounts/${target.accountId}/locations/${target.locationId}`, { pageSize: 50, pageToken, orderBy: 'updateTime desc' }, { workspace: target.workspace, connectionId: target.connectionId, accountId: target.accountId, locationId: target.locationId });
         } catch (error) {
           console.warn('Review sync provider request failed', { workspace: String(target.workspace), accountId: String(target.accountId), locationId: String(target.locationId), page: pagesFetched + 1, ...providerResponseDiagnostics(error) });
           throw error;
@@ -195,7 +204,15 @@ export async function synchronizeLinkedLocation({ target, connection, reviews = 
           nestedKeys: diagnostics.nestedKeys,
           status: diagnostics.status,
           contentType: diagnostics.contentType,
+          responseType: diagnostics.responseType,
+          responseIsNull: diagnostics.responseIsNull,
+          responseIsArray: diagnostics.responseIsArray,
           emptyResponse: diagnostics.emptyResponse,
+          serializedResponseByteLength: diagnostics.serializedResponseByteLength,
+          rawBodyByteLength: diagnostics.rawBodyByteLength,
+          responseHeaders: diagnostics.headers,
+          providerElapsedMs: diagnostics.elapsedMs,
+          diagnosticScope: diagnostics.scope,
           hasNextPageToken: Boolean(page.nextPageToken),
         });
         for (const item of page.reviews ?? []) {
