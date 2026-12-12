@@ -5,6 +5,7 @@ import { useGoogle } from '../hooks/contexts';
 import { api, apiMessage } from '../services/api';
 import { googleId, googlePosts } from '../services/googlePosts';
 import { googleReviews } from '../services/googleReviews';
+import { reviewSyncParams } from '../services/googleReviewParams';
 import GoogleReviewCard from './GoogleReviewCard';
 import PostConfirmation from './PostConfirmation';
 import { EmptyState, Notice, Badge } from './ui';
@@ -184,8 +185,8 @@ export default function GoogleReviewsDashboard({ target }) {
   async function draftAction(id,action){setAiBusy(id);try{const {data}=await api.post(`/review-replies/${id}/${action}`);updateDraft(data.draft);}catch(e){setMessage({tone:'error',text:apiMessage(e,'Unable to update the AI reply draft.')});}finally{reloadDrafts();setAiBusy(null);}}
   async function saveDraft(draft){const reply=(draftEdits[draft._id]??draft.editedReply??draft.generatedReply??'').trim();if(!reply||reply.length>4096){setMessage({tone:'error',text:'Enter a reply between 1 and 4,096 characters.'});return;}setAiBusy(draft._id);try{const {data}=await api.patch(`/review-replies/${draft._id}`,{reply});updateDraft(data.draft);setMessage({tone:'success',text:'AI reply draft saved.'});}catch(e){setMessage({tone:'error',text:apiMessage(e,'Unable to save the AI reply.')});}finally{reloadDrafts();setAiBusy(null);}}
   async function confirmDraftAction(){if(!draftConfirmation)return;const {draft,action}=draftConfirmation;setDraftConfirmation(null);await draftAction(draft._id,action);}
-  async function syncReviews(){setSyncing(true);setMessage(null);try{const {data}=await api.post('/google/reviews/sync',null,{params:{businessId:target.business.id,accountId:target.account.id,locationId:target.location.id,connectionId:selectedConnectionId}});setSyncInfo(data);refresh(true);}catch(e){setMessage({tone:'error',text:apiMessage(e,'Unable to synchronize reviews.')});}finally{setSyncing(false);}}
-  useEffect(()=>{api.get('/google/reviews/sync/status',{params:{businessId:target.business.id,accountId:target.account.id,locationId:target.location.id,connectionId:selectedConnectionId}}).then(({data})=>setSyncHistory(data.history)).catch(()=>{});},[target,selectedConnectionId,syncInfo]);
+  async function syncReviews(){setSyncing(true);setMessage(null);try{const {data}=await api.post('/google/reviews/sync',null,{params:reviewSyncParams(target,selectedConnectionId)});setSyncInfo(data);refresh(true);}catch(e){setMessage({tone:'error',text:apiMessage(e,'Unable to synchronize reviews.')});}finally{setSyncing(false);}}
+  useEffect(()=>{api.get('/google/reviews/sync/status',{params:reviewSyncParams(target,selectedConnectionId)}).then(({data})=>setSyncHistory(data.history)).catch(()=>{});},[target,selectedConnectionId,syncInfo]);
 
   function navigatePage(tokens) {
     setPages(tokens);
