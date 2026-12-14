@@ -76,7 +76,8 @@ export default function MonthlyReportAdminPanel({ onChanged }) {
       const result = await reportsApi.send(month, { accountId: location.accountId, locationId: location.locationId, connectionId: location.connectionId });
       const refreshed = await reportsApi.list();
       setReports(refreshed.reports ?? []);
-      setMessage({ tone: result.result?.status === 'SENT' ? 'success' : 'warning', text: result.result?.status === 'SENT' ? 'Monthly report email sent.' : 'Monthly report delivery is being processed.' });
+      const status = result.result?.status;
+      setMessage({ tone: status === 'SENT' ? 'success' : 'warning', text: status === 'SENT' ? 'Monthly report email sent.' : status === 'ALREADY_SENT' ? 'This report was already sent; no duplicate email was submitted.' : 'Monthly report delivery is being processed.' });
       onChanged?.();
     } catch (error) {
       setMessage({ tone: 'error', text: apiMessage(error, 'Monthly report delivery failed.') });

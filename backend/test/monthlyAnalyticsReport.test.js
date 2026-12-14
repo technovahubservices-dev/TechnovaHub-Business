@@ -287,6 +287,39 @@ test('monthly report service fetches metrics, keywords, stores a PDF and sends o
   assert.equal(JSON.parse(sentRequest.body).attachments.length, 1);
 });
 
+test('monthly delivery does not call Resend again after a confirmed prior send', async () => {
+  let providerCalls = 0;
+  const service = createMonthlyAnalyticsReportService({
+    settingsModel: { findOne: () => ({ lean: async () => ({ enabled: true, recipientEmail: 'owner@example.com', timezone: 'Asia/Kolkata' }) }) },
+    reportModel: { findOne: () => ({ lean: async () => ({ _id: 'r-sent', deliveryStatus: 'SENT', resendMessageId: 're_existing' }) }) },
+  });
+  const result = await service.generateAndDeliver({ workspaceId: 'workspace', accountId: '123', locationId: '456', connectionId: '507f1f77bcf86cd799439013', month: '2026-11', fetchImpl: async () => { providerCalls += 1; } });
+  assert.equal(result.status, 'ALREADY_SENT');
+  assert.equal(result.reasonCode, 'report_already_sent');
+  assert.equal(providerCalls, 0);
+});
+
+test('monthly delivery validates the recipient before submitting to Resend', async () => {
+  let reportState = null; let providerCalls = 0;
+  const service = createMonthlyAnalyticsReportService({
+    settingsModel: { findOne: () => ({ lean: async () => ({ enabled: true, recipientEmail: '', timezone: 'Asia/Kolkata' }) }) },
+    linkModel: { findOne: () => ({ lean: async () => ({ linkedBy: 'owner', displayName: 'Main' }) }) },
+    reportModel: {
+      findOne: () => ({ lean: async () => null }),
+      findOneAndUpdate: (_filter, update) => ({ lean: async () => { reportState = { _id: 'r-missing-recipient', ...(update.$set || {}) }; return reportState; } }),
+      updateOne: async (_filter, update) => { reportState = { ...reportState, ...(update.$set || {}) }; return { matchedCount: 1 }; },
+    },
+    reviewModel: { countDocuments: async () => 0 }, enquiryModel: { countDocuments: async () => 0 }, operationModel: { aggregate: async () => [] },
+    businessModel: { findById: () => ({ select: () => ({ lean: async () => ({ businessName: 'Demo' }) }) }) },
+    fetchImpl: async () => { providerCalls += 1; return { ok: true, status: 200, json: async () => ({ id: 'unexpected' }) }; },
+  });
+  const result = await service.generateAndDeliver({ ...target, userId: 'owner', month: '2026-11', now: new Date('2026-12-02T00:00:00Z') });
+  assert.equal(result.status, 'SKIPPED');
+  assert.equal(result.reasonCode, 'report_recipient_missing');
+  assert.equal(reportState.deliveryStatus, 'SKIPPED');
+  assert.equal(providerCalls, 0);
+});
+
 test('monthly report marks keywords unavailable when token access fails and counts Google createTime', async () => {
   let reportState = null; let reviewFilter;
   const settingsModel = { findOne: () => ({ lean: async () => ({ enabled: true, recipientEmail: 'owner@example.com', timezone: 'America/Los_Angeles' }) }) };

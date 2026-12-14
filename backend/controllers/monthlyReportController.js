@@ -87,7 +87,8 @@ export function createMonthlyReportController(dependencies = {}) {
     const accountId = String(req.body?.accountId ?? ''); const locationId = String(req.body?.locationId ?? ''); const connectionId = String(req.body?.connectionId ?? '');
     if (!accountIdPattern.test(accountId) || !locationIdPattern.test(locationId) || !mongoose.isObjectIdOrHexString(connectionId)) return res.status(400).json({ error: 'Choose a valid Google account, location and connection.', code: 'invalid_report_target' });
     if (!reportLocationAccess(req.workspace, locationId)) return res.status(403).json({ error: 'You do not have access to this Google location.', code: 'location_access_denied' });
-    try { const result = await reportService.generateAndDeliver({ workspaceId: workspaceId(req), accountId, locationId, connectionId, userId: req.user._id, month: req.body?.month, force: true }); return res.status(result.status === 'SENT' ? 200 : result.status === 'SKIPPED' ? 409 : 202).json({ result }); }
+    const requestId = typeof req.id === 'string' && req.id ? req.id : (typeof req.requestId === 'string' && req.requestId ? req.requestId : randomUUID());
+    try { const result = await reportService.generateAndDeliver({ workspaceId: workspaceId(req), accountId, locationId, connectionId, userId: req.user._id, month: req.body?.month, force: true, deliver: true, requestId }); if (result.status === 'ALREADY_SENT') return res.status(409).json({ error: 'This monthly report was already sent; no duplicate email was submitted.', code: result.reasonCode, result }); return res.status(result.status === 'SENT' ? 200 : result.status === 'SKIPPED' ? 409 : 202).json({ result }); }
     catch (error) { return res.status(error?.retryable ? 503 : 502).json({ error: error?.retryable ? 'Report email delivery is temporarily unavailable.' : 'Report email delivery failed.', code: error?.code ?? 'report_delivery_failed' }); }
   }
   async function retry(req, res) {

@@ -64,8 +64,18 @@ test('administrator send and retry delegate to the shared idempotent service', a
   const reportService = { generateAndDeliver: async (input) => { calls.push(['send', input]); return { status: 'SENT', reportId: 'r1' }; }, retryReport: async (input) => { calls.push(['retry', input]); return { status: 'SENT', reportId: 'r1' }; } };
   const reportModel = { findOne: () => chain({ _id: '507f1f77bcf86cd799439013', accountId: '123', locationId: '456', googleConnection: '507f1f77bcf86cd799439014' }) };
   const controller = createMonthlyReportController({ reportService, reportModel });
-  const sendRes = response(); await controller.send(req({ body: { accountId: '123', locationId: '456', connectionId: '507f1f77bcf86cd799439013', month: '2026-11' } }), sendRes); assert.equal(sendRes.statusCode, 200); assert.equal(calls[0][1].workspaceId, workspace);
+  const sendRes = response(); await controller.send(req({ id: 'request-1', body: { accountId: '123', locationId: '456', connectionId: '507f1f77bcf86cd799439013', month: '2026-11' } }), sendRes); assert.equal(sendRes.statusCode, 200); assert.equal(calls[0][1].workspaceId, workspace); assert.equal(calls[0][1].requestId, 'request-1'); assert.equal(calls[0][1].deliver, true);
   const retryRes = response(); await controller.retry(req({ params: { id: '507f1f77bcf86cd799439013' } }), retryRes); assert.equal(retryRes.statusCode, 200); assert.equal(calls[1][0], 'retry');
+});
+
+test('manual send does not claim a previously accepted delivery as a new email', async () => {
+  const reportService = { generateAndDeliver: async () => ({ status: 'ALREADY_SENT', reasonCode: 'report_already_sent', reportId: 'r1', month: '2026-11' }) };
+  const controller = createMonthlyReportController({ reportService });
+  const res = response();
+  await controller.send(req({ body: { accountId: '123', locationId: '456', connectionId: '507f1f77bcf86cd799439013', month: '2026-11' } }), res);
+  assert.equal(res.statusCode, 409);
+  assert.match(res.body.error, /already sent/i);
+  assert.equal(res.body.result.reasonCode, 'report_already_sent');
 });
 
 test('manual Send rejects an unauthorized location before calling the report service', async () => {
@@ -76,6 +86,26 @@ test('manual Send rejects an unauthorized location before calling the report ser
   assert.equal(res.statusCode, 403);
   assert.equal(res.body.code, 'location_access_denied');
   assert.equal(called, false);
+});
+
+test('manual send surfaces report/PDF generation failures without claiming delivery', async () => {
+  const reportService = { generateAndDeliver: async () => { throw Object.assign(new Error('pdf failed'), { code: 'pdf_generation_failed', status: 502 }); } };
+  const controller = createMonthlyReportController({ reportService });
+  const res = response();
+  await controller.send(req({ body: { accountId: '123', locationId: '456', connectionId: '507f1f77bcf86cd799439013', month: '2026-11' } }), res);
+  assert.equal(res.statusCode, 502);
+  assert.equal(res.body.code, 'pdf_generation_failed');
+  assert.equal(res.body.error, 'Report email delivery failed.');
+});
+
+test('manual send returns a failure when Resend rejects the request', async () => {
+  const reportService = { generateAndDeliver: async () => { throw Object.assign(new Error('provider rejected'), { code: 'resend_rejected', status: 400, retryable: false }); } };
+  const controller = createMonthlyReportController({ reportService });
+  const res = response();
+  await controller.send(req({ body: { accountId: '123', locationId: '456', connectionId: '507f1f77bcf86cd799439013', month: '2026-11' } }), res);
+  assert.equal(res.statusCode, 502);
+  assert.equal(res.body.code, 'resend_rejected');
+  assert.equal(res.body.error, 'Report email delivery failed.');
 });
 
 test('test email logs a correlation ID and safe provider diagnostics on success', async () => {

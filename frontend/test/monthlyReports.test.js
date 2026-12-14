@@ -9,8 +9,11 @@ test('monthly report admin panel loads scoped settings, locations and exposes sa
   assert.match(source, /reportsApi\.updateSettings/);
   assert.match(source, /reportsApi\.testEmail/);
   assert.match(source, /reportsApi\.send/);
+  assert.match(source, /Generate and email report/);
+  assert.match(source, /onSubmit=\{sendReport\}/);
   assert.match(source, /reportsApi\.retry/);
   assert.match(source, /deliveryStatus/);
+  assert.match(source, /ALREADY_SENT/);
   assert.match(source, /recipientEmail/);
   assert.match(source, /Asia\/Kolkata/);
 });
