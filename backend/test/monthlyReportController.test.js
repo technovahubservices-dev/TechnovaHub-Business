@@ -21,6 +21,16 @@ test('monthly report settings are workspace scoped and validate recipients/timez
   const validRes = response(); await controller.updateSettings(req({ body: { enabled: true, recipientEmail: 'Owner@Example.com', timezone: 'Asia/Kolkata' } }), validRes); assert.equal(validRes.statusCode, 200); assert.equal(saved.recipientEmail, 'owner@example.com'); assert.equal(saved.enabled, true);
 });
 
+test('clearing the reporting recipient removes the persisted email with $unset', async () => {
+  let update;
+  const settingsModel = { findOneAndUpdate: (_filter, nextUpdate) => { update = nextUpdate; return chain({ enabled: false, timezone: 'Asia/Kolkata' }); } };
+  const controller = createMonthlyReportController({ settingsModel });
+  const res = response();
+  await controller.updateSettings(req({ body: { enabled: false, recipientEmail: '', timezone: 'Asia/Kolkata' } }), res);
+  assert.deepEqual(update.$unset, { recipientEmail: 1 });
+  assert.equal(Object.prototype.hasOwnProperty.call(update.$set, 'recipientEmail'), false);
+});
+
 test('monthly report history respects member location assignments', async () => {
   let filter;
   const reportModel = { find: (input) => { filter = input; return { sort: () => ({ limit: () => ({ lean: async () => [] }) }) }; } };
@@ -30,6 +40,25 @@ test('monthly report history respects member location assignments', async () => 
   assert.deepEqual(filter.locationId, { $in: ['456'] });
 });
 
+test('team members without assigned locations see no report history and report history omits pdfData', async () => {
+  let filter;
+  const reportModel = { find: (input) => { filter = input; return { sort: () => ({ limit: () => ({ lean: async () => [{ _id: 'r1', locationId: '456', pdfData: Buffer.from('private'), month: '2026-11' }] }) }) }; } };
+  const controller = createMonthlyReportController({ reportModel });
+  const res = response();
+  await controller.list({ workspace: { _id: workspace, role: 'team_member', locationIds: [] } }, res);
+  assert.deepEqual(filter.locationId, { $in: [] });
+  assert.equal(Object.prototype.hasOwnProperty.call(res.body.reports[0], 'pdfData'), false);
+});
+
+test('team members cannot export an unscoped legacy report', async () => {
+  const reportModel = { findOne: () => chain({ month: '2026-11', metrics: { newReviews: 1 } }) };
+  const controller = createMonthlyReportController({ reportModel });
+  const res = response();
+  await controller.export(req({ workspace: { _id: workspace, role: 'team_member', locationIds: ['456'] }, query: { month: '2026-11', locationId: '456', format: 'csv' } }), res);
+  assert.equal(res.statusCode, 403);
+  assert.equal(res.body.code, 'location_access_denied');
+});
+
 test('administrator send and retry delegate to the shared idempotent service', async () => {
   const calls = [];
   const reportService = { generateAndDeliver: async (input) => { calls.push(['send', input]); return { status: 'SENT', reportId: 'r1' }; }, retryReport: async (input) => { calls.push(['retry', input]); return { status: 'SENT', reportId: 'r1' }; } };
@@ -37,6 +66,16 @@ test('administrator send and retry delegate to the shared idempotent service', a
   const controller = createMonthlyReportController({ reportService, reportModel });
   const sendRes = response(); await controller.send(req({ body: { accountId: '123', locationId: '456', connectionId: '507f1f77bcf86cd799439013', month: '2026-11' } }), sendRes); assert.equal(sendRes.statusCode, 200); assert.equal(calls[0][1].workspaceId, workspace);
   const retryRes = response(); await controller.retry(req({ params: { id: '507f1f77bcf86cd799439013' } }), retryRes); assert.equal(retryRes.statusCode, 200); assert.equal(calls[1][0], 'retry');
+});
+
+test('manual Send rejects an unauthorized location before calling the report service', async () => {
+  let called = false;
+  const controller = createMonthlyReportController({ reportService: { generateAndDeliver: async () => { called = true; return { status: 'SENT' }; } } });
+  const res = response();
+  await controller.send(req({ workspace: { workspace: { _id: workspace }, role: 'team_member', locationIds: ['999'] }, body: { accountId: '123', locationId: '456', connectionId: '507f1f77bcf86cd799439013', month: '2026-11' } }), res);
+  assert.equal(res.statusCode, 403);
+  assert.equal(res.body.code, 'location_access_denied');
+  assert.equal(called, false);
 });
 
 test('existing Generate action delegates to keyword-aware report generation without email delivery', async () => {

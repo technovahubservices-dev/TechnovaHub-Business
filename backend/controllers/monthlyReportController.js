@@ -10,6 +10,20 @@ import { hasLocationAccess } from '../services/workspaceAuthorization.js';
 const accountIdPattern = /^\d+$/;
 const locationIdPattern = /^\d+$/;
 const workspaceId = (req) => req.workspace?.workspace?._id ?? req.workspace?._id;
+const restrictedLocationRole = (access) => ['team_member', 'staff'].includes(access?.role);
+const reportLocationAccess = (access, locationId) => {
+  if (restrictedLocationRole(access)) return Array.isArray(access.locationIds) && access.locationIds.map(String).includes(String(locationId));
+  return hasLocationAccess(access, locationId);
+};
+const reportLocationFilter = (access) => restrictedLocationRole(access)
+  ? { locationId: { $in: Array.isArray(access.locationIds) ? access.locationIds.map(String) : [] } }
+  : {};
+const withoutPdfData = (report) => {
+  if (!report || typeof report !== 'object') return report;
+  const safe = { ...report };
+  delete safe.pdfData;
+  return safe;
+};
 
 export function createMonthlyReportController(dependencies = {}) {
   const settingsModel = dependencies.settingsModel ?? MonthlyReportSettings;
@@ -23,8 +37,9 @@ export function createMonthlyReportController(dependencies = {}) {
   async function list(req, res) {
     const reportModel = dependencies.reportModel ?? ClientReport;
     const access = req.workspace;
-    const locationFilter = access?.role === 'business_owner' || !Array.isArray(access?.locationIds) || access.locationIds.length === 0 ? {} : { locationId: { $in: access.locationIds.map(String) } };
-    return res.json({ reports: await reportModel.find({ workspace: workspaceId(req), ...locationFilter }).sort('-month').limit(24).lean() });
+    const locationFilter = reportLocationFilter(access);
+    const reports = await reportModel.find({ workspace: workspaceId(req), ...locationFilter }).sort('-month').limit(24).lean();
+    return res.json({ reports: (reports ?? []).map(withoutPdfData) });
   }
   async function updateSettings(req, res) {
     const recipientEmail = normalizeRecipientEmail(req.body?.recipientEmail);
@@ -32,7 +47,10 @@ export function createMonthlyReportController(dependencies = {}) {
     const timezone = req.body?.timezone || 'Asia/Kolkata';
     try { assertTimezone(timezone); } catch { return res.status(400).json({ error: 'Provide a valid IANA reporting timezone.', code: 'invalid_report_timezone' }); }
     if (typeof req.body?.enabled !== 'boolean') return res.status(400).json({ error: 'Choose whether monthly reports are enabled.', code: 'invalid_report_enabled' });
-    const settings = await settingsModel.findOneAndUpdate({ workspace: workspaceId(req) }, { $set: { enabled: req.body.enabled, recipientEmail: recipientEmail || undefined, timezone, updatedBy: req.user._id } }, { upsert: true, new: true, setDefaultsOnInsert: true }).lean();
+    const update = { $set: { enabled: req.body.enabled, timezone, updatedBy: req.user._id } };
+    if (recipientEmail) update.$set.recipientEmail = recipientEmail;
+    else update.$unset = { recipientEmail: 1 };
+    const settings = await settingsModel.findOneAndUpdate({ workspace: workspaceId(req) }, update, { upsert: true, new: true, setDefaultsOnInsert: true }).lean();
     return res.json({ settings: { enabled: Boolean(settings.enabled), recipientEmail: settings.recipientEmail ?? '', timezone: settings.timezone } });
   }
   async function generate(req, res) {
@@ -40,7 +58,7 @@ export function createMonthlyReportController(dependencies = {}) {
     const locationId = String(req.body?.locationId ?? '');
     const connectionId = String(req.body?.connectionId ?? '');
     if (!accountIdPattern.test(accountId) || !locationIdPattern.test(locationId) || !mongoose.isObjectIdOrHexString(connectionId)) return res.status(400).json({ error: 'Choose a valid Google account, location and connection.', code: 'invalid_report_target' });
-    if (!hasLocationAccess(req.workspace, locationId)) return res.status(403).json({ error: 'You do not have access to this Google location.', code: 'location_access_denied' });
+    if (!reportLocationAccess(req.workspace, locationId)) return res.status(403).json({ error: 'You do not have access to this Google location.', code: 'location_access_denied' });
     try {
       const result = await reportService.generateReport({ workspaceId: workspaceId(req), accountId, locationId, connectionId, userId: req.user._id, month: req.body?.month });
       if (result.status === 'SKIPPED') return res.status(409).json({ result });
@@ -53,12 +71,13 @@ export function createMonthlyReportController(dependencies = {}) {
   async function send(req, res) {
     const accountId = String(req.body?.accountId ?? ''); const locationId = String(req.body?.locationId ?? ''); const connectionId = String(req.body?.connectionId ?? '');
     if (!accountIdPattern.test(accountId) || !locationIdPattern.test(locationId) || !mongoose.isObjectIdOrHexString(connectionId)) return res.status(400).json({ error: 'Choose a valid Google account, location and connection.', code: 'invalid_report_target' });
+    if (!reportLocationAccess(req.workspace, locationId)) return res.status(403).json({ error: 'You do not have access to this Google location.', code: 'location_access_denied' });
     try { const result = await reportService.generateAndDeliver({ workspaceId: workspaceId(req), accountId, locationId, connectionId, userId: req.user._id, month: req.body?.month, force: true }); return res.status(result.status === 'SENT' ? 200 : result.status === 'SKIPPED' ? 409 : 202).json({ result }); }
     catch (error) { return res.status(error?.retryable ? 503 : 502).json({ error: error?.retryable ? 'Report email delivery is temporarily unavailable.' : 'Report email delivery failed.', code: error?.code ?? 'report_delivery_failed' }); }
   }
   async function retry(req, res) {
     if (!mongoose.isObjectIdOrHexString(req.params.id)) return res.status(400).json({ error: 'Invalid report ID.' });
-    try { const existing = await (dependencies.reportModel ?? ClientReport).findOne({ _id: req.params.id, workspace: workspaceId(req) }).lean(); if (!existing) return res.status(404).json({ error: 'Report not found.' }); if (!existing.accountId || !existing.locationId || !existing.googleConnection) return res.status(409).json({ error: 'This legacy report has no linked Google location and cannot be retried automatically.', code: 'report_target_missing' }); if (!hasLocationAccess(req.workspace, existing.locationId)) return res.status(403).json({ error: 'You do not have access to this report location.', code: 'location_access_denied' }); const result = await reportService.retryReport({ reportId: req.params.id, workspaceId: workspaceId(req), userId: req.user._id }); if (result.status === 'NOT_FOUND') return res.status(404).json({ error: 'Report not found.' }); return res.status(result.status === 'SENT' ? 200 : 202).json({ result }); }
+    try { const existing = await (dependencies.reportModel ?? ClientReport).findOne({ _id: req.params.id, workspace: workspaceId(req) }).lean(); if (!existing) return res.status(404).json({ error: 'Report not found.' }); if (!existing.accountId || !existing.locationId || !existing.googleConnection) return res.status(409).json({ error: 'This legacy report has no linked Google location and cannot be retried automatically.', code: 'report_target_missing' }); if (!reportLocationAccess(req.workspace, existing.locationId)) return res.status(403).json({ error: 'You do not have access to this report location.', code: 'location_access_denied' }); const result = await reportService.retryReport({ reportId: req.params.id, workspaceId: workspaceId(req), userId: req.user._id }); if (result.status === 'NOT_FOUND') return res.status(404).json({ error: 'Report not found.' }); return res.status(result.status === 'SENT' ? 200 : 202).json({ result }); }
     catch (error) { return res.status(error?.retryable ? 503 : 502).json({ error: 'Report retry failed.', code: error?.code ?? 'report_retry_failed' }); }
   }
   async function testEmail(req, res) {
@@ -76,7 +95,8 @@ export function createMonthlyReportController(dependencies = {}) {
     let report = await reportModel.findOne(filter).lean();
     if (!report && req.query?.locationId) report = await reportModel.findOne({ workspace: workspaceId(req), month, locationId: { $exists: false } }).lean();
     if (!report) return res.status(404).json({ error: 'Report not found.' });
-    if (report.locationId && !hasLocationAccess(req.workspace, report.locationId)) return res.status(403).json({ error: 'You do not have access to this report location.', code: 'location_access_denied' });
+    if (!report.locationId && restrictedLocationRole(req.workspace)) return res.status(403).json({ error: 'You do not have access to this report location.', code: 'location_access_denied' });
+    if (report.locationId && !reportLocationAccess(req.workspace, report.locationId)) return res.status(403).json({ error: 'You do not have access to this report location.', code: 'location_access_denied' });
     const format = String(req.query?.format ?? '').toLowerCase();
     const unavailable = (value) => value === null || value === undefined ? 'Unavailable' : value;
     if (format === 'pdf') {
