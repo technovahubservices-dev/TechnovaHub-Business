@@ -1,4 +1,5 @@
 import mongoose from 'mongoose';
+import { randomUUID } from 'node:crypto';
 import ExcelJS from 'exceljs';
 import MonthlyReportSettings from '../models/MonthlyReportSettings.js';
 import ClientReport from '../models/ClientReport.js';
@@ -23,6 +24,20 @@ const withoutPdfData = (report) => {
   const safe = { ...report };
   delete safe.pdfData;
   return safe;
+};
+const safeDiagnosticMessage = (value) => String(value ?? '')
+  .replace(/https?:\/\/[^\s]+/gi, '[endpoint]')
+  .replace(/bearer\s+[^\s]+/gi, 'Bearer [redacted]')
+  .replace(/[\w.+-]+@[\w.-]+\.[A-Za-z]{2,}/g, '[email]')
+  .replace(/(?:api[_-]?key|token|secret|password)[=:]?[^\s]+/gi, '[redacted]')
+  .slice(0, 240);
+const testEmailProviderError = (error) => {
+  const provider = error?.response?.data?.error ?? error?.response?.data;
+  return {
+    httpStatus: error?.status ?? error?.response?.status ?? null,
+    providerCode: typeof provider?.code === 'string' ? safeDiagnosticMessage(provider.code) : (typeof error?.code === 'string' ? safeDiagnosticMessage(error.code) : null),
+    providerMessage: safeDiagnosticMessage(provider?.message ?? error?.message),
+  };
 };
 
 export function createMonthlyReportController(dependencies = {}) {
@@ -81,10 +96,18 @@ export function createMonthlyReportController(dependencies = {}) {
     catch (error) { return res.status(error?.retryable ? 503 : 502).json({ error: 'Report retry failed.', code: error?.code ?? 'report_retry_failed' }); }
   }
   async function testEmail(req, res) {
-    const settings = await settingsModel.findOne({ workspace: workspaceId(req) }).lean(); const recipientEmail = normalizeRecipientEmail(settings?.recipientEmail); if (!recipientEmail) return res.status(409).json({ error: 'Configure a valid reporting email before sending a test.', code: 'report_recipient_missing' });
-    const business = await businessModel.findById(workspaceId(req)).select('businessName').lean(); const month = new Date().toISOString().slice(0, 7); const report = { month, coverageStart: `${month}-01`, coverageEnd: `${month}-01`, timezone: settings?.timezone || 'Asia/Kolkata', metrics: {}, performanceSeries: [], performanceCoverage: null, postOperations: null, unavailableReasons: { test: 'Test email; no report data was generated.' } }; const pdf = await buildMonthlyReportPdf({ report, businessName: business?.businessName || 'Business', locationName: 'Test email' });
-    try { const result = await emailSender({ recipientEmail, businessName: business?.businessName || 'Business', locationName: 'Test email', report, pdf, idempotencyKey: `monthly-report-test:${workspaceId(req)}:${new Date().toISOString().slice(0, 10)}` }); return res.json({ result: { status: 'SENT', messageId: result.messageId } }); }
-    catch (error) { return res.status(error?.retryable ? 503 : 502).json({ error: 'Test email failed.', code: error?.code ?? 'test_email_failed' }); }
+    const startedAt = Date.now(); const requestId = typeof req.id === 'string' && req.id ? req.id : (typeof req.requestId === 'string' && req.requestId ? req.requestId : randomUUID()); const currentWorkspace = workspaceId(req); const logger = req.logger ?? console; const diagnosticBase = { requestId, workspaceId: String(currentWorkspace), recipientConfigured: false, resendApiKeyPresent: Boolean(String(process.env.RESEND_API_KEY ?? '').trim()), senderConfigured: Boolean(normalizeRecipientEmail(process.env.RESEND_FROM_EMAIL) && String(process.env.RESEND_FROM_NAME ?? 'TechnovaHub').trim()) }; let stage = 'settings_lookup';
+    logger.info?.('Monthly report test email started', { ...diagnosticBase, stage });
+    try {
+      const settings = await settingsModel.findOne({ workspace: currentWorkspace }).lean(); const recipientEmail = normalizeRecipientEmail(settings?.recipientEmail); const configured = { ...diagnosticBase, recipientConfigured: Boolean(recipientEmail) };
+      if (!recipientEmail) { logger.warn?.('Monthly report test email failed', { ...configured, failureStage: stage, elapsedMs: Date.now() - startedAt, reasonCode: 'report_recipient_missing' }); return res.status(409).json({ error: 'Configure a valid reporting email before sending a test.', code: 'report_recipient_missing' }); }
+      stage = 'business_lookup'; const business = await businessModel.findById(currentWorkspace).select('businessName').lean(); const month = new Date().toISOString().slice(0, 7); const report = { month, coverageStart: `${month}-01`, coverageEnd: `${month}-01`, timezone: settings?.timezone || 'Asia/Kolkata', metrics: {}, performanceSeries: [], performanceCoverage: null, postOperations: null, unavailableReasons: { test: 'Test email; no report data was generated.' } };
+      stage = 'pdf_generation'; const pdf = await buildMonthlyReportPdf({ report, businessName: business?.businessName || 'Business', locationName: 'Test email' });
+      stage = 'resend_request'; const result = await emailSender({ recipientEmail, businessName: business?.businessName || 'Business', locationName: 'Test email', report, pdf, idempotencyKey: `monthly-report-test:${currentWorkspace}:${new Date().toISOString().slice(0, 10)}` });
+      logger.info?.('Monthly report test email completed', { ...configured, stage, status: 'SENT', elapsedMs: Date.now() - startedAt }); return res.json({ result: { status: 'SENT', messageId: result.messageId } });
+    } catch (error) {
+      const provider = testEmailProviderError(error); logger.warn?.('Monthly report test email failed', { ...diagnosticBase, failureStage: stage, elapsedMs: Date.now() - startedAt, ...provider }); return res.status(error?.retryable ? 503 : 502).json({ error: 'Test email failed.', code: error?.code ?? 'test_email_failed' });
+    }
   }
   async function exportReport(req, res) {
     const reportModel = dependencies.reportModel ?? ClientReport;
