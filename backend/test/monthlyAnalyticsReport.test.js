@@ -302,7 +302,7 @@ test('monthly delivery does not call Resend again after a confirmed prior send',
 test('development manual force-send bypasses a prior SENT record with a fresh idempotency key', async () => {
   let reportState = { _id: 'r-force', deliveryStatus: 'SENT', resendMessageId: 're_old' }; let providerCalls = 0; let requestBody;
   const previousForceFlag = process.env.MONTHLY_REPORT_DEV_FORCE_RESEND;
-  process.env.MONTHLY_REPORT_DEV_FORCE_RESEND = 'true';
+  process.env.MONTHLY_REPORT_DEV_FORCE_RESEND = ' TRUE ';
   const reportModel = {
     findOne: () => ({ lean: async () => ({ ...reportState }) }),
     findOneAndUpdate: (_filter, update) => ({ lean: async () => { reportState = { ...reportState, ...(update.$set || {}) }; return { ...reportState }; } }),

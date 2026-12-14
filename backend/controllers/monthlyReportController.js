@@ -89,7 +89,7 @@ export function createMonthlyReportController(dependencies = {}) {
     if (!reportLocationAccess(req.workspace, locationId)) return res.status(403).json({ error: 'You do not have access to this Google location.', code: 'location_access_denied' });
     const requestId = typeof req.id === 'string' && req.id ? req.id : (typeof req.requestId === 'string' && req.requestId ? req.requestId : randomUUID());
     // Temporary development verification switch. Keep disabled in production; automatic jobs never set it.
-    const manualForceSend = process.env.MONTHLY_REPORT_DEV_FORCE_RESEND === 'true';
+    const manualForceSend = ['true', '1', 'yes'].includes(String(process.env.MONTHLY_REPORT_DEV_FORCE_RESEND ?? '').trim().toLowerCase());
     try { const result = await reportService.generateAndDeliver({ workspaceId: workspaceId(req), accountId, locationId, connectionId, userId: req.user._id, month: req.body?.month, force: true, deliver: true, manualForceSend, requestId }); if (result.status === 'ALREADY_SENT') return res.status(409).json({ error: 'This monthly report was already sent; no duplicate email was submitted.', code: result.reasonCode, result }); return res.status(result.status === 'SENT' ? 200 : result.status === 'SKIPPED' ? 409 : 202).json({ result }); }
     catch (error) { return res.status(error?.retryable ? 503 : 502).json({ error: error?.retryable ? 'Report email delivery is temporarily unavailable.' : 'Report email delivery failed.', code: error?.code ?? 'report_delivery_failed' }); }
   }

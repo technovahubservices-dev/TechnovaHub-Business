@@ -81,7 +81,7 @@ test('manual send does not claim a previously accepted delivery as a new email',
 test('manual send enables the explicitly gated development force-send mode', async () => {
   let input;
   const previous = process.env.MONTHLY_REPORT_DEV_FORCE_RESEND;
-  process.env.MONTHLY_REPORT_DEV_FORCE_RESEND = 'true';
+  process.env.MONTHLY_REPORT_DEV_FORCE_RESEND = ' TRUE ';
   try {
     const controller = createMonthlyReportController({ reportService: { generateAndDeliver: async (value) => { input = value; return { status: 'SENT', messageId: 're-dev' }; } } });
     const res = response();
