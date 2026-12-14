@@ -6,6 +6,7 @@ import {
   fetchMonthlyKeywords,
   MAX_KEYWORD_PAGES,
   normalizeRecipientEmail,
+  resendIdempotencyKey,
   previousCompletedMonth,
   previousReportMonth,
   reportPeriod,
@@ -64,7 +65,7 @@ test('Resend email sends a PDF with idempotency and never returns provider conte
   assert.deepEqual(result, { messageId: 're_123' });
   assert.equal(request[0], 'https://api.resend.com/emails');
   assert.equal(request[1].headers.Authorization, 'Bearer secret-test-key');
-  assert.equal(request[1].headers['Idempotency-Key'], 'monthly-report:test');
+  assert.equal(request[1].headers['Idempotency-Key'], resendIdempotencyKey('monthly-report:test', request[1].body));
   const body = JSON.parse(request[1].body);
   assert.equal(body.to[0], 'owner@example.com');
   assert.equal(body.attachments[0].filename, 'technovahub-report-2026-11.pdf');
@@ -76,9 +77,24 @@ test('Resend email sends a PDF with idempotency and never returns provider conte
   assert.match(escapedBody.html, /Main &amp; Branch/);
 });
 
+test('Resend reuses a key for an identical payload but separates changed report content', async () => {
+  const keys = [];
+  const fetchImpl = async (_url, options) => { keys.push(options.headers['Idempotency-Key']); return { ok: true, status: 200, json: async () => ({ id: `re_${keys.length}` }) }; };
+  const input = { config: { apiKey: 'x', fromEmail: 'reports@example.com', fromName: 'TechnovaHub' }, recipientEmail: 'owner@example.com', businessName: 'Demo', locationName: 'Main', report: { month: '2026-11' }, idempotencyKey: 'monthly-report:operation-1', fetchImpl };
+  await sendReportEmail({ ...input, pdf: Buffer.from('same') });
+  await sendReportEmail({ ...input, pdf: Buffer.from('same') });
+  await sendReportEmail({ ...input, pdf: Buffer.from('changed') });
+  assert.equal(keys[0], keys[1]);
+  assert.notEqual(keys[1], keys[2]);
+});
+
 test('Resend rate limits are retryable and missing configuration is permanent', async () => {
   await assert.rejects(() => sendReportEmail({ config: { apiKey: 'x', fromEmail: 'reports@example.com', fromName: 'TechnovaHub' }, recipientEmail: 'owner@example.com', report: { month: '2026-11' }, pdf: Buffer.from('pdf'), fetchImpl: async () => ({ ok: false, status: 429, json: async () => ({ message: 'slow down' }) }) }), (error) => error.code === 'resend_rate_limited' && error.retryable === true);
   await assert.rejects(() => sendReportEmail({ config: null, recipientEmail: 'owner@example.com', report: { month: '2026-11' }, pdf: Buffer.from('pdf'), fetchImpl: async () => ({}) }), (error) => error.code === 'resend_not_configured' && error.retryable === false);
+});
+
+test('Resend idempotency conflicts are surfaced as permanent delivery errors', async () => {
+  await assert.rejects(() => sendReportEmail({ config: { apiKey: 'x', fromEmail: 'reports@example.com', fromName: 'TechnovaHub' }, recipientEmail: 'owner@example.com', report: { month: '2026-11' }, pdf: Buffer.from('pdf'), idempotencyKey: 'monthly-report:conflict', fetchImpl: async () => ({ ok: false, status: 409, json: async () => ({ message: 'idempotency conflict' }) }) }), (error) => error.code === 'resend_rejected' && error.status === 409 && error.retryable === false);
 });
 
 test('Resend transport failures are marked uncertain for idempotent recovery', async () => {

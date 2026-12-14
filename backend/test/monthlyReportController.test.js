@@ -80,10 +80,11 @@ test('manual Send rejects an unauthorized location before calling the report ser
 
 test('test email logs a correlation ID and safe provider diagnostics on success', async () => {
   const logs = [];
+  const keys = [];
   const controller = createMonthlyReportController({
     settingsModel: { findOne: () => chain({ recipientEmail: 'owner@example.com', timezone: 'Asia/Kolkata' }) },
     businessModel: { findById: () => ({ select: () => chain({ businessName: 'Demo Business' }) }) },
-    emailSender: async () => ({ messageId: 'resend-id' }),
+    emailSender: async (input) => { keys.push(input.idempotencyKey); return { messageId: 'resend-id' }; },
   });
   const res = response();
   await controller.testEmail(req({ id: 'test-request-1', logger: { info: (...args) => logs.push(args), warn: (...args) => logs.push(args) } }), res);
@@ -96,6 +97,11 @@ test('test email logs a correlation ID and safe provider diagnostics on success'
   assert.equal(completed[1].recipientConfigured, true);
   assert.equal(typeof completed[1].elapsedMs, 'number');
   assert.equal(Object.prototype.hasOwnProperty.call(completed[1], 'recipientEmail'), false);
+  const second = response();
+  await controller.testEmail(req({ id: 'test-request-2', logger: { info: (...args) => logs.push(args), warn: (...args) => logs.push(args) } }), second);
+  assert.equal(second.statusCode, 200);
+  assert.equal(keys.length, 2);
+  assert.notEqual(keys[0], keys[1]);
 });
 
 test('test email returns a safe failure and logs provider status without secrets', async () => {
@@ -117,6 +123,19 @@ test('test email returns a safe failure and logs provider status without secrets
   assert.match(failed[1].providerMessage, /redacted/);
   assert.doesNotMatch(JSON.stringify(failed[1]), /super-secret/);
   assert.doesNotMatch(JSON.stringify(failed[1]), /owner@example\.com/);
+});
+
+test('test email rejects a missing recipient before invoking Resend', async () => {
+  let called = false;
+  const controller = createMonthlyReportController({
+    settingsModel: { findOne: () => chain({ recipientEmail: '' }) },
+    emailSender: async () => { called = true; return { messageId: 'unexpected' }; },
+  });
+  const res = response();
+  await controller.testEmail(req({ logger: { info: () => {}, warn: () => {} } }), res);
+  assert.equal(res.statusCode, 409);
+  assert.equal(res.body.code, 'report_recipient_missing');
+  assert.equal(called, false);
 });
 
 test('existing Generate action delegates to keyword-aware report generation without email delivery', async () => {

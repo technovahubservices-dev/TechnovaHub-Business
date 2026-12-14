@@ -1,5 +1,6 @@
 import PDFDocument from 'pdfkit';
 import mongoose from 'mongoose';
+import { createHash } from 'node:crypto';
 import Business from '../models/Business.js';
 import ClientReport from '../models/ClientReport.js';
 import CustomerEnquiry from '../models/CustomerEnquiry.js';
@@ -329,6 +330,12 @@ export function readResendConfig(env = process.env) {
   return { apiKey, fromEmail, fromName };
 }
 
+export function resendIdempotencyKey(baseKey, payload) {
+  if (!baseKey) return undefined;
+  const fingerprint = createHash('sha256').update(typeof payload === 'string' ? payload : JSON.stringify(payload)).digest('hex').slice(0, 32);
+  return `${String(baseKey)}:${fingerprint}`;
+}
+
 export async function sendReportEmail({ config = readResendConfig(), recipientEmail, businessName, locationName, report, pdf, fetchImpl = globalThis.fetch, idempotencyKey }) {
   const to = normalizeRecipientEmail(recipientEmail);
   if (!config) throw Object.assign(new Error('Resend email configuration is missing.'), { code: 'resend_not_configured', retryable: false });
@@ -345,7 +352,7 @@ export async function sendReportEmail({ config = readResendConfig(), recipientEm
     catch { throw Object.assign(new Error('The email provider request outcome is uncertain.'), { code: 'resend_transport_error', retryable: true }); }
     finally { if (timeout) clearTimeout(timeout); }
   };
-  const safeBusinessName = escapeHtml(businessName || 'Business'); const safeLocationName = escapeHtml(locationName); const response = await fetchImpl('https://api.resend.com/emails', { method: 'POST', headers: { Authorization: `Bearer ${config.apiKey}`, 'Content-Type': 'application/json', ...(idempotencyKey ? { 'Idempotency-Key': idempotencyKey } : {}) }, body: JSON.stringify({ from: `${config.fromName} <${config.fromEmail}>`, to: [to], subject: `${businessName || 'Business'} — ${report.month} Google Business Profile report`, html: `<p>Hello,</p><p>Your monthly Google Business Profile report for <strong>${safeBusinessName}</strong>${safeLocationName ? ` (${safeLocationName})` : ''} is attached.</p><p>Unavailable metrics are labelled as unavailable and are not treated as zero.</p>`, attachments: [{ filename: `technovahub-report-${report.month}.pdf`, content: pdf.toString('base64') }] }) });
+  const safeBusinessName = escapeHtml(businessName || 'Business'); const safeLocationName = escapeHtml(locationName); const requestBody = JSON.stringify({ from: `${config.fromName} <${config.fromEmail}>`, to: [to], subject: `${businessName || 'Business'} — ${report.month} Google Business Profile report`, html: `<p>Hello,</p><p>Your monthly Google Business Profile report for <strong>${safeBusinessName}</strong>${safeLocationName ? ` (${safeLocationName})` : ''} is attached.</p><p>Unavailable metrics are labelled as unavailable and are not treated as zero.</p>`, attachments: [{ filename: `technovahub-report-${report.month}.pdf`, content: pdf.toString('base64') }] }); const providerIdempotencyKey = resendIdempotencyKey(idempotencyKey, requestBody); const response = await fetchImpl('https://api.resend.com/emails', { method: 'POST', headers: { Authorization: `Bearer ${config.apiKey}`, 'Content-Type': 'application/json', ...(providerIdempotencyKey ? { 'Idempotency-Key': providerIdempotencyKey } : {}) }, body: requestBody });
   const body = await response.json().catch(() => ({}));
   if (!response.ok || !body.id) { const error = Object.assign(new Error(String(body.message ?? 'Resend rejected the report email.').slice(0, 240)), { code: response.status === 429 ? 'resend_rate_limited' : 'resend_rejected', status: response.status, retryable: response.status >= 500 || response.status === 429 }); throw error; }
   return { messageId: body.id };
