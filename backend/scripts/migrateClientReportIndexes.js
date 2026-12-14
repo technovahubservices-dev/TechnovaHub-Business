@@ -8,8 +8,48 @@ dotenv.config({ path: fileURLToPath(new URL('../.env', import.meta.url)), quiet:
 
 export const OLD_INDEX = 'workspace_1_month_1';
 export const NEW_INDEX = 'workspace_1_month_1_locationId_1';
+export const OLD_INDEX_KEY = Object.freeze({ workspace: 1, month: 1 });
+export const NEW_INDEX_KEY = Object.freeze({ workspace: 1, month: 1, locationId: 1 });
 
 const id = (value) => String(value);
+
+const exactKey = (actual, expected) => {
+  const actualEntries = Object.entries(actual ?? {});
+  const expectedEntries = Object.entries(expected);
+  return actualEntries.length === expectedEntries.length
+    && actualEntries.every(([field, direction], index) => {
+      const [expectedField, expectedDirection] = expectedEntries[index];
+      return field === expectedField && direction === expectedDirection;
+    });
+};
+
+const indexMatches = (index, expectedKey) => exactKey(index?.key, expectedKey) && index?.unique === true;
+
+const keyPart = (value) => {
+  if (value === undefined) return { type: 'undefined' };
+  if (value === null) return { type: 'null' };
+  if (value && typeof value === 'object' && typeof value.toHexString === 'function') {
+    return { type: 'objectId', value: value.toHexString() };
+  }
+  return { type: typeof value, value: String(value) };
+};
+
+const duplicateKey = (record) => JSON.stringify([
+  keyPart(record.workspace),
+  keyPart(record.month),
+  record.locationId == null || record.locationId === ''
+    ? { type: 'legacy-location' }
+    : keyPart(record.locationId),
+]);
+
+const indexIssue = (index, expectedName, expectedKey) => ({
+  name: index.name ?? null,
+  expectedName,
+  key: index.key ?? {},
+  unique: index.unique === true,
+  expectedKey,
+  expectedUnique: true,
+});
 
 export async function migrateClientReportIndexes({ collection = ClientReport.collection, dryRun = true } = {}) {
   const records = await collection.find({}, { projection: { _id: 1, workspace: 1, month: 1, locationId: 1 } }).toArray();
@@ -17,7 +57,7 @@ export async function migrateClientReportIndexes({ collection = ClientReport.col
   const legacyRecords = [];
   const conflicts = [];
   for (const record of records) {
-    const key = `${id(record.workspace)}:${record.month}:${record.locationId == null || record.locationId === '' ? '<legacy>' : id(record.locationId)}`;
+    const key = duplicateKey(record);
     const list = groups.get(key) || [];
     list.push(record);
     groups.set(key, list);
@@ -31,11 +71,41 @@ export async function migrateClientReportIndexes({ collection = ClientReport.col
     return result;
   }
   const existing = typeof collection.indexes === 'function' ? await collection.indexes() : [];
-  const newIndex = existing.find((index) => index.name === NEW_INDEX || (index.key?.workspace === 1 && index.key?.month === 1 && index.key?.locationId === 1));
-  const oldIndex = existing.find((index) => index.name === OLD_INDEX || (index.key?.workspace === 1 && index.key?.month === 1 && !('locationId' in index.key)));
+  const issues = [];
+  for (const index of existing) {
+    if (index.name === NEW_INDEX && !indexMatches(index, NEW_INDEX_KEY)) {
+      issues.push(indexIssue(index, NEW_INDEX, NEW_INDEX_KEY));
+    }
+    if (index.name === OLD_INDEX && !indexMatches(index, OLD_INDEX_KEY)) {
+      issues.push(indexIssue(index, OLD_INDEX, OLD_INDEX_KEY));
+    }
+    if (exactKey(index.key, NEW_INDEX_KEY) && index.unique !== true) {
+      issues.push(indexIssue(index, NEW_INDEX, NEW_INDEX_KEY));
+    }
+    if (exactKey(index.key, OLD_INDEX_KEY) && index.unique !== true) {
+      issues.push(indexIssue(index, OLD_INDEX, OLD_INDEX_KEY));
+    }
+  }
+  const newIndexes = existing.filter((index) => indexMatches(index, NEW_INDEX_KEY));
+  const oldIndexes = existing.filter((index) => indexMatches(index, OLD_INDEX_KEY));
+  if (newIndexes.length > 1 || oldIndexes.length > 1) {
+    issues.push({
+      reason: 'ambiguous_exact_index_candidates',
+      replacementCandidates: newIndexes.map((index) => index.name ?? null),
+      legacyCandidates: oldIndexes.map((index) => index.name ?? null),
+    });
+  }
+  const newIndex = newIndexes[0];
+  const oldIndex = oldIndexes[0];
   const hasNew = Boolean(newIndex);
   const hasOld = Boolean(oldIndex);
   result.indexes = { newPresent: hasNew, oldPresent: hasOld, oldIndexName: oldIndex?.name ?? null };
+  if (issues.length) {
+    result.blocked = true;
+    result.reason = 'invalid_index_definition';
+    result.indexIssues = issues;
+    return result;
+  }
   if (!hasNew && !dryRun) {
     await collection.createIndex({ workspace: 1, month: 1, locationId: 1 }, { unique: true, name: NEW_INDEX });
     result.createdIndex = true;
