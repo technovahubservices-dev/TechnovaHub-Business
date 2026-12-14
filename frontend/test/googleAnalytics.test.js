@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { readFileSync } from 'node:fs';
 import { analyticsErrorMessage, dateInTimeZone, normalizeAnalyticsSeries, normalizePostOperationCounts, rangeStartInTimeZone } from '../src/services/googleAnalyticsUtils.js';
+import { collectKeywordPages } from '../src/services/googleAnalyticsPagination.js';
 
 test('analytics preserves genuine zero operation counts and normalizes persisted counts', () => {
   assert.deepEqual(normalizePostOperationCounts({ scheduled: 0, publishing: 1, published: '3', failed: 2, blocked: 0, uncertain: 1, reconciliationPending: 0 }), {
@@ -54,4 +55,33 @@ test('analytics page resets keyword cursors for every query context change', () 
   assert.match(source, /pagesByContext/);
   assert.match(source, /timezone \}/);
   assert.match(source, /row\.search = \(row\.search \?\? 0\) \+ v\.value/);
+});
+
+test('keyword pagination collects every page and preserves threshold values', async () => {
+  const calls = [];
+  const result = await collectKeywordPages(async (pageToken) => {
+    calls.push(pageToken);
+    return pageToken
+      ? { keywords: [{ keyword: 'second', value: null, threshold: '15' }] }
+      : { keywords: [{ keyword: 'first', value: '43', threshold: null }], nextPageToken: 'page-2' };
+  });
+  assert.deepEqual(calls, [undefined, 'page-2']);
+  assert.deepEqual(result.keywords, [
+    { keyword: 'first', value: '43', threshold: null },
+    { keyword: 'second', value: null, threshold: '15' },
+  ]);
+  assert.equal(result.nextPageToken, null);
+  assert.deepEqual(result.keywordCoverage, { complete: true, pagesFetched: 2, reasonCode: 'complete' });
+});
+
+test('keyword pagination bounds repeated pages without silently claiming completeness', async () => {
+  let calls = 0;
+  const result = await collectKeywordPages(async () => {
+    calls += 1;
+    return { keywords: [{ keyword: `page-${calls}`, value: null, threshold: '15' }], nextPageToken: 'same-token' };
+  }, undefined, { maxPages: 3 });
+  assert.equal(calls, 2);
+  assert.equal(result.keywordCoverage.complete, false);
+  assert.equal(result.keywordCoverage.reasonCode, 'repeated_page_token');
+  assert.equal(result.keywords.length, 2);
 });
