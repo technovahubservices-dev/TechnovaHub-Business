@@ -1,14 +1,14 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import Business from '../models/Business.js';
-import { createGoogleAnalyticsController, normalizeSeries } from '../controllers/googleAnalyticsController.js';
+import { analyticsCoverage, createGoogleAnalyticsController, normalizeSeries, validateAnalyticsDates } from '../controllers/googleAnalyticsController.js';
 import { google } from 'googleapis';
-import { googlePerformanceClient } from '../services/googlePerformanceClient.js';
+import { googlePerformanceClient, validatePerformanceResponse } from '../services/googlePerformanceClient.js';
 
 const res = () => ({ statusCode: 200, status(n) { this.statusCode = n; return this; }, json(data) { this.data = data; return this; } });
 test('performance client uses documented v1 resource paths and snake_case date query fields', async (t) => {
   const transport = Object.getPrototypeOf(new google.auth.OAuth2().transporter);
-  const request = t.mock.method(transport, 'request', async (options) => ({ data: { ok: true, options } }));
+  const request = t.mock.method(transport, 'request', async (options) => ({ data: options.url.includes('searchkeywords') ? { searchKeywordsCounts: [] } : options.url.includes('getDailyMetrics') ? { timeSeries: { datedValues: [] } } : { multiDailyMetricTimeSeries: [] } }));
   await googlePerformanceClient.multi('token', 'locations/456', ['WEBSITE_CLICKS'], '2026-10-27', '2026-11-25');
   await googlePerformanceClient.multi('token', 'locations/456', ['WEBSITE_CLICKS', 'CALL_CLICKS'], '2026-10-27', '2026-11-25');
   await googlePerformanceClient.keywords('token', 'locations/456', '2026-10-01', '2026-11-01', { pageSize: 25 });
@@ -41,13 +41,55 @@ test('analytics normalizes direct, nested, omitted and malformed Google values s
   const date = { year: 2026, month: 12, day: 5 };
   const values = normalizeSeries({ timeSeries: { datedValues: [
     { date, value: '7' },
-    { date, value: 7 },
-    { date, value: { value: '7' } },
-    { date },
-    { date, value: 'not-a-number' },
+    { date: { year: 2026, month: 12, day: 6 }, value: 7 },
+    { date: { year: 2026, month: 12, day: 7 }, value: { value: '7' } },
+    { date: { year: 2026, month: 12, day: 8 } },
+    { date: { year: 2026, month: 12, day: 9 }, value: 'not-a-number' },
   ] } }, 'WEBSITE_CLICKS')[0].values;
   assert.deepEqual(values.map(({ value }) => value), [7, 7, 7, 0, null]);
   assert.deepEqual(normalizeSeries({ timeSeries: { datedValues: [] } }, 'WEBSITE_CLICKS'), [{ metric: 'WEBSITE_CLICKS', values: [] }]);
+});
+
+test('analytics deduplicates metric/date points and reports missing calendar days', () => {
+  const series = normalizeSeries({ multiDailyMetricTimeSeries: [{ dailyMetric: 'WEBSITE_CLICKS', timeSeries: { datedValues: [
+    { date: { year: 2026, month: 1, day: 2 }, value: { value: '2' } },
+    { date: { year: 2026, month: 1, day: 2 }, value: { value: '9' } },
+  ] } }, { dailyMetric: 'WEBSITE_CLICKS', timeSeries: { datedValues: [{ date: { year: 2026, month: 1, day: 1 }, value: { value: '0' } }] } }] });
+  assert.deepEqual(series[0].values.map((value) => [value.date, value.value]), [['2026-01-01', 0], ['2026-01-02', 9]]);
+  assert.deepEqual(analyticsCoverage(series, { startDate: '2026-01-01', endDate: '2026-01-03' }), {
+    expectedDays: 3,
+    metrics: [{ metric: 'WEBSITE_CLICKS', expectedDays: 3, observedDays: 2, missingDates: ['2026-01-03'], complete: false }],
+    complete: false,
+  });
+});
+
+test('analytics date validation uses the selected business timezone at a UTC midnight boundary', () => {
+  const now = new Date('2026-01-01T19:00:00.000Z');
+  assert.deepEqual(validateAnalyticsDates({ startDate: '2026-01-02', endDate: '2026-01-02' }, 'Asia/Kolkata', now), { startDate: '2026-01-02', endDate: '2026-01-02' });
+  assert.equal(validateAnalyticsDates({ startDate: '2026-01-02', endDate: '2026-01-03' }, 'Asia/Kolkata', now), null);
+  assert.deepEqual(validateAnalyticsDates({ startDate: '2026-01-01', endDate: '2026-01-01' }, 'UTC', now), { startDate: '2026-01-01', endDate: '2026-01-01' });
+});
+
+test('performance response validation distinguishes explicit empty data from malformed data', () => {
+  assert.deepEqual(validatePerformanceResponse({ multiDailyMetricTimeSeries: [] }, 'multi'), { multiDailyMetricTimeSeries: [] });
+  assert.deepEqual(validatePerformanceResponse({ timeSeries: { datedValues: [] } }, 'series'), { timeSeries: { datedValues: [] } });
+  assert.deepEqual(validatePerformanceResponse({ searchKeywordsCounts: [] }, 'keywords'), { searchKeywordsCounts: [] });
+  assert.throws(() => validatePerformanceResponse({}, 'multi'), (error) => error.code === 'analytics_unexpected_response');
+  assert.throws(() => validatePerformanceResponse({ reviews: [] }, 'keywords'), (error) => error.code === 'analytics_unexpected_response');
+});
+
+test('analytics rejects malformed successful performance responses while allowing explicit empty pages', async () => {
+  const connection = { withAccessToken: async (_user, fn) => { try { return { data: await fn('token') }; } catch (providerError) { return { providerError }; } } };
+  const { overview } = createGoogleAnalyticsController(connection, { multi: async () => ({}) }, { aggregate: async () => [] });
+  const response = res();
+  await overview({ query: { businessId: '507f1f77bcf86cd799439011', connectionId: 'connection-1', accountId: '123', locationId: '456', startDate: '2026-01-01', endDate: '2026-01-03' }, user: { _id: 'user' }, tenant: { businessId: '507f1f77bcf86cd799439011' } }, response);
+  assert.equal(response.statusCode, 502);
+  assert.equal(response.data.code, 'analytics_unexpected_response');
+  const valid = createGoogleAnalyticsController(connection, { multi: async () => ({ multiDailyMetricTimeSeries: [] }) }, { aggregate: async () => [] });
+  const emptyResponse = res();
+  await valid.overview({ query: { businessId: '507f1f77bcf86cd799439011', connectionId: 'connection-1', accountId: '123', locationId: '456', startDate: '2026-01-01', endDate: '2026-01-03' }, user: { _id: 'user' }, tenant: { businessId: '507f1f77bcf86cd799439011' } }, emptyResponse);
+  assert.equal(emptyResponse.statusCode, 200);
+  assert.equal(emptyResponse.data.coverage.complete, null);
 });
 
 test('analytics overview batches supported metrics and preserves supported data when Google rejects one metric', async () => {

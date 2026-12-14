@@ -34,3 +34,23 @@ export function rangeStartInTimeZone(days, timeZone = 'UTC', now = new Date()) {
   anchor.setUTCDate(anchor.getUTCDate() - Number(days) + 1);
   return anchor.toISOString().slice(0, 10);
 }
+
+// Keep totals and charts on the same canonical daily points. A malformed
+// provider response may repeat a metric/date; the last point is the
+// deterministic winner and is counted once.
+export function normalizeAnalyticsSeries(series = []) {
+  const grouped = new Map();
+  for (const item of Array.isArray(series) ? series : []) {
+    if (!item?.metric) continue;
+    const values = grouped.get(item.metric) ?? new Map();
+    for (const value of Array.isArray(item.values) ? item.values : []) {
+      if (!value?.date) continue;
+      values.set(value.date, value);
+    }
+    grouped.set(item.metric, values);
+  }
+  return [...grouped.entries()].map(([metric, values]) => ({
+    metric,
+    values: [...values.values()].sort((a, b) => String(a.date).localeCompare(String(b.date))),
+  }));
+}

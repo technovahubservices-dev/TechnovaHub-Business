@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { readFileSync } from 'node:fs';
-import { analyticsErrorMessage, dateInTimeZone, normalizePostOperationCounts, rangeStartInTimeZone } from '../src/services/googleAnalyticsUtils.js';
+import { analyticsErrorMessage, dateInTimeZone, normalizeAnalyticsSeries, normalizePostOperationCounts, rangeStartInTimeZone } from '../src/services/googleAnalyticsUtils.js';
 
 test('analytics preserves genuine zero operation counts and normalizes persisted counts', () => {
   assert.deepEqual(normalizePostOperationCounts({ scheduled: 0, publishing: 1, published: '3', failed: 2, blocked: 0, uncertain: 1, reconciliationPending: 0 }), {
@@ -38,4 +38,20 @@ test('analytics date ranges use the selected business timezone calendar', () => 
   assert.equal(dateInTimeZone(instant, 'Asia/Kolkata'), '2026-01-02');
   assert.equal(dateInTimeZone(instant, 'America/New_York'), '2026-01-01');
   assert.equal(rangeStartInTimeZone(7, 'Asia/Kolkata', instant), '2025-12-27');
+});
+
+test('analytics frontend normalizes duplicate daily points once for both charts and totals', () => {
+  const normalized = normalizeAnalyticsSeries([
+    { metric: 'WEBSITE_CLICKS', values: [{ date: '2026-01-02', value: 2 }, { date: '2026-01-02', value: 9 }] },
+    { metric: 'WEBSITE_CLICKS', values: [{ date: '2026-01-01', value: 0 }] },
+  ]);
+  assert.deepEqual(normalized[0].values, [{ date: '2026-01-02', value: 9 }, { date: '2026-01-01', value: 0 }].sort((a, b) => a.date.localeCompare(b.date)));
+});
+
+test('analytics page resets keyword cursors for every query context change', () => {
+  const source = readFileSync(new URL('../src/pages/AnalyticsPage.jsx', import.meta.url), 'utf8');
+  assert.match(source, /contextKey = \[selectedConnectionId/);
+  assert.match(source, /pagesByContext/);
+  assert.match(source, /timezone \}/);
+  assert.match(source, /row\.search = \(row\.search \?\? 0\) \+ v\.value/);
 });
