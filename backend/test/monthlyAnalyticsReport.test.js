@@ -20,6 +20,11 @@ function pdfText(buffer) {
     .map(([, hex]) => Buffer.from(hex, 'hex').toString('latin1')).join('');
 }
 
+function pdfPageCount(buffer) {
+  const match = buffer.toString('latin1').match(/\/Count (\d+)/);
+  return match ? Number(match[1]) : 0;
+}
+
 test('monthly reporting uses the previous completed month in Asia/Kolkata', () => {
   assert.equal(previousCompletedMonth('Asia/Kolkata', new Date('2026-01-01T00:30:00.000Z')), '2025-12');
   assert.equal(previousCompletedMonth('Asia/Kolkata', new Date('2026-03-31T23:59:00.000Z')), '2026-03');
@@ -93,6 +98,32 @@ test('monthly PDF includes honest unavailable values, coverage and stored activi
   assert.ok(pdf.length > 500);
 });
 
+test('monthly PDF keeps sections on deliberate pages with aligned cards and complete pagination', async () => {
+  const keywords = Array.from({ length: 45 }, (_, index) => ({ keyword: `keyword-${index + 1}`, value: index % 2 ? null : index + 1, threshold: index % 2 ? '15' : null }));
+  const pdf = await buildMonthlyReportPdf({
+    businessName: 'Technovahub', locationName: 'Lawspet Main Road',
+    report: {
+      month: '2026-11', coverageStart: '2026-11-01', coverageEnd: '2026-11-30', timezone: 'Asia/Kolkata',
+      metrics: { impressions: 1200, mapsImpressions: 900, websiteClicks: 42, calls: 0, directionRequests: null, messagingClicks: 7, newReviews: 3, newEnquiries: 2 },
+      metricStatus: { directionRequests: 'UNAVAILABLE' },
+      performanceSeries: [{ metric: 'BUSINESS_IMPRESSIONS_DESKTOP_SEARCH', values: [{ date: '2026-11-01', value: 10 }, { date: '2026-11-02', value: 12 }] }, { metric: 'BUSINESS_IMPRESSIONS_DESKTOP_MAPS', values: [{ date: '2026-11-01', value: 8 }] }],
+      performanceCoverage: { complete: false }, dataSource: { googleKeywords: 'PARTIAL' },
+      unavailableReasons: { googleKeywords: 'Keyword coverage is incomplete.' }, postOperations: { published: 4, failed: 1, scheduled: 2 },
+    }, keywords, generatedAt: new Date('2026-12-14T00:00:00.000Z'),
+  });
+  const text = pdfText(pdf);
+  assert.equal(pdfPageCount(pdf), 5);
+  assert.match(text, /Technovahub/);
+  assert.match(text, /Daily Search and Maps performance/);
+  assert.match(text, /Search impressionsMaps impressions/);
+  assert.match(text, /keyword-1/);
+  assert.match(text, /keyword-45/);
+  assert.match(text, /Keyword coverage incomplete/);
+  assert.match(text, /Google Posts activity/);
+  assert.match(text, /Page 5 of 5/);
+  assert.doesNotMatch(text, /Page 6 of/);
+});
+
 test('monthly PDF includes every retrieved keyword beyond the old 40-row limit', async () => {
   const keywords = Array.from({ length: 45 }, (_, index) => ({ keyword: `keyword-${index + 1}`, value: index + 1, threshold: null }));
   const pdf = await buildMonthlyReportPdf({
@@ -102,6 +133,58 @@ test('monthly PDF includes every retrieved keyword beyond the old 40-row limit',
   const text = pdfText(pdf);
   assert.match(text, /keyword-1/);
   assert.match(text, /keyword-45/);
+});
+
+test('monthly PDF preserves provider keyword provenance and reports sparse daily coverage honestly', async () => {
+  const pdf = await buildMonthlyReportPdf({
+    report: {
+      month: '2026-11', coverageStart: '2026-11-01', coverageEnd: '2026-11-30', timezone: 'Asia/Kolkata',
+      metrics: { impressions: 43, mapsImpressions: 7, websiteClicks: 2, calls: 0, directionRequests: null, messagingClicks: null },
+      performanceSeries: [
+        { metric: 'BUSINESS_IMPRESSIONS_DESKTOP_SEARCH', values: [{ date: '2026-11-01', value: 43 }, { date: '2026-11-15', value: 0 }] },
+        { metric: 'BUSINESS_IMPRESSIONS_DESKTOP_MAPS', values: [{ date: '2026-11-01', value: 7 }] },
+      ],
+      performanceCoverage: { complete: false },
+      dataSource: { googleKeywords: 'AVAILABLE' },
+      keywords: [{ keyword: 'technovahub', value: '43', threshold: null }, { keyword: 'long tail term', value: null, threshold: '15' }],
+      previousComparison: { impressions: { previous: 40, current: 43, change: 3 } },
+    },
+  });
+  const text = pdfText(pdf);
+  assert.match(text, /technovahub/);
+  assert.match(text, /long tail term/);
+  assert.doesNotMatch(text, /keyword-1/);
+  assert.match(text, /Daily metric coverage: Incomplete; missing days remain unavailable\./);
+  assert.doesNotMatch(text, /unavailable\.\./);
+  assert.match(text, /1 numeric metric\./);
+  assert.doesNotMatch(text, /1 numeric metrics/);
+});
+
+test('monthly report never substitutes fixture-looking keywords for provider data', async () => {
+  let saved;
+  const chain = (value) => ({ lean: async () => value, select: () => chain(value) });
+  const service = createMonthlyAnalyticsReportService({
+    settingsModel: { findOne: () => chain({ enabled: true, timezone: 'Asia/Kolkata' }) },
+    linkModel: { findOne: () => chain({ linkedBy: 'owner', displayName: 'Technovahub', address: {} }) },
+    reportModel: {
+      findOne: () => chain(null),
+      findOneAndUpdate: (_filter, update) => ({ lean: async () => { saved = { _id: 'report-1', ...(update.$set ?? {}) }; return saved; } }),
+      updateOne: async () => ({ acknowledged: true }),
+    },
+    reviewModel: { countDocuments: async () => 0 },
+    enquiryModel: { countDocuments: async () => 0 },
+    operationModel: { aggregate: async () => [] },
+    businessModel: { findById: () => ({ select: () => chain({ businessName: 'Technovahub' }) }) },
+    connectionService: { withAccessToken: async (_user, callback) => ({ data: await callback('test-token') }) },
+    performanceClient: {
+      multi: async () => ({ multiDailyMetricTimeSeries: [{ dailyMetric: 'BUSINESS_IMPRESSIONS_DESKTOP_SEARCH', timeSeries: { datedValues: [{ date: { year: 2026, month: 11, day: 1 }, value: 43 }] } }] }),
+      keywords: async () => ({ searchKeywordsCounts: [{ searchKeyword: 'real provider term', insightsValue: { value: '43' } }] }),
+    },
+  });
+  const result = await service.generateReport({ ...target, userId: 'owner', month: '2026-11', now: new Date('2026-12-02T00:00:00Z') });
+  assert.equal(result.status, 'GENERATED');
+  assert.deepEqual(saved.keywords, [{ keyword: 'real provider term', value: '43', threshold: null }]);
+  assert.doesNotMatch(JSON.stringify(saved.keywords), /keyword-\d+/);
 });
 
 test('monthly keyword pagination follows every page until the provider completes', async () => {

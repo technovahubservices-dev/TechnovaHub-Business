@@ -161,18 +161,7 @@ function comparison(previous, current) {
   return Object.keys(result).length ? result : null;
 }
 
-function drawKpi(document, x, y, width, label, value) {
-  document.roundedRect(x, y, width, 54, 6).fillAndStroke('#f5f7fb', '#dfe4ee');
-  document.fillColor('#5d6573').fontSize(8).text(label, x + 8, y + 8, { width: width - 16 });
-  document.fillColor('#1d2530').fontSize(16).text(value === null || value === undefined ? 'Unavailable' : String(value), x + 8, y + 24, { width: width - 16 });
-}
-
-export function buildMonthlyReportPdf({ report, businessName = 'Business', locationName = 'Google Business Profile location', keywords = [], generatedAt = new Date() }) {
-  const document = new PDFDocument({ margin: 42, size: 'A4', compress: false }); const chunks = [];
-  document.on('data', (chunk) => chunks.push(chunk));
-  const completed = new Promise((resolve, reject) => { document.on('end', () => resolve(Buffer.concat(chunks))); document.on('error', reject); });
-  document.fillColor('#4d35c8').fontSize(25).text('TechnovaHub Business');
-  document.fillColor('#202633').fontSize(18).text('Monthly Google Business Profile Report');
+/* Legacy cursor-driven renderer retained for historical compatibility; the exported renderer below is authoritative.
   document.fillColor('#687180').fontSize(10).text(`${businessName} · ${locationName}`);
   document.text(`${report.month} (${report.coverageStart} to ${report.coverageEnd}, ${report.timezone})`);
   document.moveDown();
@@ -181,7 +170,7 @@ export function buildMonthlyReportPdf({ report, businessName = 'Business', locat
   document.fillColor('#4d5663').fontSize(10).text('This report uses Google Performance API data and stored workspace activity. Unavailable values are not treated as zero.');
   document.moveDown(0.5);
   const cards = [['Search impressions', metrics.impressions], ['Maps impressions', metrics.mapsImpressions], ['Website clicks', metrics.websiteClicks], ['Call clicks', metrics.calls], ['Direction requests', metrics.directionRequests], ['Messaging clicks', metrics.messagingClicks]];
-  cards.forEach(([label, value], index) => drawKpi(document, 42 + (index % 3) * 170, document.y + Math.floor(index / 3) * 64, 155, label, value));
+  cards.forEach(([label, value], index) => drawKpiLegacy(document, 42 + (index % 3) * 170, document.y + Math.floor(index / 3) * 64, 155, label, value));
   document.y += 128;
   document.fillColor('#202633').fontSize(14).text('Daily Search and Maps trend');
   const series = Array.isArray(report.performanceSeries) ? report.performanceSeries : [];
@@ -199,12 +188,139 @@ export function buildMonthlyReportPdf({ report, businessName = 'Business', locat
   const posts = report.postOperations;
   document.fillColor('#687180').fontSize(10).text(posts ? `Internal publication-operation counts (not Google post performance): published ${posts.published ?? 0}, failed ${posts.failed ?? 0}, scheduled ${posts.scheduled ?? 0}.` : 'Internal Google Posts operation counts unavailable.');
   document.moveDown(); document.fillColor('#202633').fontSize(14).text('Coverage and limitations');
-  document.fillColor('#687180').fontSize(10).text(`Daily metric coverage: ${report.performanceCoverage?.complete === true ? 'Complete' : report.performanceCoverage?.complete === false ? 'Incomplete; missing days remain unavailable.' : 'Not available'}.`);
-  if (report.previousComparison) document.text(`Previous-month comparison is available for ${Object.keys(report.previousComparison).length} numeric metrics.`);
+  document.fillColor('#687180').fontSize(10).text(`Daily metric coverage: ${report.performanceCoverage?.complete === true ? 'Complete' : report.performanceCoverage?.complete === false ? 'Incomplete; missing days remain unavailable' : 'Not available'}.`);
+  if (report.previousComparison) document.text(`Previous-month comparison is available for ${Object.keys(report.previousComparison).length} numeric metric${Object.keys(report.previousComparison).length === 1 ? '' : 's'}.`);
   if (report.unavailableReasons && Object.keys(report.unavailableReasons).length) document.text('Some Google metrics were unavailable because the provider did not return usable data.');
   document.moveDown(); document.fontSize(8).text(`Generated ${new Date(generatedAt).toISOString()}`);
   document.end();
   return completed;
+}
+
+*/
+const REPORT_PAGE_LAYOUT = Object.freeze({ width: 595.28, height: 841.89, margin: 42, footerY: 760, contentBottom: 744 });
+const REPORT_THEME = Object.freeze({ purple: '#4d35c8', purpleLight: '#f0edff', ink: '#202633', muted: '#687180', border: '#dfe4ee', card: '#f5f7fb', white: '#ffffff', warning: '#8a5a00', warningFill: '#fff7e5', blue: '#3980d8' });
+const reportDisplayValue = (value, fallback = 'Unavailable') => value === null || value === undefined || value === '' ? fallback : String(value);
+
+function reportSectionTitle(document, title, y, subtitle) {
+  const width = REPORT_PAGE_LAYOUT.width - REPORT_PAGE_LAYOUT.margin * 2;
+  document.fillColor(REPORT_THEME.ink).fontSize(16).font('Helvetica-Bold').text(title, REPORT_PAGE_LAYOUT.margin, y, { width, lineBreak: false });
+  if (subtitle) document.fillColor(REPORT_THEME.muted).fontSize(9).font('Helvetica').text(subtitle, REPORT_PAGE_LAYOUT.margin, y + 23, { width, lineBreak: false });
+}
+
+function reportPanel(document, x, y, width, height, fill = REPORT_THEME.white) {
+  document.roundedRect(x, y, width, height, 8).fillAndStroke(fill, REPORT_THEME.border);
+}
+
+function reportKpi(document, x, y, width, height, label, value, status) {
+  const unavailable = status === 'UNAVAILABLE' || value === null || value === undefined;
+  document.roundedRect(x, y, width, height, 7).fillAndStroke(REPORT_THEME.card, REPORT_THEME.border);
+  document.fillColor(REPORT_THEME.muted).fontSize(8).font('Helvetica-Bold').text(label.toUpperCase(), x + 12, y + 12, { width: width - 24, lineBreak: false });
+  document.fillColor(unavailable ? REPORT_THEME.muted : REPORT_THEME.ink).fontSize(18).font('Helvetica-Bold').text(unavailable ? 'Unavailable' : String(value), x + 12, y + 32, { width: width - 24, lineBreak: false });
+  if (unavailable) document.fillColor(REPORT_THEME.muted).fontSize(7).font('Helvetica').text('Provider data not available', x + 12, y + height - 15, { width: width - 24, lineBreak: false });
+}
+
+function reportHeader(document, report, businessName, locationName, compact = false) {
+  const width = REPORT_PAGE_LAYOUT.width - REPORT_PAGE_LAYOUT.margin * 2;
+  const top = compact ? 32 : 42;
+  document.fillColor(REPORT_THEME.purple).fontSize(compact ? 14 : 24).font('Helvetica-Bold').text('TechnovaHub Business', REPORT_PAGE_LAYOUT.margin, top, { width, lineBreak: false });
+  document.fillColor(REPORT_THEME.ink).fontSize(compact ? 10 : 17).font('Helvetica-Bold').text('Monthly Google Business Profile Report', REPORT_PAGE_LAYOUT.margin, top + (compact ? 20 : 32), { width, lineBreak: false });
+  document.fillColor(REPORT_THEME.muted).fontSize(9).font('Helvetica').text(`${reportDisplayValue(businessName, 'Business name unavailable')}  |  ${reportDisplayValue(locationName, 'Location unavailable')}`, REPORT_PAGE_LAYOUT.margin, top + (compact ? 37 : 58), { width, lineBreak: false });
+  document.fillColor(REPORT_THEME.muted).fontSize(9).text(`${reportDisplayValue(report.month)}  |  ${reportDisplayValue(report.coverageStart)} to ${reportDisplayValue(report.coverageEnd)}  |  ${reportDisplayValue(report.timezone)}`, REPORT_PAGE_LAYOUT.margin, top + (compact ? 51 : 75), { width, lineBreak: false });
+  document.strokeColor(REPORT_THEME.border).lineWidth(1).moveTo(REPORT_PAGE_LAYOUT.margin, top + (compact ? 68 : 94)).lineTo(REPORT_PAGE_LAYOUT.width - REPORT_PAGE_LAYOUT.margin, top + (compact ? 68 : 94)).stroke();
+  return top + (compact ? 86 : 112);
+}
+
+function reportNewPage(document, report, businessName, locationName) {
+  document.addPage({ size: 'A4', margin: REPORT_PAGE_LAYOUT.margin });
+  return reportHeader(document, report, businessName, locationName, true);
+}
+
+function reportFooters(document, report) {
+  const range = document.bufferedPageRange();
+  for (let page = range.start; page < range.start + range.count; page += 1) {
+    document.switchToPage(page);
+    document.strokeColor(REPORT_THEME.border).lineWidth(0.7).moveTo(REPORT_PAGE_LAYOUT.margin, REPORT_PAGE_LAYOUT.footerY - 8).lineTo(REPORT_PAGE_LAYOUT.width - REPORT_PAGE_LAYOUT.margin, REPORT_PAGE_LAYOUT.footerY - 8).stroke();
+    document.fillColor(REPORT_THEME.muted).fontSize(8).font('Helvetica').text(`TechnovaHub Business  |  ${reportDisplayValue(report.month)}`, REPORT_PAGE_LAYOUT.margin, REPORT_PAGE_LAYOUT.footerY, { width: 300, lineBreak: false });
+    document.text(`Page ${page - range.start + 1} of ${range.count}`, REPORT_PAGE_LAYOUT.width - REPORT_PAGE_LAYOUT.margin - 110, REPORT_PAGE_LAYOUT.footerY, { width: 110, align: 'right', lineBreak: false });
+  }
+}
+
+function reportMetricCards(report) {
+  const metrics = report.metrics ?? {}; const statuses = report.metricStatus ?? {};
+  return [['Search impressions', metrics.impressions, statuses.impressions], ['Maps impressions', metrics.mapsImpressions, statuses.mapsImpressions], ['Website clicks', metrics.websiteClicks, statuses.websiteClicks], ['Call clicks', metrics.calls, statuses.calls], ['Direction requests', metrics.directionRequests, statuses.directionRequests], ['Messaging clicks', metrics.messagingClicks, statuses.messagingClicks]];
+}
+
+function reportSummaryLines(report) {
+  const metrics = report.metrics ?? {};
+  const available = reportMetricCards(report).filter(([, value, status]) => status !== 'UNAVAILABLE' && value !== null && value !== undefined).length;
+  const lines = [`${available} of 6 Google performance metrics are available for this reporting period.`];
+  if (typeof metrics.newReviews === 'number') lines.push(`${metrics.newReviews} new review${metrics.newReviews === 1 ? '' : 's'} were stored for the period.`);
+  if (typeof metrics.newEnquiries === 'number') lines.push(`${metrics.newEnquiries} new enquir${metrics.newEnquiries === 1 ? 'y' : 'ies'} were recorded for the period.`);
+  if (report.previousComparison && Object.keys(report.previousComparison).length) lines.push(`A comparison with the previous month is available for ${Object.keys(report.previousComparison).length} metric${Object.keys(report.previousComparison).length === 1 ? '' : 's'}.`);
+  return lines;
+}
+
+function reportTrendPoints(report) {
+  const points = new Map();
+  for (const item of Array.isArray(report.performanceSeries) ? report.performanceSeries : []) {
+    const metric = String(item.metric ?? ''); const target = metric.includes('SEARCH') ? 'search' : metric.includes('MAPS') ? 'maps' : null;
+    if (!target) continue;
+    for (const point of item.values ?? []) {
+      if (!point?.date) continue;
+      const row = points.get(point.date) ?? { search: null, maps: null };
+      if (typeof point.value === 'number') row[target] = row[target] === null ? point.value : row[target] + point.value;
+      points.set(point.date, row);
+    }
+  }
+  return [...points.entries()].sort(([left], [right]) => left.localeCompare(right));
+}
+
+function reportTrendChart(document, report, y) {
+  const x = REPORT_PAGE_LAYOUT.margin; const width = REPORT_PAGE_LAYOUT.width - REPORT_PAGE_LAYOUT.margin * 2; const height = 430;
+  reportPanel(document, x, y, width, height);
+  document.fillColor(REPORT_THEME.ink).fontSize(15).font('Helvetica-Bold').text('Daily Search and Maps performance', x + 18, y + 18, { width: width - 36, lineBreak: false });
+  document.fillColor(REPORT_THEME.muted).fontSize(8).font('Helvetica').text('Daily values returned by Google. Missing days remain unplotted and are not converted to zero.', x + 18, y + 40, { width: width - 36, lineBreak: false });
+  const legendY = y + 66;
+  document.fillColor(REPORT_THEME.purple).circle(x + 22, legendY + 4, 4).fill(); document.fillColor(REPORT_THEME.muted).fontSize(8).text('Search impressions', x + 32, legendY, { lineBreak: false });
+  document.fillColor(REPORT_THEME.blue).circle(x + 146, legendY + 4, 4).fill(); document.fillColor(REPORT_THEME.muted).text('Maps impressions', x + 156, legendY, { lineBreak: false });
+  const ordered = reportTrendPoints(report); const plotX = x + 48; const plotY = y + 104; const plotW = width - 76; const plotH = 246;
+  document.strokeColor(REPORT_THEME.border).lineWidth(0.8).moveTo(plotX, plotY).lineTo(plotX, plotY + plotH).lineTo(plotX + plotW, plotY + plotH).stroke();
+  if (!ordered.length) { document.fillColor(REPORT_THEME.muted).fontSize(10).text('Daily trend unavailable.', plotX, plotY + plotH / 2, { width: plotW, align: 'center' }); return y + height; }
+  const numericValues = ordered.flatMap(([, row]) => [row.search, row.maps]).filter((value) => typeof value === 'number'); const max = Math.max(1, ...numericValues); const yTicks = [0, max / 2, max];
+  for (const tick of yTicks) { const tickY = plotY + plotH - (tick / max) * plotH; document.strokeColor('#edf0f5').lineWidth(0.6).moveTo(plotX, tickY).lineTo(plotX + plotW, tickY).stroke(); document.fillColor(REPORT_THEME.muted).fontSize(7).text(String(Math.round(tick)), x + 8, tickY - 4, { width: 32, align: 'right', lineBreak: false }); }
+  const xFor = (index) => plotX + (ordered.length === 1 ? plotW / 2 : (index / (ordered.length - 1)) * plotW); const yFor = (value) => plotY + plotH - (value / max) * plotH;
+  const drawLine = (key, color) => { let open = false; document.strokeColor(color).lineWidth(1.8); ordered.forEach(([, row], index) => { const value = row[key]; if (typeof value !== 'number') { open = false; return; } const px = xFor(index); const py = yFor(value); if (!open) document.moveTo(px, py); else document.lineTo(px, py); open = true; }); document.stroke(); ordered.forEach(([, row], index) => { if (typeof row[key] === 'number') document.circle(xFor(index), yFor(row[key]), 2.4).fill(color); }); };
+  drawLine('search', REPORT_THEME.purple); drawLine('maps', REPORT_THEME.blue);
+  const labelIndexes = [...new Set([0, Math.floor((ordered.length - 1) / 2), ordered.length - 1])]; for (const index of labelIndexes) document.fillColor(REPORT_THEME.muted).fontSize(7).text(ordered[index][0], xFor(index) - 32, plotY + plotH + 9, { width: 64, align: 'center', lineBreak: false });
+  return y + height;
+}
+
+function reportKeywordValue(item) { if (item?.value !== null && item?.value !== undefined) return String(item.value); if (item?.threshold !== null && item?.threshold !== undefined) return `< ${item.threshold}`; return 'Unavailable'; }
+
+function reportKeywordPage(document, report, keywords, businessName, locationName) {
+  let y = reportNewPage(document, report, businessName, locationName); reportSectionTitle(document, 'Search keywords', y, 'Search terms and volumes reported by Google for this location and period.'); y += 56;
+  if (report.dataSource?.googleKeywords === 'PARTIAL' || report.unavailableReasons?.googleKeywords) { reportPanel(document, REPORT_PAGE_LAYOUT.margin, y, REPORT_PAGE_LAYOUT.width - REPORT_PAGE_LAYOUT.margin * 2, 42, REPORT_THEME.warningFill); document.fillColor(REPORT_THEME.warning).fontSize(8).font('Helvetica-Bold').text(report.dataSource?.googleKeywords === 'PARTIAL' ? 'Keyword coverage incomplete' : 'Keyword data unavailable', REPORT_PAGE_LAYOUT.margin + 12, y + 10, { lineBreak: false }); document.fillColor(REPORT_THEME.warning).fontSize(8).font('Helvetica').text(report.dataSource?.googleKeywords === 'PARTIAL' ? 'Only the pages retrieved before the safety limit are shown.' : 'Google keyword data could not be retrieved for this report.', REPORT_PAGE_LAYOUT.margin + 12, y + 24, { width: REPORT_PAGE_LAYOUT.width - REPORT_PAGE_LAYOUT.margin * 2 - 24, lineBreak: false }); y += 56; }
+  const x = REPORT_PAGE_LAYOUT.margin; const width = REPORT_PAGE_LAYOUT.width - REPORT_PAGE_LAYOUT.margin * 2; const rowHeight = 22; const headerHeight = 26;
+  const tableHeader = (headerY) => { document.rect(x, headerY, width, headerHeight).fill(REPORT_THEME.purple); document.fillColor(REPORT_THEME.white).fontSize(8).font('Helvetica-Bold').text('Search term', x + 10, headerY + 9, { width: 320, lineBreak: false }); document.text('Search volume', x + 340, headerY + 9, { width: 100, align: 'right', lineBreak: false }); document.text('Source', x + 450, headerY + 9, { width: 50, align: 'right', lineBreak: false }); };
+  tableHeader(y); y += headerHeight;
+  if (!keywords.length) { document.fillColor(REPORT_THEME.muted).fontSize(9).font('Helvetica').text('No keyword rows were returned for this period.', x + 10, y + 14, { width: width - 20 }); return; }
+  let rowIndex = 0;
+  for (const item of keywords) {
+    if (y + rowHeight > REPORT_PAGE_LAYOUT.contentBottom) { y = reportNewPage(document, report, businessName, locationName); reportSectionTitle(document, 'Search keywords (continued)', y, 'Search terms and volumes reported by Google for this location and period.'); y += 56; tableHeader(y); y += headerHeight; rowIndex = 0; }
+    document.rect(x, y, width, rowHeight).fill(rowIndex % 2 === 0 ? REPORT_THEME.card : REPORT_THEME.white); document.fillColor(REPORT_THEME.ink).fontSize(8).font('Helvetica').text(reportDisplayValue(item?.keyword), x + 10, y + 7, { width: 320, ellipsis: true, lineBreak: false }); document.fillColor(item?.value === null || item?.value === undefined ? REPORT_THEME.muted : REPORT_THEME.ink).text(reportKeywordValue(item), x + 340, y + 7, { width: 100, align: 'right', lineBreak: false }); document.fillColor(REPORT_THEME.muted).fontSize(7).text(item?.value === null || item?.value === undefined ? 'Threshold' : 'Google', x + 450, y + 7, { width: 50, align: 'right', lineBreak: false }); y += rowHeight; rowIndex += 1;
+  }
+}
+
+function reportCoverageLines(report) { const lines = [`Daily metric coverage: ${report.performanceCoverage?.complete === true ? 'Complete' : report.performanceCoverage?.complete === false ? 'Incomplete; missing days remain unavailable' : 'Not available'}.`]; if (report.dataSource?.googleKeywords === 'PARTIAL') lines.push('Keyword coverage is incomplete because the pagination safety limit was reached.'); else if (report.unavailableReasons?.googleKeywords) lines.push('Keyword coverage is unavailable because Google did not return usable data.'); if (report.unavailableReasons && Object.keys(report.unavailableReasons).length) lines.push('Unavailable metrics are shown as unavailable and are never treated as zero.'); if (report.previousComparison && Object.keys(report.previousComparison).length) { const count = Object.keys(report.previousComparison).length; lines.push(`Previous-month comparison includes ${count} numeric metric${count === 1 ? '' : 's'}.`); } return lines; }
+
+export function buildMonthlyReportPdf({ report = {}, businessName = '', locationName = '', keywords = [], generatedAt = new Date() }) {
+  const document = new PDFDocument({ margin: REPORT_PAGE_LAYOUT.margin, size: 'A4', compress: false, bufferPages: true }); const chunks = []; document.on('data', (chunk) => chunks.push(chunk)); const completed = new Promise((resolve, reject) => { document.on('end', () => resolve(Buffer.concat(chunks))); document.on('error', reject); });
+  const firstBottom = reportHeader(document, report, businessName, locationName, false); reportSectionTitle(document, 'Executive summary', firstBottom + 14, 'A factual overview of the selected location and reporting period.'); reportPanel(document, REPORT_PAGE_LAYOUT.margin, firstBottom + 48, REPORT_PAGE_LAYOUT.width - REPORT_PAGE_LAYOUT.margin * 2, 76, REPORT_THEME.purpleLight); reportSummaryLines(report).forEach((line, index) => document.fillColor(REPORT_THEME.ink).fontSize(9).font(index === 0 ? 'Helvetica-Bold' : 'Helvetica').text(line, REPORT_PAGE_LAYOUT.margin + 16, firstBottom + 64 + index * 16, { width: REPORT_PAGE_LAYOUT.width - REPORT_PAGE_LAYOUT.margin * 2 - 32, lineBreak: false }));
+  const kpiY = firstBottom + 154; reportSectionTitle(document, 'KPI overview', kpiY, 'Google Business Profile performance metrics.'); const cards = reportMetricCards(report); const cardWidth = 157; const cardHeight = 74; const gap = 10; const cardXs = [REPORT_PAGE_LAYOUT.margin, REPORT_PAGE_LAYOUT.margin + cardWidth + gap, REPORT_PAGE_LAYOUT.margin + (cardWidth + gap) * 2]; cards.forEach(([label, value, status], index) => reportKpi(document, cardXs[index % 3], kpiY + 46 + Math.floor(index / 3) * (cardHeight + 12), cardWidth, cardHeight, label, value, status));
+  const glanceY = kpiY + 46 + 2 * (cardHeight + 12) + 16; reportPanel(document, REPORT_PAGE_LAYOUT.margin, glanceY, REPORT_PAGE_LAYOUT.width - REPORT_PAGE_LAYOUT.margin * 2, 74); document.fillColor(REPORT_THEME.ink).fontSize(10).font('Helvetica-Bold').text('Report at a glance', REPORT_PAGE_LAYOUT.margin + 14, glanceY + 14, { lineBreak: false }); document.fillColor(REPORT_THEME.muted).fontSize(8).font('Helvetica').text(`Data sources: Google Performance API and stored workspace activity. Generated ${new Date(generatedAt).toISOString()}.`, REPORT_PAGE_LAYOUT.margin + 14, glanceY + 34, { width: REPORT_PAGE_LAYOUT.width - REPORT_PAGE_LAYOUT.margin * 2 - 28 });
+  reportTrendChart(document, report, reportNewPage(document, report, businessName, locationName) + 14); const keywordRows = Array.isArray(keywords) && keywords.length ? keywords : (Array.isArray(report.keywords) ? report.keywords : []); reportKeywordPage(document, report, keywordRows, businessName, locationName);
+  const activityY = reportNewPage(document, report, businessName, locationName) + 14; reportSectionTitle(document, 'Google Posts activity', activityY, 'Internal publication-operation counts for this workspace and location; these are not Google post engagement metrics.'); const posts = report.postOperations; [['Published', posts?.published], ['Failed', posts?.failed], ['Scheduled', posts?.scheduled]].forEach(([label, value], index) => reportKpi(document, cardXs[index], activityY + 58, cardWidth, 74, label, value, posts ? 'AVAILABLE' : 'UNAVAILABLE')); reportPanel(document, REPORT_PAGE_LAYOUT.margin, activityY + 164, REPORT_PAGE_LAYOUT.width - REPORT_PAGE_LAYOUT.margin * 2, 190, REPORT_THEME.card); document.fillColor(REPORT_THEME.ink).fontSize(13).font('Helvetica-Bold').text('Coverage and limitations', REPORT_PAGE_LAYOUT.margin + 16, activityY + 182, { lineBreak: false }); reportCoverageLines(report).forEach((line, index) => document.fillColor(REPORT_THEME.muted).fontSize(9).font('Helvetica').text(`- ${line}`, REPORT_PAGE_LAYOUT.margin + 18, activityY + 212 + index * 22, { width: REPORT_PAGE_LAYOUT.width - REPORT_PAGE_LAYOUT.margin * 2 - 36 })); document.fillColor(REPORT_THEME.muted).fontSize(8).text(`Reporting period: ${reportDisplayValue(report.coverageStart)} to ${reportDisplayValue(report.coverageEnd)} (${reportDisplayValue(report.timezone)}).`, REPORT_PAGE_LAYOUT.margin + 16, activityY + 326, { width: REPORT_PAGE_LAYOUT.width - REPORT_PAGE_LAYOUT.margin * 2 - 32 });
+  reportFooters(document, report); document.end(); return completed;
 }
 
 export function readResendConfig(env = process.env) {
