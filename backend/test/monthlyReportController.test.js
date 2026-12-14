@@ -1,0 +1,93 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import ExcelJS from 'exceljs';
+import fs from 'node:fs';
+import { createMonthlyReportController } from '../controllers/monthlyReportController.js';
+
+const workspace = '507f1f77bcf86cd799439011';
+const req = (overrides = {}) => ({ workspace: { workspace: { _id: workspace } }, user: { _id: '507f1f77bcf86cd799439012' }, body: {}, query: {}, params: {}, ...overrides });
+function response() { return { statusCode: 200, headers: {}, status(code) { this.statusCode = code; return this; }, json(value) { this.body = value; return this; }, type(value) { this.headers.type = value; return this; }, set(name, value) { this.headers[name] = value; return this; }, send(value) { this.body = value; return this; } }; }
+function chain(value) { return { lean: async () => value }; }
+
+test('monthly report settings are workspace scoped and validate recipients/timezones', async () => {
+  let saved;
+  const settingsModel = {
+    findOne: () => chain({ enabled: false, recipientEmail: '', timezone: 'Asia/Kolkata' }),
+    findOneAndUpdate: (_filter, update) => { saved = update.$set; return chain({ enabled: saved.enabled, recipientEmail: saved.recipientEmail, timezone: saved.timezone }); },
+  };
+  const controller = createMonthlyReportController({ settingsModel });
+  const getRes = response(); await controller.getSettings(req(), getRes); assert.deepEqual(getRes.body.settings, { enabled: false, recipientEmail: '', timezone: 'Asia/Kolkata' });
+  const invalidRes = response(); await controller.updateSettings(req({ body: { enabled: true, recipientEmail: 'bad', timezone: 'Asia/Kolkata' } }), invalidRes); assert.equal(invalidRes.statusCode, 400); assert.equal(saved, undefined);
+  const validRes = response(); await controller.updateSettings(req({ body: { enabled: true, recipientEmail: 'Owner@Example.com', timezone: 'Asia/Kolkata' } }), validRes); assert.equal(validRes.statusCode, 200); assert.equal(saved.recipientEmail, 'owner@example.com'); assert.equal(saved.enabled, true);
+});
+
+test('monthly report history respects member location assignments', async () => {
+  let filter;
+  const reportModel = { find: (input) => { filter = input; return { sort: () => ({ limit: () => ({ lean: async () => [] }) }) }; } };
+  const controller = createMonthlyReportController({ reportModel });
+  const res = response();
+  await controller.list({ workspace: { _id: workspace, role: 'team_member', locationIds: ['456'] } }, res);
+  assert.deepEqual(filter.locationId, { $in: ['456'] });
+});
+
+test('administrator send and retry delegate to the shared idempotent service', async () => {
+  const calls = [];
+  const reportService = { generateAndDeliver: async (input) => { calls.push(['send', input]); return { status: 'SENT', reportId: 'r1' }; }, retryReport: async (input) => { calls.push(['retry', input]); return { status: 'SENT', reportId: 'r1' }; } };
+  const reportModel = { findOne: () => chain({ _id: '507f1f77bcf86cd799439013', accountId: '123', locationId: '456', googleConnection: '507f1f77bcf86cd799439014' }) };
+  const controller = createMonthlyReportController({ reportService, reportModel });
+  const sendRes = response(); await controller.send(req({ body: { accountId: '123', locationId: '456', connectionId: '507f1f77bcf86cd799439013', month: '2026-11' } }), sendRes); assert.equal(sendRes.statusCode, 200); assert.equal(calls[0][1].workspaceId, workspace);
+  const retryRes = response(); await controller.retry(req({ params: { id: '507f1f77bcf86cd799439013' } }), retryRes); assert.equal(retryRes.statusCode, 200); assert.equal(calls[1][0], 'retry');
+});
+
+test('existing Generate action delegates to keyword-aware report generation without email delivery', async () => {
+  let input;
+  const controller = createMonthlyReportController({
+    reportService: { generateReport: async (value) => { input = value; return { status: 'GENERATED', reportId: 'r1', month: '2026-11', report: { _id: 'r1', keywords: [{ keyword: 'demo' }] } }; } },
+  });
+  const res = response();
+  await controller.generate(req({ body: { month: '2026-11', accountId: '123', locationId: '456', connectionId: '507f1f77bcf86cd799439013' } }), res);
+  assert.equal(res.statusCode, 201);
+  assert.deepEqual(res.body.report.keywords, [{ keyword: 'demo' }]);
+  assert.equal(input.month, '2026-11');
+  assert.equal(input.accountId, '123');
+  assert.equal(input.locationId, '456');
+  assert.equal(input.connectionId, '507f1f77bcf86cd799439013');
+});
+
+test('reports route connects the existing Generate action to the monthly controller', () => {
+  const source = fs.readFileSync(new URL('../routes/reportRoutes.js', import.meta.url), 'utf8');
+  assert.match(source, /r\.post\('\/',admin,m\.generate\)/);
+  assert.doesNotMatch(source, /r\.post\('\/',admin,c\.generate\)/);
+});
+
+test('retry rejects a report outside the administrator location assignment', async () => {
+  let called = false;
+  const controller = createMonthlyReportController({
+    reportModel: { findOne: () => chain({ _id: '507f1f77bcf86cd799439013', accountId: '123', locationId: '999', googleConnection: '507f1f77bcf86cd799439014' }) },
+    reportService: { retryReport: async () => { called = true; return { status: 'SENT' }; } },
+  });
+  const res = response();
+  await controller.retry(req({ workspace: { workspace: { _id: workspace }, role: 'administrator', locationIds: ['456'] }, params: { id: '507f1f77bcf86cd799439013' } }), res);
+  assert.equal(res.statusCode, 403);
+  assert.equal(called, false);
+});
+
+test('monthly exports return a PDF or parseable XLSX from the same saved report', async () => {
+  const report = { month: '2026-11', locationId: '456', locationName: 'Main', coverageStart: '2026-11-01', coverageEnd: '2026-11-30', timezone: 'Asia/Kolkata', metrics: { websiteClicks: 4, impressions: null }, metricStatus: { websiteClicks: 'AVAILABLE', impressions: 'UNAVAILABLE' }, keywords: [{ keyword: 'demo', value: null, threshold: '10' }], performanceSeries: [], performanceCoverage: { complete: false } };
+  const reportModel = { findOne: () => chain(report) };
+  const businessModel = { findById: () => ({ select: () => chain({ businessName: 'Demo' }) }) };
+  const controller = createMonthlyReportController({ reportModel, businessModel });
+  const pdfRes = response(); await controller.export(req({ query: { month: '2026-11', locationId: '456', format: 'pdf' } }), pdfRes); assert.equal(pdfRes.headers.type, 'application/pdf'); assert.equal(pdfRes.body.subarray(0, 4).toString(), '%PDF');
+  const xlsxRes = response(); await controller.export(req({ query: { month: '2026-11', locationId: '456', format: 'xlsx' } }), xlsxRes); assert.equal(xlsxRes.body.subarray(0, 2).toString(), 'PK'); const workbook = new ExcelJS.Workbook(); await workbook.xlsx.load(xlsxRes.body); assert.equal(workbook.getWorksheet('Monthly report').getCell('B6').value, 'Value'); assert.equal(workbook.getWorksheet('Monthly report').getCell('B7').value, 4); assert.equal(workbook.getWorksheet('Monthly report').getCell('B8').value, 'Unavailable');
+});
+
+test('monthly export preserves the legacy CSV format', async () => {
+  const reportModel = { findOne: () => chain({ month: '2026-11', metrics: { newReviews: 2, impressions: null } }) };
+  const controller = createMonthlyReportController({ reportModel });
+  const res = response();
+  await controller.export(req({ query: { month: '2026-11', format: 'csv' } }), res);
+  assert.equal(res.headers.type, 'text/csv');
+  assert.match(res.body, /metric,value/);
+  assert.match(res.body, /newReviews,2/);
+});
+

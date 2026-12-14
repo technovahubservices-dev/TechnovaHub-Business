@@ -33,6 +33,8 @@ import { runOneTimeGooglePostScheduleRecovery, startOneTimeGooglePostScheduleSch
 import { validateMediaSigningSecret } from './services/mediaStorage.js';
 import { startManagementTaskScheduler } from './services/managementTaskScheduler.js';
 import { installProcessStreamGuards } from './services/processStreamGuard.js';
+import { createMonthlyAnalyticsReportService, MONTHLY_REPORT_JOB } from './services/monthlyAnalyticsReportService.js';
+import { enqueuePreviousMonthReports, startMonthlyReportScheduler } from './services/monthlyReportScheduler.js';
 
 installProcessStreamGuards();
 
@@ -164,6 +166,9 @@ if (!redis) {
     const googleConfig = readGoogleConfig();
     const googleConnection = googleConfig ? createGoogleConnectionService(googleConfig) : null;
     const redisClient = await queue.getBackend().client;
+    const monthlyReportService = createMonthlyAnalyticsReportService({ connectionService: googleConnection });
+    const monthlyReportScheduler = startMonthlyReportScheduler({ run: () => enqueuePreviousMonthReports({ queue }), logger: console });
+    console.info('Monthly analytics report scheduler initialized', { intervalMs: Number(process.env.MONTHLY_REPORT_INTERVAL_MS || 60 * 60 * 1000) });
     const recoverAllGooglePostWorkspaces = createGooglePostRecoveryRunner({ googleConnection, redisClient, recover: (options) => recoverStaleGooglePostOperations({ ...options, queue }) });
     const generationService = createGooglePostGenerationService({ gemini: ai, businessContextLoader: createGooglePostProfileContextLoader({ connectionService: googleConnection, profileClient: googleBusinessProfileClient }) });
     const postSchedulers = initializeGooglePostSchedulers({
@@ -278,6 +283,18 @@ if (!redis) {
         if (!googleConnection) return { status: 'UNCERTAIN', reasonCode: 'google_not_configured' };
         return reconcileUncertainAutomaticReviewReply({ operationId: job.data.operationId, workspaceId: job.data.workspace, connectionService: googleConnection });
       }
+      if (job.name === MONTHLY_REPORT_JOB) {
+        console.info('Monthly analytics report job received', { jobId: job.id, workspace: String(job.data?.workspace), locationId: job.data?.locationId, month: job.data?.month });
+        try {
+          const result = await monthlyReportService.generateAndDeliver({ workspaceId: job.data.workspace, connectionId: job.data.connectionId, accountId: job.data.accountId, locationId: job.data.locationId, month: job.data.month });
+          console.info('Monthly analytics report job completed', { jobId: job.id, workspace: String(job.data?.workspace), locationId: job.data?.locationId, month: job.data?.month, status: result?.status, reasonCode: result?.reasonCode });
+          return result;
+        } catch (error) {
+          const safeMessage = String(error?.message ?? 'monthly report job failed').replace(/https?:\/\/[^\s]+/gi, '[endpoint]').replace(/bearer\s+[^\s]+/gi, 'Bearer [redacted]').slice(0, 240);
+          console.error('Monthly analytics report job failed', { jobId: job.id, workspace: String(job.data?.workspace), locationId: job.data?.locationId, month: job.data?.month, errorName: error?.name, errorMessage: safeMessage, code: error?.code ?? 'monthly_report_failed', retryable: Boolean(error?.retryable) });
+          throw error;
+        }
+      }
       if (job.name === 'AUTOMATIC_REVIEW_PUBLISH_SHADOW') return { status: 'DISABLED', reasonCode: 'shadow_not_implemented' };
       if (job.name === 'GOOGLE_POST_RECONCILE') return reconcileGooglePostOperation({ operationId: job.data.operationId, workspaceId: job.data.workspace, connectionService: googleConnection });
       if (job.name === 'GOOGLE_POST_ONE_TIME_GENERATION') {
@@ -312,7 +329,7 @@ if (!redis) {
     worker.on('error', (error) => console.error('BullMQ worker error', { name: error.name, code: error.code ?? 'worker_error' }));
     await worker.waitUntilReady();
     console.info('BullMQ worker ready', { queue: queueName });
-    const shutdown = async () => { clearInterval(automaticPublishingRecovery); postRecoveryScheduler?.stop(); postGenerationScheduler?.stop(); oneTimePostScheduler?.stop(); managementTaskScheduler?.stop(); await worker.close(); await closeJobQueue(); await disconnectDatabase(); };
+    const shutdown = async () => { clearInterval(automaticPublishingRecovery); postRecoveryScheduler?.stop(); postGenerationScheduler?.stop(); oneTimePostScheduler?.stop(); managementTaskScheduler?.stop(); monthlyReportScheduler?.stop(); await worker.close(); await closeJobQueue(); await disconnectDatabase(); };
     process.on('SIGTERM', shutdown); process.on('SIGINT', shutdown);
   };
   // Keep importing this module side-effect free for worker-level tests and

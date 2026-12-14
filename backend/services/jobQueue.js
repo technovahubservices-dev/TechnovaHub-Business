@@ -65,6 +65,13 @@ export async function enqueueAutomaticPublishingExecution({ operationId, workspa
 export const automaticPublishingReconciliationJobId = ({ operationId, workspace }) => customJobId('automatic-review-reconcile', { operationId: String(operationId), workspace: String(workspace) });
 export async function enqueueAutomaticPublishingReconciliation({ operationId, workspace }) { const q = await getJobQueue(); if (!q) return null; return q.add('AUTOMATIC_REVIEW_PUBLISH_RECONCILE', { operationId: String(operationId), workspace: String(workspace) }, { jobId: automaticPublishingReconciliationJobId({ operationId, workspace }), attempts: 1 }); }
 export async function enqueueAutomaticPublishingShadow({ operationId, workspace }) { const q = await getJobQueue(); if (!q) return null; return q.add('AUTOMATIC_REVIEW_PUBLISH_SHADOW', { operationId: String(operationId), workspace: String(workspace) }, { jobId: customJobId('automatic-review-shadow', { operationId: String(operationId), workspace: String(workspace) }), attempts: 1 }); }
+export const monthlyAnalyticsReportJobId = ({ workspace, locationId, month, reportType = 'MONTHLY_ANALYTICS' }) => customJobId('monthly-analytics-report', { workspace: String(workspace), locationId: String(locationId), month, reportType });
+export async function enqueueMonthlyAnalyticsReport({ workspace, connectionId, accountId, locationId, month, reportType = 'MONTHLY_ANALYTICS', delay = 0 }, { queue: suppliedQueue } = {}) {
+  if (!workspace || !connectionId || !accountId || !locationId || !/^\d{4}-(0[1-9]|1[0-2])$/.test(String(month))) throw Object.assign(new Error('Monthly analytics report identity is incomplete.'), { code: 'invalid_monthly_report_identity' });
+  const q = suppliedQueue ?? await getJobQueue(); if (!q) return null;
+  const jobId = monthlyAnalyticsReportJobId({ workspace, locationId, month, reportType });
+  return q.add('MONTHLY_ANALYTICS_REPORT', { workspace: String(workspace), connectionId: String(connectionId), accountId: String(accountId), locationId: String(locationId), month: String(month), reportType }, { jobId, delay: Math.max(0, Number(delay) || 0), attempts: 3, backoff: { type: 'exponential', delay: 60_000 }, removeOnComplete: 100, removeOnFail: 100 });
+}
 
 export async function enqueueReviewSync({ workspace, connectionId, accountId, locationId }, { queue: suppliedQueue } = {}) {
   if (!workspace || !connectionId || !accountId || !locationId) throw Object.assign(new Error('Review sync job identity is incomplete.'), { code: 'invalid_review_sync_identity' });

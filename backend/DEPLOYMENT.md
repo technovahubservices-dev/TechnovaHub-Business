@@ -91,10 +91,10 @@ The previous queue configuration ignored the URL's database path. If the current
 1. On Render, set the same `MONGODB_URI`, `REDIS_URL`, `JOB_QUEUE_NAME=technovahub-actions`, `GEMINI_API_KEY`, and `GEMINI_MODEL=gemini-3.5-flash-lite` on the API and worker. Retain the existing Google OAuth variables and connections. Keep `AUTOMATIC_REVIEW_PUBLISHING_ENABLED=false` and `AUTOMATIC_REVIEW_PUBLISHING_SHADOW_MODE=false` until the publishing tests pass.
 2. For a controlled production exercise, use a dedicated workspace, Google account, and location. Set all three single-review fence variables to the exact operation review ID, workspace ID, and a short future UTC timestamp before setting the global flag to `true`. The worker must be redeployed with the same queue and database settings.
 3. Verify the operation reaches `PUBLISHED`, then immediately set the global flag back to `false`. Keep the existing TechnovaHub workspace in Suggestions only unless it has separately recorded owner consent.
-2. Deploy the worker from the reviewed revision before the API and frontend, or deploy both backend processes together with `npm run start:combined`. Confirm the worker logs show `BullMQ worker ready`, queue `technovahub-actions`, the configured model, and `geminiKeyConfigured: true`. Confirm the API answers `GET /api/health`. Deploy the matching frontend build with its existing API origin.
-3. In Settings confirm **Suggestions only**, **Automatic Review Sync**, and **AI Reply Generation** for the workspace. In Reviews, select the linked location and choose **Generate missing AI drafts**. Confirm the API returns a job ID with HTTP 202 and the dashboard progresses from queued to processing to its retained result. If Gemini rate-limits a request, confirm **Waiting for Gemini cooldown** and let the worker resume at the displayed time.
-4. Confirm eligible text and rating-only reviews have one draft ready for approval per review, and previously approved, published, or independently replied reviews keep their existing replies. Run **Sync reviews** again and observe an automatic suggestion for a newly eligible or recoverable review, even if the review was already stored.
-5. After production verification succeeds, set `REVIEW_POLLING_INTERVAL_MS=900000` on the worker or combined service and restart it. Confirm the scheduler log registers `intervalMs: 900000` and a scheduled sync completes. If using separate services, keep the environment value consistent across them.
+4. Deploy the worker from the reviewed revision before the API and frontend, or deploy both backend processes together with `npm run start:combined`. Confirm the worker logs show `BullMQ worker ready`, queue `technovahub-actions`, the configured model, and `geminiKeyConfigured: true`. Confirm the API answers `GET /api/health`. Deploy the matching frontend build with its existing API origin.
+5. In Settings confirm **Suggestions only**, **Automatic Review Sync**, and **AI Reply Generation** for the workspace. In Reviews, select the linked location and choose **Generate missing AI drafts**. Confirm the API returns a job ID with HTTP 202 and the dashboard progresses from queued to processing to its retained result. If Gemini rate-limits a request, confirm **Waiting for Gemini cooldown** and let the worker resume at the displayed time.
+6. Confirm eligible text and rating-only reviews have one draft ready for approval per review, and previously approved, published, or independently replied reviews keep their existing replies. Run **Sync reviews** again and observe an automatic suggestion for a newly eligible or recoverable review, even if the review was already stored.
+7. After production verification succeeds, set `REVIEW_POLLING_INTERVAL_MS=900000` on the worker or combined service and restart it. Confirm the scheduler log registers `intervalMs: 900000` and a scheduled sync completes. If using separate services, keep the environment value consistent across them.
 
 ## Isolated verification
 
@@ -103,3 +103,44 @@ Run Redis and MongoDB locally, bound to loopback. Set `REVIEW_AUTOMATION_TEST_RE
 ## Rollback
 
 Keep automatic publishing disabled. If a rollback is needed, stop the worker after checking active suggestion jobs and preserve Redis and MongoDB so delayed jobs and drafts remain available.
+
+## Monthly report email configuration
+
+Set these server-side variables on the worker and on the API service when administrators will use the report settings and test-email endpoints:
+
+```text
+RESEND_API_KEY
+RESEND_FROM_EMAIL
+RESEND_FROM_NAME=TechnovaHub
+MONTHLY_REPORT_INTERVAL_MS=3600000
+```
+
+The Resend sender or domain must be verified before enabling monthly reports. A
+missing recipient is recorded as `SKIPPED`; it is never replaced with the login
+email. Monthly report jobs use the existing BullMQ queue and deterministic
+workspace/location/month identities. A separate Render worker is recommended;
+`start:combined` remains the existing temporary fallback and couples API and
+worker restarts.
+
+## Monthly report ClientReport index migration
+
+Location-specific reports require the unique MongoDB index
+`{ workspace: 1, month: 1, locationId: 1 }`. The migration preserves legacy
+records, checks for duplicate workspace/month/location identities, creates the
+replacement index before removing the legacy `{ workspace: 1, month: 1 }`
+index, and is dry-run by default. From `backend/`, inspect first with:
+
+```text
+npm run migrate:client-report-indexes
+```
+
+Review the reported conflicts and index state. Only an explicitly approved
+operator may execute the write migration with `--confirm`:
+
+```text
+npm run migrate:client-report-indexes -- --confirm
+```
+
+Run this once against the intended database after a backup and verify both the
+new unique index and preserved report documents. Do not run `--confirm` during
+application startup or as part of every deploy.
