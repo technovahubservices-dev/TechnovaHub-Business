@@ -126,7 +126,7 @@ export function createMonthlyReportController(dependencies = {}) {
     const format = String(req.query?.format ?? '').toLowerCase();
     const unavailable = (value) => value === null || value === undefined ? 'Unavailable' : value;
     if (format === 'pdf') {
-      const pdf = await buildMonthlyReportPdf({ report, businessName: (await businessModel.findById(workspaceId(req)).select('businessName').lean())?.businessName || 'Business', locationName: report.locationName, keywords: report.keywords || [] });
+      const pdf = await buildMonthlyReportPdf({ report, businessName: (await businessModel.findById(workspaceId(req)).select('businessName').lean())?.businessName || 'Business', locationName: report.locationName });
       res.type('application/pdf').set('Content-Disposition', `attachment; filename="report-${report.month}.pdf"`);
       return res.send(pdf);
     }

@@ -107,15 +107,14 @@ test('monthly PDF includes honest unavailable values, coverage and stored activi
     report: {
       month: '2026-11', coverageStart: '2026-11-01', coverageEnd: '2026-11-30', timezone: 'Asia/Kolkata',
       metrics: { impressions: null, websiteClicks: 4 }, performanceSeries: [], performanceCoverage: { complete: false },
-      keywords: [{ keyword: 'demo', value: null, threshold: '10' }], postOperations: { published: 2, failed: 1, scheduled: 0 },
+      postOperations: { published: 2, failed: 1, scheduled: 0 },
     },
   });
   assert.equal(pdf.subarray(0, 4).toString(), '%PDF');
   assert.ok(pdf.length > 500);
 });
 
-test('monthly PDF keeps sections on deliberate pages with aligned cards and complete pagination', async () => {
-  const keywords = Array.from({ length: 45 }, (_, index) => ({ keyword: `keyword-${index + 1}`, value: index % 2 ? null : index + 1, threshold: index % 2 ? '15' : null }));
+test('monthly PDF keeps sections on deliberate pages and excludes keyword data', async () => {
   const pdf = await buildMonthlyReportPdf({
     businessName: 'Technovahub', locationName: 'Lawspet Main Road',
     report: {
@@ -124,31 +123,26 @@ test('monthly PDF keeps sections on deliberate pages with aligned cards and comp
       metricStatus: { directionRequests: 'UNAVAILABLE' },
       performanceSeries: [{ metric: 'BUSINESS_IMPRESSIONS_DESKTOP_SEARCH', values: [{ date: '2026-11-01', value: 10 }, { date: '2026-11-02', value: 12 }] }, { metric: 'BUSINESS_IMPRESSIONS_DESKTOP_MAPS', values: [{ date: '2026-11-01', value: 8 }] }],
       performanceCoverage: { complete: false }, dataSource: { googleKeywords: 'PARTIAL' },
-      unavailableReasons: { googleKeywords: 'Keyword coverage is incomplete.' }, postOperations: { published: 4, failed: 1, scheduled: 2 },
-    }, keywords, generatedAt: new Date('2026-12-14T00:00:00.000Z'),
+      unavailableReasons: { googleKeywords: 'Keyword coverage is incomplete.' }, postOperations: { published: 4, failed: 1, scheduled: 2 }, keywords: [{ keyword: 'secret-term', value: '43' }],
+    }, generatedAt: new Date('2026-12-14T00:00:00.000Z'),
   });
   const text = pdfText(pdf);
-  assert.equal(pdfPageCount(pdf), 5);
+  assert.equal(pdfPageCount(pdf), 3);
   assert.match(text, /Technovahub/);
   assert.match(text, /Daily Search and Maps performance/);
   assert.match(text, /Search impressionsMaps impressions/);
-  assert.match(text, /keyword-1/);
-  assert.match(text, /keyword-45/);
-  assert.match(text, /Keyword coverage incomplete/);
+  assert.doesNotMatch(text, /secret-term|Keyword coverage|Search keywords|Search term|Search volume/);
   assert.match(text, /Google Posts activity/);
-  assert.match(text, /Page 5 of 5/);
-  assert.doesNotMatch(text, /Page 6 of/);
+  assert.match(text, /Page 3 of 3/);
+  assert.doesNotMatch(text, /Page 4 of/);
 });
 
-test('monthly PDF includes every retrieved keyword beyond the old 40-row limit', async () => {
-  const keywords = Array.from({ length: 45 }, (_, index) => ({ keyword: `keyword-${index + 1}`, value: index + 1, threshold: null }));
+test('monthly PDF excludes keyword rows even when supplied by a legacy report', async () => {
   const pdf = await buildMonthlyReportPdf({
-    report: { month: '2026-11', coverageStart: '2026-11-01', coverageEnd: '2026-11-30', timezone: 'Asia/Kolkata', metrics: {}, performanceSeries: [], dataSource: { googleKeywords: 'AVAILABLE' }, unavailableReasons: {} },
-    keywords,
+    report: { month: '2026-11', coverageStart: '2026-11-01', coverageEnd: '2026-11-30', timezone: 'Asia/Kolkata', metrics: {}, performanceSeries: [], keywords: [{ keyword: 'legacy-secret', value: 99 }], dataSource: { googleKeywords: 'AVAILABLE' }, unavailableReasons: {} },
   });
   const text = pdfText(pdf);
-  assert.match(text, /keyword-1/);
-  assert.match(text, /keyword-45/);
+  assert.doesNotMatch(text, /legacy-secret|Search keywords|Search term|Search volume/);
 });
 
 test('monthly PDF preserves provider keyword provenance and reports sparse daily coverage honestly', async () => {
@@ -162,21 +156,18 @@ test('monthly PDF preserves provider keyword provenance and reports sparse daily
       ],
       performanceCoverage: { complete: false },
       dataSource: { googleKeywords: 'AVAILABLE' },
-      keywords: [{ keyword: 'technovahub', value: '43', threshold: null }, { keyword: 'long tail term', value: null, threshold: '15' }],
       previousComparison: { impressions: { previous: 40, current: 43, change: 3 } },
     },
   });
   const text = pdfText(pdf);
-  assert.match(text, /technovahub/);
-  assert.match(text, /long tail term/);
-  assert.doesNotMatch(text, /keyword-1/);
+  assert.doesNotMatch(text, /technovahub|long tail term|Search keywords|Search term/);
   assert.match(text, /Daily metric coverage: Incomplete; missing days remain unavailable\./);
   assert.doesNotMatch(text, /unavailable\.\./);
   assert.match(text, /1 numeric metric\./);
   assert.doesNotMatch(text, /1 numeric metrics/);
 });
 
-test('monthly report never substitutes fixture-looking keywords for provider data', async () => {
+test('monthly report generation does not fetch or persist keyword data', async () => {
   let saved;
   const chain = (value) => ({ lean: async () => value, select: () => chain(value) });
   const service = createMonthlyAnalyticsReportService({
@@ -199,8 +190,7 @@ test('monthly report never substitutes fixture-looking keywords for provider dat
   });
   const result = await service.generateReport({ ...target, userId: 'owner', month: '2026-11', now: new Date('2026-12-02T00:00:00Z') });
   assert.equal(result.status, 'GENERATED');
-  assert.deepEqual(saved.keywords, [{ keyword: 'real provider term', value: '43', threshold: null }]);
-  assert.doesNotMatch(JSON.stringify(saved.keywords), /keyword-\d+/);
+  assert.equal(Object.prototype.hasOwnProperty.call(saved, 'keywords'), false);
 });
 
 test('monthly keyword pagination follows every page until the provider completes', async () => {
@@ -237,7 +227,7 @@ test('monthly keyword pagination marks coverage incomplete when the 100-page saf
     report: { month: '2026-11', coverageStart: '2026-11-01', coverageEnd: '2026-11-30', timezone: 'Asia/Kolkata', metrics: {}, performanceSeries: [], dataSource: { googleKeywords: 'PARTIAL' }, unavailableReasons: { googleKeywords: 'Keyword coverage is incomplete because the pagination safety limit was reached.' } },
     keywords: result.keywords,
   });
-  assert.match(pdfText(pdf), /Keyword coverage incomplete/);
+  assert.doesNotMatch(pdfText(pdf), /Keyword coverage incomplete|keyword-1/);
 });
 
 test('monthly keyword pagination reports complete coverage when no next page token remains', async () => {
@@ -264,7 +254,7 @@ test('monthly report service fetches metrics, keywords, stores a PDF and sends o
     connectionService: { withAccessToken: async (_user, callback) => ({ data: await callback('token') }) },
     performanceClient: {
       multi: async () => ({ multiDailyMetricTimeSeries: ['BUSINESS_IMPRESSIONS_DESKTOP_SEARCH', 'BUSINESS_IMPRESSIONS_MOBILE_SEARCH', 'BUSINESS_IMPRESSIONS_DESKTOP_MAPS', 'BUSINESS_IMPRESSIONS_MOBILE_MAPS', 'WEBSITE_CLICKS', 'CALL_CLICKS', 'BUSINESS_DIRECTION_REQUESTS', 'MESSAGING_CLICKS'].map((dailyMetric, index) => ({ dailyMetric, timeSeries: { datedValues: [{ date: { year: 2026, month: 11, day: 1 }, value: index + 1 }] } })) }),
-      keywords: async () => ({ searchKeywordsCounts: [{ searchKeyword: 'demo', insightsValue: { threshold: '10' } }] }),
+      keywords: async () => { throw new Error('keyword fetch must not run for monthly reports'); },
     },
     fetchImpl: async (_url, options) => { sentRequest = options; return { ok: true, status: 200, json: async () => ({ id: 're_456' }) }; },
     resendConfig: { apiKey: 'test-key', fromEmail: 'reports@example.com', fromName: 'TechnovaHub' },
@@ -282,7 +272,7 @@ test('monthly report service fetches metrics, keywords, stores a PDF and sends o
   assert.equal(reportState.coverageStart, '2026-11-01');
   assert.equal(reportState.coverageEnd, '2026-11-30');
   assert.equal(reportState.postOperations.published, 2);
-  assert.equal(reportState.keywords[0].threshold, '10');
+  assert.equal(Object.prototype.hasOwnProperty.call(reportState, 'keywords'), false);
   assert.ok(reportState.pdfData?.length > 500);
   assert.equal(JSON.parse(sentRequest.body).attachments.length, 1);
 });
@@ -351,7 +341,7 @@ test('monthly delivery validates the recipient before submitting to Resend', asy
   assert.equal(providerCalls, 0);
 });
 
-test('monthly report marks keywords unavailable when token access fails and counts Google createTime', async () => {
+test('monthly report preserves unavailable performance data and counts Google createTime', async () => {
   let reportState = null; let reviewFilter;
   const settingsModel = { findOne: () => ({ lean: async () => ({ enabled: true, recipientEmail: 'owner@example.com', timezone: 'America/Los_Angeles' }) }) };
   const linkModel = { findOne: () => ({ lean: async () => ({ linkedBy: 'u1', displayName: 'Main' }) }) };
@@ -370,8 +360,8 @@ test('monthly report marks keywords unavailable when token access fails and coun
   });
   const result = await service.generateAndDeliver({ ...target, userId: 'u1', month: '2026-11', now: new Date('2026-12-02T01:00:00Z') });
   assert.equal(result.status, 'SENT');
-  assert.equal(reportState.dataSource.googleKeywords, 'UNAVAILABLE');
-  assert.ok(reportState.unavailableReasons.googleKeywords);
+  assert.equal(Object.prototype.hasOwnProperty.call(reportState.dataSource, 'googleKeywords'), false);
+  assert.equal(Object.prototype.hasOwnProperty.call(reportState.unavailableReasons, 'googleKeywords'), false);
   assert.equal(reviewFilter.createTime.$gte instanceof Date, true);
   assert.equal('createdAt' in reviewFilter, false);
   assert.equal(reviewFilter.googleConnection, target.connectionId);
@@ -386,7 +376,7 @@ test('monthly report generation uses the shared keyword-aware service without se
     reviewModel: { countDocuments: async () => 0 }, enquiryModel: { countDocuments: async () => 0 }, operationModel: { aggregate: async () => [] },
     businessModel: { findById: () => ({ select: () => ({ lean: async () => ({ businessName: 'Demo' }) }) }) },
     connectionService: { withAccessToken: async (_user, callback) => ({ data: await callback('token') }) },
-    performanceClient: { multi: async () => ({ multiDailyMetricTimeSeries: [] }), keywords: async () => ({ searchKeywordsCounts: [] }) },
+    performanceClient: { multi: async () => ({ multiDailyMetricTimeSeries: [] }), keywords: async () => { throw new Error('keyword fetch must not run for monthly reports'); } },
     fetchImpl: async () => { sent = true; return { ok: true, status: 200, json: async () => ({ id: 'unexpected' }) }; },
     resendConfig: { apiKey: 'test-key', fromEmail: 'reports@example.com', fromName: 'TechnovaHub' },
   });

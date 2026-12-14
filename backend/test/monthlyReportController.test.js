@@ -201,7 +201,7 @@ test('test email rejects a missing recipient before invoking Resend', async () =
   assert.equal(called, false);
 });
 
-test('existing Generate action delegates to keyword-aware report generation without email delivery', async () => {
+test('existing Generate action delegates to report generation without email delivery', async () => {
   let input;
   const controller = createMonthlyReportController({
     reportService: { generateReport: async (value) => { input = value; return { status: 'GENERATED', reportId: 'r1', month: '2026-11', report: { _id: 'r1', keywords: [{ keyword: 'demo' }] } }; } },
