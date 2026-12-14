@@ -263,7 +263,7 @@ test('monthly report service fetches metrics, keywords, stores a PDF and sends o
     businessModel: { findById: () => ({ select: () => ({ lean: async () => ({ businessName: 'Demo Business' }) }) }) },
     connectionService: { withAccessToken: async (_user, callback) => ({ data: await callback('token') }) },
     performanceClient: {
-      multi: async () => ({ multiDailyMetricTimeSeries: [{ dailyMetric: 'WEBSITE_CLICKS', timeSeries: { datedValues: [{ date: { year: 2026, month: 11, day: 1 }, value: 4 }] } }] }),
+      multi: async () => ({ multiDailyMetricTimeSeries: ['BUSINESS_IMPRESSIONS_DESKTOP_SEARCH', 'BUSINESS_IMPRESSIONS_MOBILE_SEARCH', 'BUSINESS_IMPRESSIONS_DESKTOP_MAPS', 'BUSINESS_IMPRESSIONS_MOBILE_MAPS', 'WEBSITE_CLICKS', 'CALL_CLICKS', 'BUSINESS_DIRECTION_REQUESTS', 'MESSAGING_CLICKS'].map((dailyMetric, index) => ({ dailyMetric, timeSeries: { datedValues: [{ date: { year: 2026, month: 11, day: 1 }, value: index + 1 }] } })) }),
       keywords: async () => ({ searchKeywordsCounts: [{ searchKeyword: 'demo', insightsValue: { threshold: '10' } }] }),
     },
     fetchImpl: async (_url, options) => { sentRequest = options; return { ok: true, status: 200, json: async () => ({ id: 're_456' }) }; },
@@ -272,8 +272,16 @@ test('monthly report service fetches metrics, keywords, stores a PDF and sends o
   const result = await service.generateAndDeliver({ ...target, userId: 'u1', month: '2026-11', now: new Date('2026-12-02T01:00:00Z') });
   assert.equal(result.status, 'SENT');
   assert.equal(reportState.deliveryStatus, 'SENT');
-  assert.equal(reportState.metrics.websiteClicks, 4);
+  assert.equal(reportState.metrics.websiteClicks, 5);
+  assert.equal(reportState.metrics.impressions, 3);
+  assert.equal(reportState.metrics.mapsImpressions, 7);
+  assert.equal(reportState.metrics.calls, 6);
+  assert.equal(reportState.metrics.directionRequests, 7);
+  assert.equal(reportState.metrics.messagingClicks, 8);
   assert.equal(reportState.metrics.newReviews, 3);
+  assert.equal(reportState.coverageStart, '2026-11-01');
+  assert.equal(reportState.coverageEnd, '2026-11-30');
+  assert.equal(reportState.postOperations.published, 2);
   assert.equal(reportState.keywords[0].threshold, '10');
   assert.ok(reportState.pdfData?.length > 500);
   assert.equal(JSON.parse(sentRequest.body).attachments.length, 1);

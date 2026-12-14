@@ -104,6 +104,21 @@ test('test email logs a correlation ID and safe provider diagnostics on success'
   assert.notEqual(keys[0], keys[1]);
 });
 
+test('test email intentionally uses a one-day data-free preview period', async () => {
+  let input;
+  const controller = createMonthlyReportController({
+    settingsModel: { findOne: () => chain({ recipientEmail: 'owner@example.com', timezone: 'Asia/Kolkata' }) },
+    businessModel: { findById: () => ({ select: () => chain({ businessName: 'Demo Business' }) }) },
+    emailSender: async (value) => { input = value; return { messageId: 'preview' }; },
+  });
+  const res = response();
+  await controller.testEmail(req(), res);
+  assert.equal(res.statusCode, 200);
+  assert.equal(input.report.coverageStart, input.report.coverageEnd);
+  assert.equal(input.report.unavailableReasons.test, 'Test email; no report data was generated.');
+  assert.deepEqual(input.report.metrics, {});
+});
+
 test('test email returns a safe failure and logs provider status without secrets', async () => {
   const logs = [];
   const controller = createMonthlyReportController({
