@@ -14,6 +14,7 @@ test('monthly report admin panel loads scoped settings, locations and exposes sa
   assert.match(source, /reportsApi\.retry/);
   assert.match(source, /deliveryStatus/);
   assert.match(source, /ALREADY_SENT/);
+  assert.match(source, /messageId/);
   assert.match(source, /recipientEmail/);
   assert.match(source, /Asia\/Kolkata/);
 });

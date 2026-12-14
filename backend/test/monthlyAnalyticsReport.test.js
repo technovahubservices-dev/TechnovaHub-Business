@@ -299,6 +299,37 @@ test('monthly delivery does not call Resend again after a confirmed prior send',
   assert.equal(providerCalls, 0);
 });
 
+test('development manual force-send bypasses a prior SENT record with a fresh idempotency key', async () => {
+  let reportState = { _id: 'r-force', deliveryStatus: 'SENT', resendMessageId: 're_old' }; let providerCalls = 0; let requestBody;
+  const previousForceFlag = process.env.MONTHLY_REPORT_DEV_FORCE_RESEND;
+  process.env.MONTHLY_REPORT_DEV_FORCE_RESEND = 'true';
+  const reportModel = {
+    findOne: () => ({ lean: async () => ({ ...reportState }) }),
+    findOneAndUpdate: (_filter, update) => ({ lean: async () => { reportState = { ...reportState, ...(update.$set || {}) }; return { ...reportState }; } }),
+    updateOne: async (_filter, update) => { reportState = { ...reportState, ...(update.$set || {}) }; return { matchedCount: 1 }; },
+  };
+  const service = createMonthlyAnalyticsReportService({
+    settingsModel: { findOne: () => ({ lean: async () => ({ enabled: true, recipientEmail: 'owner@example.com', timezone: 'Asia/Kolkata' }) }) },
+    reportModel,
+    linkModel: { findOne: () => ({ lean: async () => ({ linkedBy: 'owner', displayName: 'Main' }) }) },
+    reviewModel: { countDocuments: async () => 0 }, enquiryModel: { countDocuments: async () => 0 }, operationModel: { aggregate: async () => [] },
+    businessModel: { findById: () => ({ select: () => ({ lean: async () => ({ businessName: 'Demo' }) }) }) },
+    resendConfig: { apiKey: 'test-key', fromEmail: 'reports@example.com', fromName: 'TechnovaHub' },
+    fetchImpl: async (_url, options) => { providerCalls += 1; requestBody = JSON.parse(options.body); return { ok: true, status: 200, json: async () => ({ id: 're_new' }) }; },
+  });
+  try {
+    const result = await service.generateAndDeliver({ ...target, userId: 'owner', month: '2026-11', manualForceSend: true, now: new Date('2026-12-02T00:00:00Z') });
+    assert.equal(result.status, 'SENT');
+    assert.equal(result.messageId, 're_new');
+    assert.equal(providerCalls, 1);
+    assert.match(reportState.idempotencyKey, /:manual:[0-9a-f-]{36}$/);
+    assert.ok(requestBody.attachments?.length);
+  } finally {
+    if (previousForceFlag === undefined) delete process.env.MONTHLY_REPORT_DEV_FORCE_RESEND;
+    else process.env.MONTHLY_REPORT_DEV_FORCE_RESEND = previousForceFlag;
+  }
+});
+
 test('monthly delivery validates the recipient before submitting to Resend', async () => {
   let reportState = null; let providerCalls = 0;
   const service = createMonthlyAnalyticsReportService({

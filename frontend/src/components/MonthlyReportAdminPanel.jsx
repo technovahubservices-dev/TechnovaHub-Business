@@ -77,7 +77,7 @@ export default function MonthlyReportAdminPanel({ onChanged }) {
       const refreshed = await reportsApi.list();
       setReports(refreshed.reports ?? []);
       const status = result.result?.status;
-      setMessage({ tone: status === 'SENT' ? 'success' : 'warning', text: status === 'SENT' ? 'Monthly report email sent.' : status === 'ALREADY_SENT' ? 'This report was already sent; no duplicate email was submitted.' : 'Monthly report delivery is being processed.' });
+      setMessage({ tone: status === 'SENT' ? 'success' : 'warning', text: status === 'SENT' ? `Email accepted by Resend${result.result?.messageId ? ` (${result.result.messageId})` : ''}.` : status === 'ALREADY_SENT' ? 'This report was already sent; no duplicate email was submitted.' : 'Monthly report delivery is being processed.' });
       onChanged?.();
     } catch (error) {
       setMessage({ tone: 'error', text: apiMessage(error, 'Monthly report delivery failed.') });

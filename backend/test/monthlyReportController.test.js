@@ -78,6 +78,24 @@ test('manual send does not claim a previously accepted delivery as a new email',
   assert.equal(res.body.result.reasonCode, 'report_already_sent');
 });
 
+test('manual send enables the explicitly gated development force-send mode', async () => {
+  let input;
+  const previous = process.env.MONTHLY_REPORT_DEV_FORCE_RESEND;
+  process.env.MONTHLY_REPORT_DEV_FORCE_RESEND = 'true';
+  try {
+    const controller = createMonthlyReportController({ reportService: { generateAndDeliver: async (value) => { input = value; return { status: 'SENT', messageId: 're-dev' }; } } });
+    const res = response();
+    await controller.send(req({ body: { accountId: '123', locationId: '456', connectionId: '507f1f77bcf86cd799439013', month: '2026-11' } }), res);
+    assert.equal(res.statusCode, 200);
+    assert.equal(input.manualForceSend, true);
+    assert.equal(input.deliver, true);
+    assert.equal(res.body.result.messageId, 're-dev');
+  } finally {
+    if (previous === undefined) delete process.env.MONTHLY_REPORT_DEV_FORCE_RESEND;
+    else process.env.MONTHLY_REPORT_DEV_FORCE_RESEND = previous;
+  }
+});
+
 test('manual Send rejects an unauthorized location before calling the report service', async () => {
   let called = false;
   const controller = createMonthlyReportController({ reportService: { generateAndDeliver: async () => { called = true; return { status: 'SENT' }; } } });
