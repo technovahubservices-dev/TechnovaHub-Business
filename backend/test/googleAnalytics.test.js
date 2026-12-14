@@ -74,8 +74,19 @@ test('performance response validation distinguishes explicit empty data from mal
   assert.deepEqual(validatePerformanceResponse({ multiDailyMetricTimeSeries: [] }, 'multi'), { multiDailyMetricTimeSeries: [] });
   assert.deepEqual(validatePerformanceResponse({ timeSeries: { datedValues: [] } }, 'series'), { timeSeries: { datedValues: [] } });
   assert.deepEqual(validatePerformanceResponse({ searchKeywordsCounts: [] }, 'keywords'), { searchKeywordsCounts: [] });
+  assert.deepEqual(validatePerformanceResponse({}, 'keywords'), { searchKeywordsCounts: [] });
+  assert.deepEqual(validatePerformanceResponse({ nextPageToken: 'next' }, 'keywords'), { nextPageToken: 'next', searchKeywordsCounts: [] });
   assert.throws(() => validatePerformanceResponse({}, 'multi'), (error) => error.code === 'analytics_unexpected_response');
   assert.throws(() => validatePerformanceResponse({ reviews: [] }, 'keywords'), (error) => error.code === 'analytics_unexpected_response');
+  assert.throws(() => validatePerformanceResponse({ searchKeywordsCounts: null }, 'keywords'), (error) => error.code === 'analytics_unexpected_response');
+  assert.throws(() => validatePerformanceResponse({ nextPageToken: 7 }, 'keywords'), (error) => error.code === 'analytics_unexpected_response');
+  assert.throws(() => validatePerformanceResponse({ searchKeywordsCounts: [{ insightsValue: { value: '1', threshold: '2' } }] }, 'keywords'), (error) => error.code === 'analytics_unexpected_response');
+});
+
+test('keyword client accepts Google omitted repeated field as an explicit empty page', async (t) => {
+  const transport = Object.getPrototypeOf(new google.auth.OAuth2().transporter);
+  t.mock.method(transport, 'request', async () => ({ data: {} }));
+  assert.deepEqual(await googlePerformanceClient.keywords('token', 'locations/456', '2026-10-01', '2026-11-01', { pageSize: 25 }), { searchKeywordsCounts: [] });
 });
 
 test('analytics rejects malformed successful performance responses while allowing explicit empty pages', async () => {

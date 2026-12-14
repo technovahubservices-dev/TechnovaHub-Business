@@ -16,7 +16,28 @@ export function validatePerformanceResponse(data, kind) {
   if (!data || typeof data !== 'object' || Array.isArray(data)) throw malformedResponse(kind);
   if (kind === 'multi' && !Array.isArray(data.multiDailyMetricTimeSeries)) throw malformedResponse(kind);
   if (kind === 'series' && (!data.timeSeries || !Array.isArray(data.timeSeries.datedValues))) throw malformedResponse(kind);
-  if (kind === 'keywords' && !Array.isArray(data.searchKeywordsCounts)) throw malformedResponse(kind);
+  if (kind === 'keywords') {
+    const allowedKeys = new Set(['searchKeywordsCounts', 'nextPageToken']);
+    if (Object.keys(data).some((key) => !allowedKeys.has(key))) throw malformedResponse(kind);
+    if (data.nextPageToken !== undefined && data.nextPageToken !== null && typeof data.nextPageToken !== 'string') throw malformedResponse(kind);
+    // The repeated searchKeywordsCounts field is optional in Google's JSON
+    // representation. Protobuf JSON omits an empty repeated field, so a
+    // response of {} (or one containing only nextPageToken) is a valid empty
+    // keyword page, not an incomplete response. Normalize that documented
+    // omission for the controller while continuing to reject wrong types and
+    // unexpected fields.
+    if (data.searchKeywordsCounts === undefined) return { ...data, searchKeywordsCounts: [] };
+    if (!Array.isArray(data.searchKeywordsCounts)) throw malformedResponse(kind);
+    for (const item of data.searchKeywordsCounts) {
+      if (!item || typeof item !== 'object' || Array.isArray(item)) throw malformedResponse(kind);
+      if (item.searchKeyword !== undefined && typeof item.searchKeyword !== 'string') throw malformedResponse(kind);
+      if (item.insightsValue !== undefined && item.insightsValue !== null && (typeof item.insightsValue !== 'object' || Array.isArray(item.insightsValue))) throw malformedResponse(kind);
+      const insights = item.insightsValue;
+      if (insights && insights.value !== undefined && insights.threshold !== undefined) throw malformedResponse(kind);
+      if (insights && insights.value !== undefined && typeof insights.value !== 'string') throw malformedResponse(kind);
+      if (insights && insights.threshold !== undefined && typeof insights.threshold !== 'string') throw malformedResponse(kind);
+    }
+  }
   return data;
 }
 function request(token, url, params, diagnostic, kind) {
