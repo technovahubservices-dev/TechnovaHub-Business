@@ -11,19 +11,22 @@ export const SUPPORTED_IMAGE_TYPES = new Set(['image/jpeg', 'image/png', 'image/
 export const PROXY_TTL_MS = 24 * 60 * 60 * 1000;
 
 const safeError = (error) => String(error?.message || 'Google Drive request failed').replace(/bearer\s+[^\s]+/ig, 'Bearer [redacted]').replace(/https?:\/\/[^\s]+/ig, '[endpoint]').slice(0, 240);
+const responseData = (response) => response?.data !== undefined ? response.data : response;
 
-export function driveProviderDiagnostics(error, stage) {
+export function driveProviderDiagnostics(error, stage, requestId) {
   const body = error?.response?.data;
   const provider = body?.error || body;
   const details = Array.isArray(provider?.errors) ? provider.errors : Array.isArray(body?.errors) ? body.errors : [];
   const first = details[0] || {};
-  return {
+  const diagnostics = {
     stage,
     httpStatus: Number.isFinite(Number(error?.response?.status ?? error?.status ?? error?.code)) ? Number(error?.response?.status ?? error?.status ?? error?.code) : undefined,
     providerReason: first.reason,
     providerMessage: String(first.message || provider?.message || error?.message || 'Google Drive request failed').replace(/bearer\s+[^\s]+/ig, 'Bearer [redacted]').replace(/https?:\/\/[^\s]+/ig, '[endpoint]').slice(0, 240),
     providerCode: provider?.status || provider?.code || error?.code,
   };
+  if (requestId) diagnostics.requestId = String(requestId);
+  return diagnostics;
 }
 
 function driveForToken(token) {
@@ -46,50 +49,54 @@ const proxyOrigin = () => {
 export function createGoogleDriveMediaService({ connectionService, mediaModel = GoogleDriveMedia, connectionModel = GoogleConnection, driveFactory = driveForToken, now = () => Date.now() } = {}) {
   if (!connectionService?.withAccessToken) throw new Error('Google connection service is required.');
 
-  async function withDrive({ userId, workspaceId, connectionId }, operation, stage = 'drive_request') {
+  async function withDrive({ userId, workspaceId, connectionId }, operation, stage = 'drive_request', requestId) {
     const result = await connectionService.withAccessToken(userId, (token) => operation(driveFactory(token)), { workspace: workspaceId, connectionId: String(connectionId), requiredScope: 'https://www.googleapis.com/auth/drive.file' });
     if (result?.connectionStatus) throw Object.assign(new Error('Google Drive authorization is required. Reconnect Google to grant Drive access.'), { code: 'drive_scope_required', status: 409 });
-    if (result?.providerError) { result.providerError.driveStage = stage; throw result.providerError; }
+    if (result?.providerError) {
+      result.providerError.driveStage = stage;
+      if (requestId) result.providerError.driveRequestId = String(requestId);
+      throw result.providerError;
+    }
     return result?.data;
   }
 
-  async function ensureFolder(scope) {
+  async function ensureFolder(scope, requestId) {
     const workspaceId = String(scope.workspaceId);
-    const found = await withDrive(scope, (drive) => drive.files.list({
+    const found = responseData(await withDrive(scope, (drive) => drive.files.list({
       q: `trashed = false and mimeType = 'application/vnd.google-apps.folder' and appProperties has { key = 'technovahubWorkspace' and value = '${workspaceId}' }`,
       spaces: 'drive', fields: 'files(id,name,appProperties)', pageSize: 1,
-    }), 'folder_lookup');
+    }), 'folder_lookup', requestId));
     if (found?.files?.[0]?.id) return found.files[0].id;
-    const created = await withDrive(scope, (drive) => drive.files.create({
+    const created = responseData(await withDrive(scope, (drive) => drive.files.create({
       requestBody: { name: DRIVE_FOLDER_NAME, mimeType: 'application/vnd.google-apps.folder', appProperties: { technovahubWorkspace: workspaceId } },
       fields: 'id',
-    }), 'folder_create');
+    }), 'folder_create', requestId));
     if (!created?.id) throw new Error('Google Drive did not return a folder ID.');
     return created.id;
   }
 
-  async function uploadBatch({ files, ...scope }) {
+  async function uploadBatch({ files, requestId, ...scope }) {
     if (!Array.isArray(files) || files.length < IMAGE_BATCH_SIZE) throw Object.assign(new Error(`Upload at least ${IMAGE_BATCH_SIZE} images for a new batch.`), { code: 'media_batch_minimum', status: 400 });
     if (files.length > 50) throw Object.assign(new Error('A media batch cannot contain more than 50 images.'), { code: 'media_batch_too_large', status: 400 });
     for (const file of files) {
       if (!SUPPORTED_IMAGE_TYPES.has(file.mimetype) || Number(file.size) > MAX_IMAGE_BYTES) throw Object.assign(new Error('Only JPEG, PNG or WebP images up to 10 MB are supported.'), { code: 'media_file_invalid', status: 400 });
     }
-    const folderId = await ensureFolder(scope);
+    const folderId = await ensureFolder(scope, requestId);
     const batchId = randomUUID();
     const uploaded = [];
     try {
       for (const file of files) {
-        const created = await withDrive(scope, (drive) => drive.files.create({
+        const created = responseData(await withDrive(scope, (drive) => drive.files.create({
           requestBody: { name: file.originalname, parents: [folderId], mimeType: file.mimetype },
           media: { mimeType: file.mimetype, body: createReadStream(file.path) },
           fields: 'id,name,mimeType',
-        }), 'file_upload');
+        }), 'file_upload', requestId));
         if (!created?.id) throw new Error('Google Drive did not return a file ID.');
         uploaded.push(await mediaModel.create({ workspace: scope.workspaceId, googleConnection: scope.connectionId, folderId, driveFileId: created.id, filename: file.originalname, mimeType: file.mimetype, batchId }));
       }
       return { batchId, folderId, media: uploaded.map((item) => item.toObject?.() ?? item) };
     } catch (error) {
-      console.error('Google Drive media batch failed', { ...driveProviderDiagnostics(error, error?.driveStage || 'upload'), batchId, uploaded: uploaded.length, error: safeError(error) });
+      console.error('Google Drive media batch failed', { ...driveProviderDiagnostics(error, error?.driveStage || 'upload', requestId || error?.driveRequestId), batchId, uploaded: uploaded.length, error: safeError(error) });
       // Uploaded files are intentionally not silently deleted: an operator can reconcile
       // orphaned Drive files without destroying a user's media. Database rows are retained.
       throw error;

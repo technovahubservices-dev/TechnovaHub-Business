@@ -1,5 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
 import { Readable } from 'node:stream';
 import { createGoogleDriveMediaService, driveProviderDiagnostics } from '../services/googleDriveMediaService.js';
 import { mediaErrorResponse, normalizeGoogleScopeId } from '../controllers/googleDriveMediaController.js';
@@ -20,9 +23,73 @@ test('Drive provider failures map to safe actionable responses without exposing 
 });
 
 test('Drive provider diagnostics expose stage and safe reason fields without tokens or file contents', () => {
-  const diagnostics = driveProviderDiagnostics({ response: { status: 403, data: { error: { message: 'Access denied', errors: [{ reason: 'insufficientFilePermissions', message: 'The file is not accessible.' }] } } }, message: 'Bearer secret-token' }, 'folder_lookup');
-  assert.deepEqual(diagnostics, { stage: 'folder_lookup', httpStatus: 403, providerReason: 'insufficientFilePermissions', providerMessage: 'The file is not accessible.', providerCode: undefined });
+  const diagnostics = driveProviderDiagnostics({ response: { status: 403, data: { error: { message: 'Access denied', errors: [{ reason: 'insufficientFilePermissions', message: 'The file is not accessible.' }] } } }, message: 'Bearer secret-token' }, 'folder_lookup', 'request-1');
+  assert.deepEqual(diagnostics, { stage: 'folder_lookup', httpStatus: 403, providerReason: 'insufficientFilePermissions', providerMessage: 'The file is not accessible.', providerCode: undefined, requestId: 'request-1' });
   assert.equal(JSON.stringify(diagnostics).includes('secret-token'), false);
+});
+
+test('Drive authorization failures retain provider stage and request correlation without exposing credentials', async () => {
+  const providerError = Object.assign(new Error('Drive API is disabled'), {
+    code: '403',
+    response: { status: 403, data: { error: { errors: [{ reason: 'accessNotConfigured', message: 'Enable the Drive API.' }] } } },
+  });
+  const service = createGoogleDriveMediaService({
+    connectionService: { withAccessToken: async () => ({ providerError }) },
+    mediaModel: {},
+  });
+  const files = Array.from({ length: 10 }, (_, index) => ({ path: `file-${index}`, originalname: `file-${index}.png`, mimetype: 'image/png', size: 1 }));
+  await assert.rejects(() => service.uploadBatch({ workspaceId: 'workspace-1', connectionId: 'connection-1', userId: 'user-1', requestId: 'request-1', files }), (error) => {
+    assert.equal(error.driveStage, 'folder_lookup');
+    assert.equal(error.driveRequestId, 'request-1');
+    assert.equal(driveProviderDiagnostics(error, error.driveStage, error.driveRequestId).providerReason, 'accessNotConfigured');
+    assert.equal(JSON.stringify(error).includes('Bearer'), false);
+    return true;
+  });
+});
+
+test('missing Drive authorization is surfaced before any provider operation', async () => {
+  let called = false;
+  const service = createGoogleDriveMediaService({
+    connectionService: { withAccessToken: async () => { called = true; return { connectionStatus: 'reauthorization_required' }; } },
+    mediaModel: {},
+  });
+  const files = Array.from({ length: 10 }, (_, index) => ({ path: `file-${index}`, originalname: `file-${index}.png`, mimetype: 'image/png', size: 1 }));
+  await assert.rejects(() => service.uploadBatch({ workspaceId: 'workspace-1', connectionId: 'connection-1', userId: 'user-1', files }), { code: 'drive_scope_required', status: 409 });
+  assert.equal(called, true);
+});
+
+test('a valid ten-image batch uploads through folder lookup and preserves each Drive file', async () => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), 'drive-media-test-'));
+  try {
+    const files = [];
+    for (let index = 0; index < 10; index += 1) {
+      const filePath = path.join(directory, `${index}.png`);
+      await writeFile(filePath, Buffer.from('image'));
+      files.push({ path: filePath, originalname: `${index}.png`, mimetype: 'image/png', size: 5 });
+    }
+    let created = 0;
+    const rows = [];
+    const drive = {
+      files: {
+        list: async () => ({ data: { files: [] } }),
+        create: async () => {
+          created += 1;
+          return { data: { id: created === 1 ? 'folder-1' : `file-${created - 1}`, name: `${created}.png`, mimeType: 'image/png' } };
+        },
+      },
+    };
+    const service = createGoogleDriveMediaService({
+      connectionService: { withAccessToken: async (_user, operation) => ({ data: await operation('token') }) },
+      driveFactory: () => drive,
+      mediaModel: { create: async (row) => { const value = { ...row, toObject: () => ({ ...row }) }; rows.push(value); return value; } },
+    });
+    const result = await service.uploadBatch({ workspaceId: 'workspace-1', connectionId: 'connection-1', userId: 'user-1', requestId: 'request-2', files });
+    assert.equal(result.media.length, 10);
+    assert.equal(rows.length, 10);
+    assert.deepEqual(rows.map((row) => row.driveFileId), Array.from({ length: 10 }, (_, index) => `file-${index + 1}`));
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
 });
 
 test('Drive media reservations are atomic and idempotent for a publication', async () => {

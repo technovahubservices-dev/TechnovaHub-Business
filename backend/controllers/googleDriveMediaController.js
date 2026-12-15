@@ -1,4 +1,5 @@
 import fs from 'node:fs/promises';
+import { randomUUID } from 'node:crypto';
 import GoogleConnection from '../models/GoogleConnection.js';
 import GoogleLocationLink from '../models/GoogleLocationLink.js';
 import { createGoogleDriveMediaService, driveProviderDiagnostics } from '../services/googleDriveMediaService.js';
@@ -42,10 +43,11 @@ export function mediaErrorResponse(error) {
 
 export function createGoogleDriveMediaController({ connectionService }) {
   const service = connectionService ? createGoogleDriveMediaService({ connectionService }) : null;
-  const fail = (res, error) => {
+  const fail = (res, error, requestId) => {
     const mapped = mediaErrorResponse(error);
-    if (error?.response) console.warn('Google Drive media provider request failed', driveProviderDiagnostics(error, error?.driveStage || 'drive_request'));
-    return res.status(mapped.status).json({ error: mapped.error, code: mapped.code });
+    const correlationId = requestId || error?.driveRequestId;
+    if (error?.response || error?.driveStage) console.warn('Google Drive media provider request failed', driveProviderDiagnostics(error, error?.driveStage || 'drive_request', correlationId));
+    return res.status(mapped.status).json({ error: mapped.error, code: mapped.code, ...(correlationId ? { requestId: String(correlationId) } : {}) });
   };
   return {
     proxy: async (req, res) => {
@@ -61,8 +63,9 @@ export function createGoogleDriveMediaController({ connectionService }) {
     list: async (req, res) => { try { if (!service) throw Object.assign(new Error('Google Drive is not configured.'), { status: 503, code: 'google_not_configured' }); const values = scope(req); await assertScope(values); return res.json(await service.list(values)); } catch (error) { return fail(res, error); } },
     upload: async (req, res) => {
       const values = scope(req); const files = req.files || [];
-      try { if (!service) throw Object.assign(new Error('Google Drive is not configured.'), { status: 503, code: 'google_not_configured' }); if (req.tenant.role !== 'business_owner' && req.tenant.role !== 'administrator') throw Object.assign(new Error('Administrator access is required to upload media.'), { status: 403, code: 'admin_required' }); await assertScope(values); const result = await service.uploadBatch({ ...values, files }); return res.status(201).json(result); }
-      catch (error) { return fail(res, error); }
+      const requestId = req.id || randomUUID();
+      try { if (!service) throw Object.assign(new Error('Google Drive is not configured.'), { status: 503, code: 'google_not_configured' }); if (req.tenant.role !== 'business_owner' && req.tenant.role !== 'administrator') throw Object.assign(new Error('Administrator access is required to upload media.'), { status: 403, code: 'admin_required' }); await assertScope(values); const result = await service.uploadBatch({ ...values, files, requestId }); return res.status(201).json(result); }
+      catch (error) { return fail(res, error, requestId); }
       finally { await Promise.all(files.map((file) => file.path ? fs.unlink(file.path).catch(() => {}) : Promise.resolve())); }
     },
   };
