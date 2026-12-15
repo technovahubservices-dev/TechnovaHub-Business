@@ -1,7 +1,7 @@
 import fs from 'node:fs/promises';
 import GoogleConnection from '../models/GoogleConnection.js';
 import GoogleLocationLink from '../models/GoogleLocationLink.js';
-import { createGoogleDriveMediaService } from '../services/googleDriveMediaService.js';
+import { createGoogleDriveMediaService, driveProviderDiagnostics } from '../services/googleDriveMediaService.js';
 
 export function normalizeGoogleScopeId(value) {
   if (typeof value !== 'string') return '';
@@ -42,7 +42,7 @@ export function createGoogleDriveMediaController({ connectionService }) {
   const service = connectionService ? createGoogleDriveMediaService({ connectionService }) : null;
   const fail = (res, error) => {
     const mapped = mediaErrorResponse(error);
-    if (error?.response) console.warn('Google Drive media provider request failed', { stage: 'drive_request', httpStatus: providerStatus(error), providerCode: providerCode(error) });
+    if (error?.response) console.warn('Google Drive media provider request failed', driveProviderDiagnostics(error, error?.driveStage || 'drive_request'));
     return res.status(mapped.status).json({ error: mapped.error, code: mapped.code });
   };
   return {

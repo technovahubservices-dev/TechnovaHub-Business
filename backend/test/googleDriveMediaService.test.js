@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { Readable } from 'node:stream';
-import { createGoogleDriveMediaService } from '../services/googleDriveMediaService.js';
+import { createGoogleDriveMediaService, driveProviderDiagnostics } from '../services/googleDriveMediaService.js';
 import { mediaErrorResponse, normalizeGoogleScopeId } from '../controllers/googleDriveMediaController.js';
 
 test('Drive media scope accepts Google resource names and normalizes them to stored IDs', () => {
@@ -16,6 +16,12 @@ test('Drive provider failures map to safe actionable responses without exposing 
   assert.deepEqual(mediaErrorResponse(Object.assign(new Error('forbidden'), { code: 403, response: { status: 403, data: { error: { status: 'PERMISSION_DENIED', message: 'private details' } } } })), { status: 502, code: 'drive_provider_forbidden', error: 'Google Drive denied access for this connection. Verify Drive API access and reauthorize Google if required.' });
   assert.deepEqual(mediaErrorResponse({ code: 'drive_scope_required', status: 409 }), { status: 409, code: 'drive_reauthorization_required', error: 'Reconnect Google to grant Google Drive access.' });
   assert.deepEqual(mediaErrorResponse({ code: 'admin_required', status: 403, message: 'Administrator access is required to upload media.' }), { status: 403, code: 'admin_required', error: 'Administrator access is required to upload media.' });
+});
+
+test('Drive provider diagnostics expose stage and safe reason fields without tokens or file contents', () => {
+  const diagnostics = driveProviderDiagnostics({ response: { status: 403, data: { error: { message: 'Access denied', errors: [{ reason: 'insufficientFilePermissions', message: 'The file is not accessible.' }] } } }, message: 'Bearer secret-token' }, 'folder_lookup');
+  assert.deepEqual(diagnostics, { stage: 'folder_lookup', httpStatus: 403, providerReason: 'insufficientFilePermissions', providerMessage: 'The file is not accessible.', providerCode: undefined });
+  assert.equal(JSON.stringify(diagnostics).includes('secret-token'), false);
 });
 
 test('Drive media reservations are atomic and idempotent for a publication', async () => {
