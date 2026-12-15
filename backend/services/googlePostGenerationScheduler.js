@@ -12,6 +12,20 @@ const operationKey = ({ workspace, googleConnection, accountId, locationId, sche
   .update(`${workspace}:${googleConnection}:${accountId}:${locationId}:${new Date(scheduledAt).toISOString()}:${topicType}`)
   .digest('hex');
 
+export async function inspectGenerationConnection({ connectionModel, connectionId }) {
+  const query = connectionModel.findOne({ _id: connectionId, credentials: { $exists: true }, reconnectRequired: { $ne: true }, disconnectPending: { $ne: true } });
+  const connection = await query.select('_id user workspace reconnectRequired disconnectPending').lean();
+  if (connection) return { connection, reasonCode: null };
+  // A failed eligibility query must be diagnosable without exposing credentials.
+  // This second lookup is read-only and distinguishes a missing connection from
+  // a connection that needs reauthorization or is disconnecting.
+  const diagnostic = await connectionModel.findOne({ _id: connectionId }).select('_id user workspace reconnectRequired disconnectPending +credentials').lean();
+  if (!diagnostic) return { connection: null, reasonCode: 'connection_not_found' };
+  if (diagnostic.disconnectPending) return { connection: null, reasonCode: 'disconnect_pending' };
+  if (diagnostic.reconnectRequired || diagnostic.credentials === undefined || diagnostic.credentials === null) return { connection: null, reasonCode: diagnostic.reconnectRequired ? 'reauthorization_required' : 'credentials_missing' };
+  return { connection: null, reasonCode: 'connection_unavailable' };
+}
+
 export function calculateGooglePostScheduleStatus(settings, now = new Date(), leadTimeMs = 24 * 60 * 60 * 1000, earliestQueuedPublicationAt = null) {
   try {
     const slots = weeklyGenerationSlots(settings, now, leadTimeMs, { dueOnly: false });
@@ -140,7 +154,14 @@ export async function runWeeklyGooglePostGeneration({ gemini, redis, logger = co
     let connection;
     let link;
     try {
-      connection = await connectionModel.findOne({ _id: settings.googleConnection, credentials: { $exists: true }, reconnectRequired: { $ne: true }, disconnectPending: { $ne: true } }).select('_id user').lean();
+      const inspected = await inspectGenerationConnection({ connectionModel, connectionId: settings.googleConnection });
+      connection = inspected.connection;
+      if (!connection) {
+        logger.info?.('Google Post weekly generation connection unavailable', { workspace, connection: String(settings.googleConnection), accountId: String(settings.accountId), locationId: String(settings.locationId), reasonCode: inspected.reasonCode });
+        await writeStatus({ lastResult: 'SKIPPED', lastError: inspected.reasonCode });
+        results.push({ workspace, generated: 0, status: 'SKIPPED', reasonCode: inspected.reasonCode });
+        continue;
+      }
       link = await linkModel.findOne({ workspace: settings.workspace, googleConnection: settings.googleConnection, accountResource: `accounts/${settings.accountId}`, locationResource: `accounts/${settings.accountId}/locations/${settings.locationId}`, status: 'linked' }).select('_id').lean();
     } catch (error) {
       logger.warn?.('Google Post weekly generation target validation failed', { workspace, reasonCode: 'target_validation_failed', errorName: error?.name, code: error?.code ?? 'target_validation_failed' });
@@ -148,7 +169,6 @@ export async function runWeeklyGooglePostGeneration({ gemini, redis, logger = co
       results.push({ workspace, generated: 0, status: 'FAILED', reasonCode: 'target_validation_failed' });
       continue;
     }
-    if (!connection) { logger.info?.('Google Post weekly generation skipped', { workspace, reasonCode: 'connection_unavailable' }); await writeStatus({ lastResult: 'SKIPPED', lastError: 'connection_unavailable' }); continue; }
     if (!link) { logger.info?.('Google Post weekly generation skipped', { workspace, reasonCode: 'location_not_linked' }); await writeStatus({ lastResult: 'SKIPPED', lastError: 'location_not_linked' }); continue; }
     const token = `${process.pid}:${workspace}:generation`;
     const lockKey = `technovahub:google-post-generation:${workspace}`;

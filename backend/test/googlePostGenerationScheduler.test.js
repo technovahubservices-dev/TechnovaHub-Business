@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { startGooglePostGenerationScheduler, runWeeklyGooglePostGeneration, calculateGooglePostScheduleStatus } from '../services/googlePostGenerationScheduler.js';
+import { startGooglePostGenerationScheduler, runWeeklyGooglePostGeneration, calculateGooglePostScheduleStatus, inspectGenerationConnection } from '../services/googlePostGenerationScheduler.js';
 import { createGooglePostProfileContextLoader } from '../services/googlePostGenerationService.js';
 
 test('generation profile context accepts the direct Google location response shape', async () => {
@@ -11,6 +11,17 @@ test('generation profile context accepts the direct Google location response sha
   const profile = await loader({ userId: 'user-1', workspace: 'workspace-1', connectionId: 'connection-1', locationId: 'location-1' });
   assert.equal(profile.title, 'Verified location');
   assert.equal(profile.categories.primaryCategory.displayName, 'Bakery');
+});
+
+test('generation connection diagnostics distinguish missing credentials from a usable connection', async () => {
+  const chain = (value) => ({ select: () => ({ lean: async () => value }) });
+  const missing = await inspectGenerationConnection({ connectionId: 'missing', connectionModel: { findOne: (filter) => chain(filter.credentials ? null : null) } });
+  assert.equal(missing.reasonCode, 'connection_not_found');
+  const reauth = await inspectGenerationConnection({ connectionId: 'reauth', connectionModel: { findOne: (filter) => chain(filter.credentials ? null : { _id: 'reauth', reconnectRequired: true }) } });
+  assert.equal(reauth.reasonCode, 'reauthorization_required');
+  const ready = await inspectGenerationConnection({ connectionId: 'ready', connectionModel: { findOne: (filter) => chain(filter.credentials ? { _id: 'ready', user: 'owner' } : null) } });
+  assert.equal(ready.reasonCode, null);
+  assert.equal(ready.connection.user, 'owner');
 });
 
 test('schedule status recalculates configured generation/publication separately from queued operations', () => {
