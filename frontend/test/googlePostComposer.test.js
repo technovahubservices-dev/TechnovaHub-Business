@@ -37,9 +37,20 @@ test('Google Posts automation exposes the Drive rotation library and ten-image b
   assert.match(api, /google-post-media/);
   assert.match(api, /uploadMedia/);
   assert.match(panel, /GooglePostMediaLibrary/);
+  assert.match(library, /Google Drive Media Library/);
   assert.match(library, /at least 10 images/);
   assert.match(library, /multiple/);
   assert.match(library, /available/);
+  assert.match(library, /Uploaded images/);
+});
+
+test('Google Posts automation keeps the Drive library visible before a complete target is selected', async () => {
+  const panel = await readFile(new URL('../src/components/GooglePostAutomationPanel.jsx', import.meta.url), 'utf8');
+  const library = await readFile(new URL('../src/components/GooglePostMediaLibrary.jsx', import.meta.url), 'utf8');
+  assert.match(panel, /if \(!complete\).*GooglePostMediaLibrary/s);
+  assert.match(panel, /const targetAccountId = googleId/);
+  assert.match(panel, /const targetLocationId = googleId/);
+  assert.match(library, /if \(!complete\) return <section className="post-media-library"/);
 });
 
 test('Google Posts automation controls use aligned compact responsive layout classes', async () => {

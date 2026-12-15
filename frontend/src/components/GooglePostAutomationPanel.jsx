@@ -46,14 +46,16 @@ function formFromSettings(value = {}) {
 }
 
 export default function GooglePostAutomationPanel({ workspaceId, target, setTarget, connection, selectedConnectionId, onChanged }) {
-  const complete = Boolean(workspaceId && connection?.connected === true && selectedConnectionId && target?.account?.id && target?.location?.id);
+  const targetAccountId = googleId(target?.account);
+  const targetLocationId = googleId(target?.location);
+  const complete = Boolean(workspaceId && connection?.connected === true && selectedConnectionId && targetAccountId && targetLocationId);
   const [settings, setSettings] = useState(null);
   const [form, setForm] = useState({ automaticPostsEnabled: false, imageAutomationEnabled: false, postMode: 'SUGGESTIONS_ONLY', postingFrequency: 'WEEKLY', preferredPostingDays: [], preferredPostingTimes: ['10:00'], timezone: 'UTC', enabledContentCategories: [] });
   const [state, setState] = useState({ loading: false, saving: false, generating: false, error: '', message: '' });
   const [consent, setConsent] = useState(false);
   const [oneTimeSchedules, setOneTimeSchedules] = useState([]);
   const [oneTime, setOneTime] = useState({ localDate: '', localTime: '', category: 'STANDARD', instructions: '' });
-  const scope = useMemo(() => scopeFor({ workspaceId, target, connection: { ...connection, connectionId: selectedConnectionId } }), [workspaceId, target?.account?.id, target?.location?.id, selectedConnectionId]);
+  const scope = useMemo(() => scopeFor({ workspaceId, target, connection: { ...connection, connectionId: selectedConnectionId } }), [workspaceId, targetAccountId, targetLocationId, selectedConnectionId]);
 
   async function load() {
     if (!complete) { setSettings(null); return; }
@@ -186,7 +188,7 @@ export default function GooglePostAutomationPanel({ workspaceId, target, setTarg
     try { const result = await googlePostAutomationApi.cancelOneTimeSchedule(schedule._id, scope); setOneTimeSchedules((current) => current.map((item) => item._id === schedule._id ? result.schedule : item)); } catch (error) { setState((current) => ({ ...current, error: apiMessage(error, 'Unable to cancel one-time schedule.') })); }
   }
 
-  if (!complete) return <section className="card post-automation-panel" aria-label="Google Posts automation"><div className="section-intro"><h2>Google Posts Automation</h2><p>Select a connected Google account and location to configure automation.</p></div><PostTargetFields target={target} onChange={setTarget} /></section>;
+  if (!complete) return <section className="card post-automation-panel" aria-label="Google Posts automation"><div className="section-intro"><h2>Google Posts Automation</h2><p>Select a connected Google account and location to configure automation.</p></div><PostTargetFields target={target} onChange={setTarget} /><GooglePostMediaLibrary workspaceId={workspaceId} target={target} selectedConnectionId={selectedConnectionId} /></section>;
   const automatic = form.automaticPostsEnabled && form.postMode === 'AUTOMATIC';
   const inconsistent = form.automaticPostsEnabled !== (form.postMode === 'AUTOMATIC') || (automatic && !consent);
   return <section className="card post-automation-panel" aria-label="Google Posts automation">

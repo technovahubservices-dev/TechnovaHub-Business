@@ -464,6 +464,13 @@ td:first-child a:hover { text-decoration: underline; }
 .post-checkbox-row small { color: var(--muted); font-size: 11px; line-height: 1.4; }
 .post-automation-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 9px; padding-top: 2px; }
 .post-automation-actions .button { min-height: 39px; }
+.post-media-library { display: grid; gap: 14px; min-width: 0; padding: 16px; background: #fbfaff; border: 1px solid #e7e1f6; border-radius: 11px; }
+.post-media-library .post-automation-heading { padding-bottom: 12px; }
+.post-media-list { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin: 0; padding: 0; list-style: none; }
+.post-media-item { display: flex; align-items: center; justify-content: space-between; gap: 10px; min-width: 0; padding: 9px 10px; background: #fff; border: 1px solid #ebe7f5; border-radius: 8px; }
+.post-media-filename { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ink); font-size: 12px; }
+.post-media-status { flex: 0 0 auto; color: var(--muted); font-size: 10px; font-weight: 700; text-transform: uppercase; }
+.post-media-empty { margin: 0; color: var(--muted); font-size: 12px; }
 .post-operations .table-scroll { max-width: 100%; }
 .post-operations .table-scroll table { min-width: 650px; }
 .post-operations td { vertical-align: middle; }
@@ -592,6 +599,7 @@ td:first-child a:hover { text-decoration: underline; }
 @media (max-width: 560px) { .attributes-card-heading { flex-direction: column; gap: 9px; } .attributes-grid, .google-attributes-grid { grid-template-columns: 1fr; } .attributes-actions .button { width: 100%; } }
 @media (max-width: 760px) {
   .post-automation-panel { padding: 17px; }
+  .post-media-list { grid-template-columns: 1fr; }
   .post-scheduler-grid > div { padding-right: 4px; }
   .post-operations .table-top { padding-inline: 16px; }
   .workspace .stack-form:has(> label:nth-of-type(6)) { grid-template-columns: 1fr; }
