@@ -59,7 +59,7 @@ export function readPostPayload(body, editing = false) {
 
     if (body.media !== undefined) {
       if (!Array.isArray(body.media) || body.media.length > 10) throw new PostValidationError('Provide up to 10 public image URLs.');
-      post.media = body.media.map((image) => ({ sourceUrl: url(image, ['https:'], 'public HTTPS image URL') }));
+      post.media = body.media.map((image) => ({ mediaFormat: 'PHOTO', sourceUrl: url(image, ['https:'], 'public HTTPS image URL') }));
       mask.push('media');
     }
     if (!editing && topicType === 'STANDARD' && !summary && !post.media?.length) {

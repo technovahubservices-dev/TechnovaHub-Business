@@ -8,7 +8,7 @@ import GoogleLocationLink from '../models/GoogleLocationLink.js';
 import GoogleConnection from '../models/GoogleConnection.js';
 import ScheduledAction from '../models/ScheduledAction.js';
 import mongoose from 'mongoose';
-import { executeGooglePostPublicationJob, publishGooglePostOperation } from '../services/googlePostPublishingService.js';
+import { executeGooglePostPublicationJob, normalizeGooglePostProviderError, publishGooglePostOperation } from '../services/googlePostPublishingService.js';
 
 const workspace = '507f1f77bcf86cd799439012';
 const operationId = '507f1f77bcf86cd799439013';
@@ -99,13 +99,61 @@ test('scheduled worker publication invokes the same Google Local Posts create cl
   assert.equal(result.status, 'PUBLISHED');
   assert.equal(calls.length, 1);
   assert.equal(calls[0][1], 'accounts/account-123/locations/location-456');
-  assert.deepEqual(calls[0][2], { topicType: 'STANDARD', summary: 'A scheduled test draft', media: [] });
+  assert.deepEqual(calls[0][2], { languageCode: 'en', topicType: 'STANDARD', summary: 'A scheduled test draft', media: [] });
   assert.ok(updates.some(({ update }) => update.$set?.status === 'PUBLISHED'));
   assert.ok(draftUpdates.some(({ update }) => update.$set?.status === 'PUBLISHED' && update.$set?.['publication.googlePostId']?.endsWith('/post-789')));
   assert.deepEqual(scopes.settings, { workspace, googleConnection: connectionId, accountId: 'account-123', locationId: 'location-456' });
   assert.deepEqual(scopes.connection, { _id: connectionId, workspace });
   assert.equal(scopes.location.locationResource, 'accounts/account-123/locations/location-456');
   assert.equal(scopes.draft.locationId, 'location-456');
+});
+
+test('automatic publication sends the Google-required mediaFormat for each image', async (t) => {
+  fixtures(t, { draftOverrides: { media: ['https://example.test/draft.jpg'] } });
+  let payload;
+  const result = await runPublish({
+    operationId, workspaceId: workspace, expectedVersion: 4, now, connectionService: connectionService(),
+    posts: { create: async (_token, _parent, data) => { payload = data; return { name: 'post-with-media' }; } },
+  });
+  assert.equal(result.status, 'PUBLISHED');
+  assert.deepEqual(payload.media, [{ mediaFormat: 'PHOTO', sourceUrl: 'https://example.test/draft.jpg' }]);
+});
+
+test('Google INVALID_ARGUMENT diagnostics preserve safe field violations', () => {
+  const diagnostics = normalizeGooglePostProviderError({
+    message: 'Request contains an invalid argument https://signed.example/token',
+    response: {
+      status: 400,
+      headers: { 'x-goog-request-id': 'request-123', authorization: 'Bearer secret' },
+      data: { error: { code: 400, status: 'INVALID_ARGUMENT', message: 'Invalid media', details: [{ '@type': 'type.googleapis.com/google.rpc.BadRequest', reason: 'field_invalid', domain: 'googleapis.com', metadata: { location: 'redacted' }, fieldViolations: [{ field: 'media[0].mediaFormat', description: 'mediaFormat is required' }] }] } },
+    },
+  });
+  assert.equal(diagnostics.httpStatus, 400);
+  assert.equal(diagnostics.providerCode, 'INVALID_ARGUMENT');
+  assert.deepEqual(diagnostics.providerDetails[0].metadataKeys, ['location']);
+  assert.equal(diagnostics.fieldViolations[0].field, 'media[0].mediaFormat');
+  assert.equal(diagnostics.headers['x-goog-request-id'], 'request-123');
+  assert.equal(diagnostics.headers.authorization, undefined);
+  assert.doesNotMatch(diagnostics.providerMessage, /signed\.example/);
+});
+
+test('invalid publication releases reserved Drive media without consuming it', async (t) => {
+  fixtures(t, { consent: { imageAutomationEnabled: true } });
+  let released = 0;
+  let consumed = 0;
+  const result = await runPublish({
+    operationId, workspaceId: workspace, expectedVersion: 4, now, connectionService: connectionService(),
+    mediaService: {
+      reserve: async () => ({ _id: 'media-1' }),
+      publishSource: () => 'https://api.example.test/proxy/signed',
+      release: async () => { released += 1; },
+      consume: async () => { consumed += 1; },
+    },
+    posts: { create: async () => { throw Object.assign(new Error('invalid'), { response: { status: 400, data: { error: { status: 'INVALID_ARGUMENT', message: 'invalid media' } } } }); } },
+  });
+  assert.equal(result.status, 'FAILED');
+  assert.equal(released, 1);
+  assert.equal(consumed, 0);
 });
 
 test('a definite provider rejection records FAILED and a safe draft error without retrying', async (t) => {

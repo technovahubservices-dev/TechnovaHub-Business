@@ -135,7 +135,7 @@ test('post routes enforce tenant membership, Google location access, and explici
   const created = await request(`${prefix}/posts`, { user: owner, method: 'POST', body: standard });
   assert.equal(created.status, 201);
   assert.equal((await created.json()).post.state, 'PROCESSING');
-  assert.deepEqual(create.mock.calls[0].arguments[2], { topicType: 'STANDARD', languageCode: 'en', summary: standard.summary, media: [{ sourceUrl: standard.media[0] }], callToAction: { actionType: 'CALL' } });
+  assert.deepEqual(create.mock.calls[0].arguments[2], { topicType: 'STANDARD', languageCode: 'en', summary: standard.summary, media: [{ mediaFormat: 'PHOTO', sourceUrl: standard.media[0] }], callToAction: { actionType: 'CALL' } });
 
   const eventPost = { confirmed: true, topicType: 'EVENT', event, summary: 'Visit us for the event.' };
   assert.equal((await request(`${prefix}/posts`, { user: owner, method: 'POST', body: eventPost })).status, 201);

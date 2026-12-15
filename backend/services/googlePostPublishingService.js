@@ -11,6 +11,39 @@ import { enqueueGooglePostPublicationRetry, enqueueGooglePostPublicationReconcil
 import { notifySafely } from './notificationService.js';
 import GooglePostOneTimeSchedule from '../models/GooglePostOneTimeSchedule.js';
 const parent=(a,l)=>`accounts/${a}/locations/${l}`;
+const postMedia = (sourceUrl) => ({ mediaFormat: 'PHOTO', sourceUrl });
+const safeProviderText = (value) => String(value ?? '').replace(/https?:\/\/[^\s"']+/gi, '[url]').replace(/bearer\s+[^\s]+/ig, 'Bearer [redacted]').slice(0, 240);
+const diagnosticHeaders = new Set(['x-request-id', 'x-goog-request-id', 'x-google-gfe-request-trace', 'retry-after', 'date', 'content-type']);
+const readHeader = (headers, name) => {
+  if (!headers) return undefined;
+  if (typeof headers.get === 'function') return headers.get(name) ?? headers.get(name.toLowerCase());
+  const found = Object.entries(headers).find(([key]) => key.toLowerCase() === name);
+  return found?.[1];
+};
+export function normalizeGooglePostProviderError(error) {
+  const body = error?.response?.data;
+  const provider = body?.error && typeof body.error === 'object' ? body.error : body;
+  const details = Array.isArray(provider?.details) ? provider.details : [];
+  const legacyErrors = Array.isArray(provider?.errors) ? provider.errors : [];
+  const first = [...details, ...legacyErrors][0] || {};
+  const status = Number(error?.response?.status ?? error?.status);
+  const headers = error?.response?.headers;
+  return {
+    httpStatus: Number.isInteger(status) ? status : undefined,
+    providerCode: safeProviderText(provider?.status || provider?.reason || provider?.code || error?.code || 'provider_error'),
+    providerMessage: safeProviderText(provider?.message || first.message || error?.message || 'Google Business Profile rejected the request.'),
+    providerReason: typeof first.reason === 'string' ? safeProviderText(first.reason) : undefined,
+    providerDomain: typeof first.domain === 'string' ? safeProviderText(first.domain) : undefined,
+    providerDetails: details.slice(0, 8).map((item) => ({
+      type: typeof item?.['@type'] === 'string' ? safeProviderText(item['@type']) : undefined,
+      reason: typeof item?.reason === 'string' ? safeProviderText(item.reason) : undefined,
+      domain: typeof item?.domain === 'string' ? safeProviderText(item.domain) : undefined,
+      metadataKeys: item?.metadata && typeof item.metadata === 'object' ? Object.keys(item.metadata).slice(0, 16).sort() : [],
+    })).filter((item) => item.type || item.reason || item.domain || item.metadataKeys.length),
+    fieldViolations: details.flatMap((item) => Array.isArray(item?.fieldViolations) ? item.fieldViolations : []).slice(0, 8).map((item) => ({ field: safeProviderText(item?.field), description: safeProviderText(item?.description) })).filter((item) => item.field || item.description),
+    headers: Object.fromEntries([...diagnosticHeaders].map((name) => [name, readHeader(headers, name)]).filter(([, value]) => value !== undefined && value !== null).map(([name, value]) => [name, safeProviderText(value)])),
+  };
+}
 const syncOneTime = async (operation, status, errorReason, googlePostId) => { if (!operation?.oneTimeSchedule) return; const scheduleStatus = status === 'PUBLISHED' ? 'PUBLISHED' : status === 'QUEUED' ? 'QUEUED' : status === 'BLOCKED' ? 'FAILED' : status === 'FAILED' ? 'FAILED' : null; if (scheduleStatus) await GooglePostOneTimeSchedule.updateOne({ _id: operation.oneTimeSchedule, status: { $nin: ['CANCELLED', 'PUBLISHED'] } }, { $set: { status: scheduleStatus, ...(errorReason ? { errorReason } : {}), ...(googlePostId ? { googlePostId } : {}) } }).catch(() => {}); };
 
 export async function synchronizeScheduledAction({ operation, status, googlePostId, errorReason, providerStatus }) {
@@ -108,7 +141,7 @@ export async function publishGooglePostOperation({
     // the workspace-owned target to `posts.create`.
     const response = await connectionService.withAccessToken(
       connection.user,
-      (token) => posts.create(token, parent(op.accountId, op.locationId), { topicType: draft.topicType, summary: draft.content, media: [...(draft.media ?? []).map((source) => ({ sourceUrl: source })), ...(reservedMedia ? [{ sourceUrl: mediaService.publishSource(reservedMedia) }] : [])] }),
+      (token) => posts.create(token, parent(op.accountId, op.locationId), { languageCode: 'en', topicType: draft.topicType, summary: draft.content, media: [...(draft.media ?? []).map((source) => postMedia(source)), ...(reservedMedia ? [postMedia(mediaService.publishSource(reservedMedia))] : [])] }),
       { workspace: workspaceId, connectionId: String(op.googleConnection) },
     );
     // withAccessToken deliberately wraps provider results as { data } and
@@ -137,11 +170,13 @@ export async function publishGooglePostOperation({
       return { status: 'BLOCKED', reasonCode: error.code };
     }
     const policy = classifyGooglePostFailure(error);
-    const providerStatus = Number(error?.response?.status) || undefined;
-    const providerCode = error?.response?.data?.error?.status || error?.response?.data?.error?.code || error?.code || undefined;
+    const provider = normalizeGooglePostProviderError(error);
+    const providerStatus = provider.httpStatus;
+    const providerCode = provider.providerCode;
     const attempt = Number(op.attemptCount || 1);
     const maxAttempts = 3;
-    const metadata = { status: providerStatus, code: providerCode, retryAfterMs: policy.retryAfterMs || 0 };
+    const metadata = { status: providerStatus, code: providerCode, message: provider.providerMessage, reason: provider.providerReason, domain: provider.providerDomain, details: provider.providerDetails, fieldViolations: provider.fieldViolations, headers: provider.headers, retryAfterMs: policy.retryAfterMs || 0 };
+    console.warn('Google Post publication provider failure', { stage: 'google_local_post_create', operationId: String(op._id), workspace: String(workspaceId), attempt, providerStatus, providerCode, providerMessage: provider.providerMessage, providerReason: provider.providerReason, providerDomain: provider.providerDomain, providerDetails: provider.providerDetails, fieldViolations: provider.fieldViolations });
     if (policy.retryable && attempt < maxAttempts) {
       const delay = Math.max(Number(policy.retryAfterMs) || 0, retryBackoff(attempt));
       try {
