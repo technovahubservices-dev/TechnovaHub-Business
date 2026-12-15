@@ -2,6 +2,15 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { Readable } from 'node:stream';
 import { createGoogleDriveMediaService } from '../services/googleDriveMediaService.js';
+import { normalizeGoogleScopeId } from '../controllers/googleDriveMediaController.js';
+
+test('Drive media scope accepts Google resource names and normalizes them to stored IDs', () => {
+  assert.equal(normalizeGoogleScopeId('accounts/123'), '123');
+  assert.equal(normalizeGoogleScopeId('locations/456'), '456');
+  assert.equal(normalizeGoogleScopeId('accounts/123/locations/456'), '456');
+  assert.equal(normalizeGoogleScopeId('456'), '456');
+  assert.equal(normalizeGoogleScopeId(undefined), '');
+});
 
 test('Drive media reservations are atomic and idempotent for a publication', async () => {
   const calls = [];

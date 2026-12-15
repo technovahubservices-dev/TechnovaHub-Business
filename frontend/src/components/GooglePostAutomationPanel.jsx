@@ -4,7 +4,7 @@ import { CalendarClock, Plus, RefreshCw, Save, X } from 'lucide-react';
 import { Badge, Notice } from './ui';
 import PostTargetFields from './PostTargetFields';
 import { apiMessage, googlePostAutomationApi } from '../services/api';
-import { googleId } from '../services/googlePosts';
+import { googleId, googlePosts } from '../services/googlePosts';
 import { formatConfiguredTime, formatZonedDateTime, timePartsFrom24Hour, timeTo24Hour } from '../services/googlePostTime';
 import GooglePostMediaLibrary from './GooglePostMediaLibrary';
 
@@ -51,7 +51,7 @@ export default function GooglePostAutomationPanel({ workspaceId, target, setTarg
   const complete = Boolean(workspaceId && connection?.connected === true && selectedConnectionId && targetAccountId && targetLocationId);
   const [settings, setSettings] = useState(null);
   const [form, setForm] = useState({ automaticPostsEnabled: false, imageAutomationEnabled: false, postMode: 'SUGGESTIONS_ONLY', postingFrequency: 'WEEKLY', preferredPostingDays: [], preferredPostingTimes: ['10:00'], timezone: 'UTC', enabledContentCategories: [] });
-  const [state, setState] = useState({ loading: false, saving: false, generating: false, error: '', message: '' });
+  const [state, setState] = useState({ loading: false, saving: false, generating: false, error: '', errorCode: '', message: '' });
   const [consent, setConsent] = useState(false);
   const [oneTimeSchedules, setOneTimeSchedules] = useState([]);
   const [oneTime, setOneTime] = useState({ localDate: '', localTime: '', category: 'STANDARD', instructions: '' });
@@ -59,7 +59,7 @@ export default function GooglePostAutomationPanel({ workspaceId, target, setTarg
 
   async function load() {
     if (!complete) { setSettings(null); return; }
-    setState((current) => ({ ...current, loading: true, error: '' }));
+    setState((current) => ({ ...current, loading: true, error: '', errorCode: '' }));
     try {
       const [result, scheduleResult] = await Promise.all([googlePostAutomationApi.settings(scope), googlePostAutomationApi.oneTimeSchedules(scope)]);
       const value = result.settings ?? {};
@@ -69,7 +69,18 @@ export default function GooglePostAutomationPanel({ workspaceId, target, setTarg
       setConsent(value.consentStatus === 'GRANTED' && value.consentVersion === 'v1');
       setState((current) => ({ ...current, loading: false }));
     } catch (error) {
-      setState((current) => ({ ...current, loading: false, error: apiMessage(error, 'Unable to load Google Posts automation settings.') }));
+      setState((current) => ({ ...current, loading: false, error: apiMessage(error, 'Unable to load Google Posts automation settings.'), errorCode: error.response?.data?.code || '' }));
+    }
+  }
+
+  async function linkSelectedLocation() {
+    setState((current) => ({ ...current, saving: true, error: '', errorCode: '', message: '' }));
+    try {
+      await googlePosts.link(target, selectedConnectionId);
+      setState((current) => ({ ...current, saving: false, message: 'Google location linked to this workspace connection.' }));
+      await load();
+    } catch (error) {
+      setState((current) => ({ ...current, saving: false, error: apiMessage(error, 'Unable to link the selected Google location.'), errorCode: error.response?.data?.code || '' }));
     }
   }
 
@@ -194,7 +205,7 @@ export default function GooglePostAutomationPanel({ workspaceId, target, setTarg
   return <section className="card post-automation-panel" aria-label="Google Posts automation">
     <div className="post-automation-heading"><div className="section-intro"><h2>Google Posts Automation</h2><p>{automatic ? 'AI drafts are scheduled for background publishing after validation and consent.' : 'Suggestions only: AI drafts are prepared for your review and are not published automatically.'}</p></div><Badge tone={automatic ? 'success' : 'neutral'}>{automatic ? 'Automatic publishing' : 'Suggestions only'}</Badge></div>
     {inconsistent && <Notice tone="warning">Automatic publishing is not active until the mode, consent and connection settings are all valid.</Notice>}
-    {state.error && <Notice tone="error">{state.error}</Notice>}{state.message && <Notice tone="success">{state.message}</Notice>}
+    {state.error && <Notice tone="error" action={state.errorCode === 'location_not_linked' && target?.business?.isOwner ? <button type="button" className="button button-secondary button-small" onClick={() => void linkSelectedLocation()} disabled={state.saving}>Link selected location</button> : undefined}>{state.error}</Notice>}{state.message && <Notice tone="success">{state.message}</Notice>}
     {settings?.generationStatus && <div className="post-scheduler-card" aria-live="polite"><div className="post-scheduler-heading"><div><strong>Background scheduler</strong><span>Times shown in {form.timezone}</span></div><Badge tone={settings.generationStatus.lastResult === 'SUCCESS' ? 'success' : settings.generationStatus.lastResult === 'FAILED' ? 'warning' : 'neutral'}>{settings.generationStatus.lastResult === 'NO_DUE_SLOTS' ? 'No due slot' : settings.generationStatus.lastResult || 'Waiting'}</Badge></div><dl className="post-scheduler-grid">
       <div><dt>Last run</dt><dd>{settings.generationStatus.lastRunAt ? formatZonedDateTime(settings.generationStatus.lastRunAt, form.timezone) : 'Not run yet'}</dd></div>
       <div><dt>Result</dt><dd>{settings.generationStatus.lastResult || 'Waiting'}</dd></div>

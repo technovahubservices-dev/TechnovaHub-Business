@@ -53,6 +53,13 @@ test('Google Posts automation keeps the Drive library visible before a complete 
   assert.match(library, /if \(!complete\) return <section className="post-media-library"/);
 });
 
+test('Google Posts automation exposes an owner-authorized repair for an unlinked location', async () => {
+  const panel = await readFile(new URL('../src/components/GooglePostAutomationPanel.jsx', import.meta.url), 'utf8');
+  assert.match(panel, /googlePosts\.link\(target, selectedConnectionId\)/);
+  assert.match(panel, /Link selected location/);
+  assert.match(panel, /target\?\.business\?\.isOwner/);
+});
+
 test('Google Posts automation controls use aligned compact responsive layout classes', async () => {
   const panel = await readFile(new URL('../src/components/GooglePostAutomationPanel.jsx', import.meta.url), 'utf8');
   const styles = await readFile(new URL('../src/App.css', import.meta.url), 'utf8');
