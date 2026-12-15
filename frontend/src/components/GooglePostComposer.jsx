@@ -1,14 +1,14 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { ArrowLeft, CalendarClock, ImagePlus, X } from 'lucide-react';
 import { Link, useNavigate } from 'react-router-dom';
 import { useDrafts, useGoogle } from '../hooks/contexts';
-import { apiMessage, googlePostAutomationApi } from '../services/api';
+import { apiMessage, googlePostAutomationApi, mediaApi } from '../services/api';
 import { googlePosts, postActions, postTypes, targetComplete } from '../services/googlePosts';
 import PostConfirmation from './PostConfirmation';
 import PostTargetFields from './PostTargetFields';
 import { Badge, Field, Notice, PageHeading } from './ui';
 
-const imageTypes = ['image/jpeg', 'image/png', 'image/webp', 'image/gif'];
+const imageTypes = ['image/jpeg', 'image/png', 'image/webp'];
 const legacyActions = { 'Learn more': 'LEARN_MORE', Book: 'BOOK', 'Order online': 'ORDER', Buy: 'SHOP', 'Sign up': 'SIGN_UP', 'Call now': 'CALL' };
 
 function asLocalInput(value) {
@@ -48,14 +48,24 @@ export default function GooglePostComposer({ draft, post, day, target, setTarget
   const [error, setError] = useState(null);
   const [busy, setBusy] = useState('');
   const [reading, setReading] = useState(false);
+  const [uploading, setUploading] = useState(false);
+  const [uploadProgress, setUploadProgress] = useState(0);
+  const [uploadedImageUrl, setUploadedImageUrl] = useState('');
+  const uploadSequence = useRef(0);
+  const previewUrls = useRef(new Set());
   const [linked, setLinked] = useState('');
   const [unconfirmed, setUnconfirmed] = useState(false);
   const complete = targetComplete(target);
   const targetId = complete ? `${target.business.id}/${target.account.id}/${target.location.id}` : '';
   const media = form.media.split(/\r?\n/).map((value) => value.trim()).filter(Boolean);
-  const preview = media.find(imageUrl) || form.image;
+  const preview = uploadedImageUrl || form.image || media.find(imageUrl) || '';
   const isOffer = form.topicType === 'OFFER';
   const hasEvent = form.topicType !== 'STANDARD';
+
+  useEffect(() => () => {
+    previewUrls.current.forEach((url) => URL.revokeObjectURL(url));
+    previewUrls.current.clear();
+  }, []);
 
   function change(field) {
     return (event) => setForm((current) => ({ ...current, [field]: event.target.value }));
@@ -82,15 +92,40 @@ export default function GooglePostComposer({ draft, post, day, target, setTarget
     const file = event.target.files[0];
     event.target.value = '';
     if (!file) return;
-    if (!imageTypes.includes(file.type) || file.size > 1_000_000) {
-      setError({ text: 'Choose a JPG, PNG, WebP or GIF no larger than 1 MB.' });
+    if (!imageTypes.includes(file.type) || file.size > 5 * 1024 * 1024) {
+      setError({ text: 'Choose a JPG, PNG or WebP image no larger than 5 MB.' });
       return;
     }
+    const sequence = ++uploadSequence.current;
+    if (form.image?.startsWith('blob:')) URL.revokeObjectURL(form.image);
+    const previousUploadedUrl = uploadedImageUrl;
+    if (previousUploadedUrl) setForm((current) => ({ ...current, media: current.media.split(/\r?\n/).filter((value) => value.trim() !== previousUploadedUrl).join('\n') }));
+    setUploadedImageUrl('');
+    const previewUrl = URL.createObjectURL(file);
+    previewUrls.current.add(previewUrl);
+    setForm((current) => ({ ...current, image: previewUrl }));
+    setUploading(true);
+    setUploadProgress(0);
     setReading(true);
-    const reader = new FileReader();
-    reader.onload = () => { setForm((current) => ({ ...current, image: reader.result })); setReading(false); };
-    reader.onerror = () => { setError({ text: 'The image could not be opened.' }); setReading(false); };
-    reader.readAsDataURL(file);
+    mediaApi.upload(file, (progress) => { if (uploadSequence.current === sequence && progress.total) setUploadProgress(Math.round(progress.loaded * 100 / progress.total)); })
+      .then(({ media: uploadedMedia }) => { if (uploadSequence.current !== sequence) return; setUploadedImageUrl(uploadedMedia.url); setForm((current) => ({ ...current, media: [current.media, uploadedMedia.url].filter(Boolean).join('\n'), image: previewUrl })); setError(null); })
+      .catch((failure) => { if (uploadSequence.current === sequence) { setForm((current) => ({ ...current, image: '' })); setError({ text: apiMessage(failure, 'Unable to upload the image.') }); } })
+      .finally(() => { if (uploadSequence.current === sequence) { setUploading(false); setReading(false); setUploadProgress(0); } });
+  }
+
+  function removeSelectedImage() {
+    ++uploadSequence.current;
+    const blobPreview = form.image?.startsWith('blob:') ? form.image : '';
+    const urlToRemove = uploadedImageUrl || (!blobPreview ? media.find(imageUrl) : '');
+    if (blobPreview) {
+      URL.revokeObjectURL(blobPreview);
+      previewUrls.current.delete(blobPreview);
+    }
+    setUploadedImageUrl('');
+    setUploading(false);
+    setReading(false);
+    setUploadProgress(0);
+    setForm((current) => ({ ...current, image: '', media: urlToRemove ? current.media.split(/\r?\n/).filter((value) => value.trim() !== urlToRemove).join('\n') : current.media }));
   }
 
   async function saveDraft(planned) {
@@ -102,7 +137,7 @@ export default function GooglePostComposer({ draft, post, day, target, setTarget
     try {
       const values = { title, content: form.content, topicType: form.topicType, media, suggestedCta: form.action || null, scheduledAt: planned ? date.toISOString() : null, scheduledTimezone: Intl.DateTimeFormat().resolvedOptions().timeZone };
       if (draft?._id) await googlePostAutomationApi.updateDraft(draft._id, values);
-      else await save({ ...contentValues(), id: draft?.id, title, content: form.content, image: form.image, scheduledAt: planned ? date.toISOString() : null });
+      else await save({ ...contentValues(), id: draft?.id, title, content: form.content, image: imageUrl(form.image) ? form.image : '', scheduledAt: planned ? date.toISOString() : null });
       navigate(planned ? '/posts?view=planned' : '/posts');
     } catch { setError({ text: 'Unable to save the workspace draft. Please try again.' }); }
   }
@@ -120,7 +155,8 @@ export default function GooglePostComposer({ draft, post, day, target, setTarget
     const fail = (text) => setError({ text });
     if (!complete || !connection?.connected) return fail('Select a business, Google account, and location.');
     if ((!post || mediaChanged) && (media.length > 10 || media.some((value) => !imageUrl(value)))) return fail('Enter up to 10 public HTTPS image URLs, one per line.');
-    if (form.image && !media.length) return fail('Add a public image URL or remove the local preview image before publishing.');
+    if (uploading) return fail('Wait for the image upload to finish before publishing.');
+    if (form.image && !media.length) return fail('Upload the selected image or remove it before publishing.');
     if (!hasEvent && !form.content.trim() && !media.length) return fail('Add a description or image to the update.');
     if (hasEvent && (!form.eventTitle.trim() || !form.start || !form.end)) return fail('Enter the event or offer title and its start and end dates.');
     if (!isOffer && form.action && form.action !== 'CALL' && !form.actionUrl.trim()) return fail('Enter a URL for this call to action.');
@@ -182,7 +218,7 @@ export default function GooglePostComposer({ draft, post, day, target, setTarget
           </>}
           <Field id="media-urls" label="Public image URLs (optional)" hint="Enter one public HTTPS image URL per line."><textarea id="media-urls" rows={3} value={form.media} onChange={(event) => { change('media')(event); setMediaChanged(true); }} /></Field>
           {!post && <>
-            <label className="upload-control" htmlFor="post-image"><ImagePlus size={19} />{reading ? 'Reading image…' : 'Choose a local preview image'}<input id="post-image" type="file" accept={imageTypes.join(',')} onChange={chooseImage} disabled={reading} /></label>
+          <label className="upload-control" htmlFor="post-image"><ImagePlus size={19} />{uploading ? `Uploading image… ${uploadProgress}%` : reading ? 'Reading image…' : 'Choose and upload an image'}<input id="post-image" type="file" accept={imageTypes.join(',')} onChange={chooseImage} disabled={reading || uploading} /></label>
             <Field id="post-date" label="Local plan date and time" type="datetime-local" value={form.planned} onChange={change('planned')} />
           </>}
           <div className="button-row">
@@ -193,7 +229,7 @@ export default function GooglePostComposer({ draft, post, day, target, setTarget
         </fieldset>
       </form>
       <section className="card form-card preview-card"><div className="inline-title"><h2>Post preview</h2><Badge tone="purple">{postTypes[form.topicType]}</Badge></div>
-        {preview ? <div className="post-image"><img src={preview} alt="Selected post media" referrerPolicy="no-referrer" />{preview === form.image && <button type="button" className="icon-button" aria-label="Remove local image" onClick={() => setForm((current) => ({ ...current, image: '' }))}><X size={17} /></button>}</div> : <div className="image-placeholder"><ImagePlus size={24} /><span>Image preview</span></div>}
+        {preview ? <div className="post-image"><img src={preview} alt="Selected post media" referrerPolicy="no-referrer" /><button type="button" className="icon-button" aria-label="Remove selected image" onClick={removeSelectedImage}><X size={17} /></button></div> : <div className="image-placeholder"><ImagePlus size={24} /><span>Image preview</span></div>}
         {hasEvent && <h3>{form.eventTitle || (isOffer ? 'Offer title' : 'Event title')}</h3>}
         <p className="preview-text">{form.content || 'The post description will appear here.'}</p>
         {(isOffer || form.action) && <Badge tone="purple">{isOffer ? 'View offer' : postActions[form.action]}</Badge>}

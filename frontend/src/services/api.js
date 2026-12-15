@@ -126,6 +126,14 @@ export const googlePostAutomationApi = {
   uploadMedia: async (input, files, onUploadProgress) => { const form = new FormData(); Object.entries(input).forEach(([key, value]) => form.append(key, value)); files.forEach((file) => form.append('files', file)); return (await api.post(`/google-post-media/batch?businessId=${encodeURIComponent(input.businessId)}`, form, { onUploadProgress })).data; },
 };
 
+export const mediaApi = {
+  upload: async (file, onUploadProgress) => {
+    const form = new FormData();
+    form.append('file', file);
+    return (await api.post('/media', form, { onUploadProgress, timeout: 90000 })).data;
+  },
+};
+
 export const catalogApi = {
   list: async (kind, signal) => (await api.get('/catalog', { params: kind ? { kind } : {}, signal })).data,
   googleLocations: async (signal) => (await api.get('/catalog/google-locations', { signal })).data,

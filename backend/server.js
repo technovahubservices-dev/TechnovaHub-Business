@@ -39,7 +39,7 @@ import createGooglePostSchedulingRoutes from './routes/googlePostSchedulingRoute
 import createGooglePostOneTimeScheduleRoutes from './routes/googlePostOneTimeScheduleRoutes.js';
 import createGoogleDriveMediaRoutes from './routes/googleDriveMediaRoutes.js';
 import { ensureGooglePostGenerationIndexes } from './services/googlePostGenerationService.js';
-import { validateMediaSigningSecret } from './services/mediaStorage.js';
+import { validateMediaSigningSecret, validateMediaStorageConfig } from './services/mediaStorage.js';
 
 installProcessStreamGuards();
 
@@ -79,6 +79,7 @@ let shuttingDown = false;
 async function start() {
   const { mongoUri, port, clientOrigin, jwtConfig, googleConfig, aiConfig } = readConfig();
   validateMediaSigningSecret();
+  validateMediaStorageConfig();
 
   app.use(helmet());
   // Render terminates TLS and forwards one client request through its proxy.
