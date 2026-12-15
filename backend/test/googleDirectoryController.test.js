@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import Business from '../models/Business.js';
-import { createGoogleDirectoryController } from '../controllers/googleDirectoryController.js';
+import { createGoogleDirectoryController, normalizeLocationPhoneNumbers } from '../controllers/googleDirectoryController.js';
 
 const response = () => ({
   statusCode: 200,
@@ -15,6 +15,20 @@ const request = () => ({
   tenant: { businessId: 'workspace-1' },
   params: { accountId: '123', locationId: '456' },
   query: { connectionId: 'connection-1' },
+});
+
+test('phone normalization fills only an omitted optional additionalPhones field', () => {
+  const normalized = normalizeLocationPhoneNumbers({ name: 'locations/456', phoneNumbers: { primaryPhone: '+91 1234567890' } });
+  assert.deepEqual(normalized.phoneNumbers, { primaryPhone: '+91 1234567890', additionalPhones: [] });
+  const existing = { name: 'locations/456', phoneNumbers: { primaryPhone: '+91 1234567890', additionalPhones: ['+91 2222222222'] } };
+  assert.deepEqual(normalizeLocationPhoneNumbers(existing), existing);
+  for (const location of [
+    { name: 'locations/456' },
+    { name: 'locations/456', phoneNumbers: {} },
+    { name: 'locations/456', phoneNumbers: { additionalPhones: [] } },
+    { name: 'locations/456', phoneNumbers: { primaryPhone: '+91 1234567890', additionalPhones: '+91 2222222222' } },
+    { name: 'locations/456', phoneNumbers: { primaryPhone: '+91 1234567890', additionalPhones: ['1', '2', '3'] } },
+  ]) assert.deepEqual(normalizeLocationPhoneNumbers(location), location);
 });
 
 test('profile GET returns the provider profile directly under location', async (t) => {
@@ -37,10 +51,23 @@ test('profile GET returns the provider profile directly under location', async (
   assert.doesNotMatch(JSON.stringify(res.body), /token|credential|secret/i);
 });
 
-test('profile GET diagnostics distinguish incomplete phone fields without exposing phone values', async (t) => {
+test('profile GET diagnostics distinguish invalid phone fields without exposing phone values', async (t) => {
   t.mock.method(Business, 'exists', async () => true);
   const diagnostics = [];
   t.mock.method(console, 'info', (...args) => diagnostics.push(args));
+  const controller = createGoogleDirectoryController(
+    { withAccessToken: async (_user, operation) => ({ data: await operation('token') }) },
+    { location: async () => ({ name: 'locations/456', phoneNumbers: { primaryPhone: '+91 1234567890', additionalPhones: '+91 2222222222' } }) },
+  );
+  const res = response();
+  await controller.location(request(), res);
+  assert.equal(res.statusCode, 200);
+  assert.deepEqual(diagnostics.find(([label]) => label === 'Google profile phone metadata')?.[1], { hasPhoneNumbers: true, hasPrimaryPhone: true, hasAdditionalPhones: false, additionalPhoneCount: undefined });
+  assert.doesNotMatch(JSON.stringify(diagnostics), /1234567890|2222222222|token|credential|secret/i);
+});
+
+test('profile GET normalizes an omitted optional additional phone list', async (t) => {
+  t.mock.method(Business, 'exists', async () => true);
   const controller = createGoogleDirectoryController(
     { withAccessToken: async (_user, operation) => ({ data: await operation('token') }) },
     { location: async () => ({ name: 'locations/456', phoneNumbers: { primaryPhone: '+91 1234567890' } }) },
@@ -48,8 +75,7 @@ test('profile GET diagnostics distinguish incomplete phone fields without exposi
   const res = response();
   await controller.location(request(), res);
   assert.equal(res.statusCode, 200);
-  assert.deepEqual(diagnostics.find(([label]) => label === 'Google profile phone metadata')?.[1], { hasPhoneNumbers: true, hasPrimaryPhone: true, hasAdditionalPhones: false, additionalPhoneCount: undefined });
-  assert.doesNotMatch(JSON.stringify(diagnostics), /1234567890|token|credential|secret/i);
+  assert.deepEqual(res.body.location.phoneNumbers, { primaryPhone: '+91 1234567890', additionalPhones: [] });
 });
 
 test('profile GET preserves connection and provider error handling', async (t) => {
