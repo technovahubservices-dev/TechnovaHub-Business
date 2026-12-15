@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import Business from '../models/Business.js';
 import GoogleLocationLink from '../models/GoogleLocationLink.js';
-import { createGoogleProfileController } from '../controllers/googleProfileController.js';
+import { createGoogleProfileController, parseProfileUpdate } from '../controllers/googleProfileController.js';
 
 const request = (overrides = {}) => ({
   user: { _id: 'user-1' },
@@ -54,6 +54,17 @@ test('successful nested provider response returns the direct profile without loc
   assert.doesNotMatch(JSON.stringify(res.body), /access-token|credential|secret/i);
 });
 
+test('description and website updates exclude phone fields from the payload and mask', () => {
+  const description = parseProfileUpdate({ confirmed: true, description: 'Updated description' });
+  assert.deepEqual(description.updateMask, ['profile.description']);
+  assert.equal(description.profile.phoneNumbers, undefined);
+  const website = parseProfileUpdate({ confirmed: true, websiteUri: 'https://example.test' });
+  assert.deepEqual(website.updateMask, ['websiteUri']);
+  assert.equal(website.profile.phoneNumbers, undefined);
+  const phoneOnly = parseProfileUpdate({ confirmed: true, primaryPhone: '+91 1234567890' });
+  assert.match(phoneOnly.error, /supported profile field/);
+});
+
 test('provider errors retain safe status mapping', async (t) => {
   for (const [status, expected, code] of [[403, 403, 'google_permission_denied'], [404, 404, 'location_not_found'], [429, 429, 'google_rate_limited']]) {
     linkedLocation(t);
@@ -81,6 +92,40 @@ test('provider errors nested by withAccessToken retain their status instead of b
     assert.equal(res.body.code, code);
     assert.doesNotMatch(JSON.stringify(res.body), /private provider detail|access-token|credential|secret/i);
   }
+});
+
+test('400 field violations are logged with safe provider diagnostics', async (t) => {
+  linkedLocation(t);
+  const logs = [];
+  t.mock.method(console, 'warn', (...args) => logs.push(args));
+  const providerError = {
+    message: 'private transport message',
+    response: {
+      status: 400,
+      data: {
+        error: {
+          code: 400,
+          status: 'INVALID_ARGUMENT',
+          message: 'Phone update requires both phone fields.',
+          details: [{ fieldViolations: [{ field: 'phoneNumbers.primaryPhone', description: 'Both phone fields must be provided.' }] }],
+        },
+      },
+    },
+  };
+  const controller = createGoogleProfileController({
+    withAccessToken: async (_user, operation) => ({ data: await operation('access-token') }),
+  }, { updateLocation: async () => ({ providerError }) });
+  const res = response();
+  await controller.update(request(), res);
+  assert.equal(res.statusCode, 502);
+  const diagnostic = logs.find(([label]) => label === 'Google profile update provider error')?.[1];
+  assert.deepEqual(diagnostic, {
+    httpStatus: 400,
+    providerCode: 'INVALID_ARGUMENT',
+    providerMessage: 'Phone update requires both phone fields.',
+    fieldViolations: [{ field: 'phoneNumbers.primaryPhone', description: 'Both phone fields must be provided.' }],
+  });
+  assert.doesNotMatch(JSON.stringify(diagnostic), /access-token|private transport|authorization|secret/i);
 });
 
 test('profile confirmation accepts raw and single-wrapped profiles but rejects empty or partial responses', async (t) => {

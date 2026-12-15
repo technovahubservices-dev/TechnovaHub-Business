@@ -50,14 +50,17 @@ test('Business Profile SDK uses v1 endpoints, authorization headers, and restric
 test('Business Information profile updates use the supported patch mask and safe validation', async (t) => {
   const transport = Object.getPrototypeOf(new google.auth.OAuth2().transporter);
   const request = t.mock.method(transport, 'request', async ({ params, data, url }) => ({ data: { name: 'locations/456', ...(typeof data === 'string' ? JSON.parse(data) : data) }, params, url }));
-  const parsed = parseProfileUpdate({ confirmed: true, description: 'A better description', websiteUri: 'https://example.test', primaryPhone: '+91 1234567890' });
-  assert.deepEqual(parsed.updateMask, ['profile.description', 'websiteUri', 'phoneNumbers.primaryPhone']);
+  const parsed = parseProfileUpdate({ confirmed: true, description: 'A better description', websiteUri: 'https://example.test' });
+  assert.deepEqual(parsed.updateMask, ['profile.description', 'websiteUri']);
+  assert.deepEqual(parsed.profile, { profile: { description: 'A better description' }, websiteUri: 'https://example.test' });
+  assert.match(parseProfileUpdate({ confirmed: true, primaryPhone: '+91 1234567890' }).error, /supported profile field/);
   assert.equal(parseProfileUpdate({ confirmed: true, websiteUri: 'http://example.test' }).error, 'Website must be a valid HTTPS URL.');
   assert.match(parseProfileUpdate({ description: 'x' }).error, /Confirm/);
   const result = await googleBusinessProfileClient.updateLocation('test-access', 'locations/456', parsed.profile, parsed.updateMask);
   assert.equal(result.data.name, 'locations/456');
   assert.equal(String(request.mock.calls[0].arguments[0].url), 'https://mybusinessbusinessinformation.googleapis.com/v1/locations/456');
-  assert.equal(request.mock.calls[0].arguments[0].params.updateMask, 'profile.description,websiteUri,phoneNumbers.primaryPhone');
+  assert.equal(request.mock.calls[0].arguments[0].params.updateMask, 'profile.description,websiteUri');
+  assert.equal(request.mock.calls[0].arguments[0].data.phoneNumbers, undefined);
 });
 
 test('Google configuration and authorization URL use the expected callback, scope, offline access and PKCE', () => {

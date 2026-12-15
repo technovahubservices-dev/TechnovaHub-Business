@@ -4,7 +4,7 @@ import { hasLinkedGoogleLocation } from '../middleware/tenantMiddleware.js';
 import { ConnectionResolutionError, resolveWorkspaceConnection } from '../services/googleConnectionResolver.js';
 import { googleBusinessProfileClient } from '../services/googleBusinessProfileClient.js';
 
-const allowed = new Set(['description', 'websiteUri', 'primaryPhone']);
+const allowed = new Set(['description', 'websiteUri']);
 
 export function parseProfileUpdate(body) {
   if (!body || body.confirmed !== true) return { error: 'Confirm the profile changes before saving.' };
@@ -20,11 +20,6 @@ export function parseProfileUpdate(body) {
     profile.websiteUri = body.websiteUri.trim();
     updateMask.push('websiteUri');
   }
-  if (body.primaryPhone !== undefined) {
-    if (typeof body.primaryPhone !== 'string' || body.primaryPhone.trim().length < 3 || body.primaryPhone.trim().length > 30) return { error: 'Phone number must be between 3 and 30 characters.' };
-    profile.phoneNumbers = { primaryPhone: body.primaryPhone.trim() };
-    updateMask.push('phoneNumbers.primaryPhone');
-  }
   if (!updateMask.length || Object.keys(body).some((key) => !['confirmed', ...allowed].includes(key))) return { error: 'Provide at least one supported profile field.' };
   return { profile, updateMask };
 }
@@ -37,6 +32,27 @@ function providerFailure(res, result) {
   return res.status(502).json({ error: 'Google did not confirm the profile update. Try again shortly.', code: 'profile_update_unconfirmed' });
 }
 
+function safeProviderDiagnostics(error) {
+  const body = error?.response?.data?.error ?? error?.response?.data;
+  const details = Array.isArray(body?.details) ? body.details : [];
+  const fieldViolations = details.flatMap((detail) => Array.isArray(detail?.fieldViolations) ? detail.fieldViolations : [])
+    .map((item) => ({
+      field: typeof item?.field === 'string' ? item.field.slice(0, 120) : undefined,
+      description: typeof item?.description === 'string' ? item.description.slice(0, 240) : undefined,
+    }))
+    .filter((item) => item.field || item.description);
+  const providerMessage = String(body?.message ?? error?.message ?? 'provider request failed')
+    .replace(/https?:\/\/[^\s]+/gi, '[endpoint]')
+    .replace(/bearer\s+[^\s]+/gi, 'Bearer [redacted]')
+    .slice(0, 240);
+  return {
+    httpStatus: Number.isFinite(Number(error?.response?.status)) ? Number(error.response.status) : undefined,
+    providerCode: typeof body?.status === 'string' ? body.status.slice(0, 80) : (typeof body?.code === 'string' ? body.code.slice(0, 80) : undefined),
+    providerMessage,
+    fieldViolations,
+  };
+}
+
 function normalizeUpdateResult(result) {
   const nested = result?.data;
   const providerError = result?.providerError ?? nested?.providerError;
@@ -45,6 +61,7 @@ function normalizeUpdateResult(result) {
   if (!location && result && typeof result === 'object' && result.name) location = result;
   const httpStatus = providerError?.response?.status ?? result?.status ?? nested?.status;
   const responseShape = result === null ? 'null' : Array.isArray(result) ? 'array' : typeof result;
+  if (providerError) console.warn('Google profile update provider error', safeProviderDiagnostics(providerError));
   console.info('Google profile update response', {
     httpStatus: Number.isFinite(Number(httpStatus)) ? Number(httpStatus) : undefined,
     responseShape,

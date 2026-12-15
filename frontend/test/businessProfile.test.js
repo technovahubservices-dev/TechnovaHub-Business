@@ -9,6 +9,9 @@ test('business profile editor uses the selected scoped target and explicit confi
   assert.match(source, /confirmed: true/);
   assert.match(source, /Save profile changes/);
   assert.match(source, /profile-description/);
+  assert.match(source, /profile-website/);
+  assert.doesNotMatch(source, /profile-phone|primaryPhone/);
+  assert.match(source, /Phone editing is temporarily unavailable/);
 });
 
 test('profile API route is location-scoped and uses the selected connection', () => {
