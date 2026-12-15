@@ -175,6 +175,17 @@ export async function runWeeklyGooglePostGeneration({ gemini, redis, logger = co
     if (!await acquireRecoveryLock(redis, lockKey, token, 10 * 60 * 1000)) continue;
     try {
       logger.info?.('Google Post generation stage started', { workspace, mode: settings.postMode, scheduledTimezone: settings.timezone });
+      const dueSlots = weeklyGenerationSlots(settings, runAt, generationLeadTimeMs);
+      logger.info?.('Google Post generation slots evaluated', {
+        workspace,
+        now: runAt.toISOString(),
+        timezone: settings.timezone,
+        configuredDays: settings.preferredPostingDays,
+        configuredTimes: settings.preferredPostingTimes,
+        dueSlotCount: dueSlots.length,
+        nextDueScheduledAt: dueSlots[0]?.scheduledAt?.toISOString(),
+        nextDueGenerationAt: dueSlots[0]?.generationAt?.toISOString(),
+      });
       const generatedDrafts = await service.weekly({ workspace: settings.workspace, googleConnection: settings.googleConnection, accountId: settings.accountId, locationId: settings.locationId, settings, userId: connection.user, now: runAt, leadTimeMs: generationLeadTimeMs });
       // Keep one draft per persisted slot even if a provider or recovered run
       // returns the same slot more than once in a single batch.

@@ -362,3 +362,11 @@ test('generation slot recovery excludes already-published-time slots and prevent
   const slots = weeklyGenerationSlots({ postingFrequency: 'WEEKLY', preferredPostingDays: [1], preferredPostingTimes: ['16:00'], timezone: 'Asia/Kolkata' }, new Date('2027-01-04T12:00:00.000Z'), 24 * 60 * 60 * 1000);
   assert.deepEqual(slots, []);
 });
+
+test('December 15 13:05 Asia/Kolkata is due before publication and is not a NO_DUE_SLOTS case', async () => {
+  const { weeklyGenerationSlots } = await import('../services/googlePostGenerationService.js');
+  const slots = weeklyGenerationSlots({ postingFrequency: 'WEEKLY', timezone: 'Asia/Kolkata', preferredPostingDays: [0, 1, 2, 3, 4, 5, 6], preferredPostingTimes: ['13:05'] }, new Date('2026-12-15T07:13:00.000Z'), 24 * 60 * 60 * 1000);
+  assert.equal(slots.length, 1);
+  assert.equal(slots[0].scheduledAt.toISOString(), '2026-12-15T07:35:00.000Z');
+  assert.equal(slots[0].generationAt.toISOString(), '2026-12-14T07:35:00.000Z');
+});

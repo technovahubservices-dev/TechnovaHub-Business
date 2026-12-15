@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { safeUrl, createSeoAuditController } from '../controllers/seoAuditController.js';
+import { createSeoAuditControllerComplete } from '../controllers/seoAuditControllerComplete.js';
 import { extractSameOriginLinks } from '../services/seoCrawlerService.js';
 
 test('SEO URL validation rejects private IPv4, IPv6 and non-HTTPS targets', async () => {
@@ -43,4 +44,12 @@ test('SEO audit details and comparison remain workspace and location scoped', as
   const denied = response(); await controller.get({ ...req, params: { id: 'audit-other' } }, denied); assert.equal(denied.statusCode, 404);
   const compared = response(); await controller.compare({ ...req, query: { leftId: 'audit-1', rightId: 'audit-2' } }, compared); assert.equal(compared.statusCode, 200); assert.equal(compared.body.comparison.new.length, 1); assert.equal(compared.body.comparison.resolved.length, 1);
   const invalid = response(); await controller.compare({ ...req, query: { leftId: 'audit-1', rightId: 'audit-other' } }, invalid); assert.equal(invalid.statusCode, 400);
+});
+
+test('SEO location access denies an empty assignment for non-owner members', async () => {
+  const model = { findOne: () => ({ lean: async () => ({ _id: 'audit-1', workspace: 'workspace-1', locationId: 'location-1', url: 'https://example.com', findings: [] }) }) };
+  const controller = createSeoAuditControllerComplete(model);
+  const response = { statusCode: 200, body: null, status(code) { this.statusCode = code; return this; }, json(value) { this.body = value; return this; } };
+  await controller.get({ workspace: { workspace: { _id: 'workspace-1' }, role: 'staff', locationIds: [] }, params: { id: 'audit-1' } }, response);
+  assert.equal(response.statusCode, 404);
 });

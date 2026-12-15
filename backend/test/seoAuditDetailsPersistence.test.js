@@ -40,3 +40,15 @@ test('crawl analysis reports partial status and preserves broken link details', 
   assert.equal(result.crawlStatus, 'PARTIAL');
   assert.equal(result.findings.find((finding) => finding.code === 'broken_links').severity, 'ERROR');
 });
+
+test('SEO scoring applies global broken-link penalties and deduplicates findings', () => {
+  const result = analyzeCrawl({ pages: [{ url: new URL('https://example.com/'), status: 200, contentType: 'text/html', text: '<title>x</title><h1>x</h1>', depth: 0 }], brokenLinks: [{ url: 'https://example.com/missing', status: 404 }] });
+  assert.equal(result.findings.filter((finding) => finding.code === 'broken_links').length, 1);
+  assert.equal(result.score, 55);
+  assert.equal(new Set(result.recommendations).size, result.recommendations.length);
+});
+
+test('SEO HTML analysis exposes image, viewport and JavaScript-shell metadata', () => {
+  const result = inspectSeoPage('<html><head><title>Home</title><meta name="viewport" content="width=device-width"></head><body><div id="app"></div><img src="hero.jpg"><h1>Home</h1></body></html>', 'https://example.com/');
+  assert.equal(result.images, 1); assert.equal(result.missingAlt, 1); assert.equal(result.viewport, true); assert.equal(result.jsLikely, true);
+});
