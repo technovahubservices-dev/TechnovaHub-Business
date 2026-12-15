@@ -68,6 +68,46 @@ test('provider errors retain safe status mapping', async (t) => {
   }
 });
 
+test('provider errors nested by withAccessToken retain their status instead of becoming generic confirmation failures', async (t) => {
+  for (const [status, expected, code] of [[403, 403, 'google_permission_denied'], [404, 404, 'location_not_found'], [429, 429, 'google_rate_limited']]) {
+    linkedLocation(t);
+    const providerError = { response: { status }, message: 'private provider detail' };
+    const controller = createGoogleProfileController({
+      withAccessToken: async (_user, operation) => ({ data: await operation('access-token') }),
+    }, { updateLocation: async () => ({ providerError }) });
+    const res = response();
+    await controller.update(request(), res);
+    assert.equal(res.statusCode, expected);
+    assert.equal(res.body.code, code);
+    assert.doesNotMatch(JSON.stringify(res.body), /private provider detail|access-token|credential|secret/i);
+  }
+});
+
+test('profile confirmation accepts raw and single-wrapped profiles but rejects empty or partial responses', async (t) => {
+  for (const providerResult of [
+    { name: 'locations/456', title: 'Technovahub' },
+    { data: { name: 'locations/456', title: 'Technovahub' } },
+    { data: { data: { name: 'locations/456', title: 'Technovahub' } } },
+  ]) {
+    linkedLocation(t);
+    const controller = createGoogleProfileController({ withAccessToken: async () => providerResult }, { updateLocation: async () => ({}) });
+    const res = response();
+    await controller.update(request(), res);
+    assert.equal(res.statusCode, 200);
+    assert.equal(res.body.location.name, 'locations/456');
+    assert.equal(res.body.location.data, undefined);
+  }
+
+  for (const providerResult of [{}, { data: {} }, { data: { data: { title: 'Technovahub' } } }]) {
+    linkedLocation(t);
+    const controller = createGoogleProfileController({ withAccessToken: async () => providerResult }, { updateLocation: async () => ({}) });
+    const res = response();
+    await controller.update(request(), res);
+    assert.equal(res.statusCode, 502);
+    assert.equal(res.body.code, 'profile_update_unconfirmed');
+  }
+});
+
 test('reauthorization-required connections are rejected before provider writes', async (t) => {
   linkedLocation(t);
   let called = false;

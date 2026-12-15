@@ -37,6 +37,25 @@ function providerFailure(res, result) {
   return res.status(502).json({ error: 'Google did not confirm the profile update. Try again shortly.', code: 'profile_update_unconfirmed' });
 }
 
+function normalizeUpdateResult(result) {
+  const nested = result?.data;
+  const providerError = result?.providerError ?? nested?.providerError;
+  let location = result?.data?.data ?? result?.data;
+  if (location?.providerError) location = undefined;
+  if (!location && result && typeof result === 'object' && result.name) location = result;
+  const httpStatus = providerError?.response?.status ?? result?.status ?? nested?.status;
+  const responseShape = result === null ? 'null' : Array.isArray(result) ? 'array' : typeof result;
+  console.info('Google profile update response', {
+    httpStatus: Number.isFinite(Number(httpStatus)) ? Number(httpStatus) : undefined,
+    responseShape,
+    wrappedData: Boolean(result && Object.prototype.hasOwnProperty.call(result, 'data')),
+    nestedData: Boolean(nested && Object.prototype.hasOwnProperty.call(nested, 'data')),
+    hasLocationName: Boolean(location?.name),
+    hasProviderError: Boolean(providerError),
+  });
+  return { providerError, location };
+}
+
 export function createGoogleProfileController(connection, profile = googleBusinessProfileClient) {
   return {
     update: async (req, res) => {
@@ -52,8 +71,9 @@ export function createGoogleProfileController(connection, profile = googleBusine
       if (!link || String(link.googleConnection) !== String(selected.connectionId)) return res.status(409).json({ error: 'The selected connection is not linked to this location.', code: 'connection_location_mismatch' });
       const result = await connection.withAccessToken(req.user._id, (access) => profile.updateLocation(access, locationId, parsed.profile, parsed.updateMask), { workspace: businessId, connectionId: selected.connectionId });
       if (result.connectionStatus) return res.status(409).json({ error: 'Reconnect Google before editing this profile.', code: result.connectionStatus });
-      if (result.providerError) return providerFailure(res, result);
-      const location = result.data?.data;
+      const normalized = normalizeUpdateResult(result);
+      if (normalized.providerError) return providerFailure(res, { providerError: normalized.providerError });
+      const location = normalized.location;
       if (!location?.name) return res.status(502).json({ error: 'Google did not confirm the profile update.', code: 'profile_update_unconfirmed' });
       return res.json({ location, updatedFields: parsed.updateMask });
     },
