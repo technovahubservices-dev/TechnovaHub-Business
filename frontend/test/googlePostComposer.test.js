@@ -96,7 +96,9 @@ test('Google Post automation normalizes resource names and persists target scope
   const panel = await readFile(new URL('../src/components/GooglePostAutomationPanel.jsx', import.meta.url), 'utf8');
   const calendar = await readFile(new URL('../src/components/GooglePostWeeklyCalendarActions.jsx', import.meta.url), 'utf8');
   const page = await readFile(new URL('../src/pages/PostsPage.jsx', import.meta.url), 'utf8');
-  assert.match(posts, /value\.split\('\/'\)\.at\(-1\)/);
+  const ids = await readFile(new URL('../src/services/googleIds.js', import.meta.url), 'utf8');
+  assert.match(posts, /googleIds\.js/);
+  assert.match(ids, /value\.split\('\/'\)\.at\(-1\)/);
   assert.match(posts, /persistGooglePostTarget/);
   assert.match(panel, /googleId\(target\?\.account\)/);
   assert.match(panel, /googleId\(target\?\.location\)/);

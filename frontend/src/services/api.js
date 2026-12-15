@@ -1,4 +1,5 @@
 import axios from 'axios';
+import { googleProfileLocationPath } from './googleProfilePath.js';
 
 const sessionKey = 'technovahub.session';
 let token = readSession();
@@ -101,7 +102,7 @@ export const googleApi = {
   connections: async (signal) => (await api.get('/google/connections', { signal })).data,
   accounts: async (params, signal) => (await api.get('/google/accounts', { params, signal, timeout: 30_000 })).data,
   locations: async (params, signal) => (await api.get('/google/locations', { params, signal, timeout: 30_000 })).data,
-  location: async (target, connectionId, signal) => (await api.get(`/google/businesses/${target.business.id}/accounts/${target.account.id}/locations/${target.location.id}`, { params: { connectionId }, signal })).data,
+  location: async (target, connectionId, signal) => (await api.get(googleProfileLocationPath(target), { params: { connectionId }, signal })).data,
 };
 export const googlePostAutomationApi = {
   drafts: async (params = {}, signal) => (await api.get('/google-post-generation/drafts', { params, signal })).data,

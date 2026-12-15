@@ -1,9 +1,7 @@
 import { api } from './api';
+import { googleId } from './googleIds.js';
 
-export const googleId = (resource) => {
-  const value = typeof resource === 'string' ? resource : resource?.id;
-  return typeof value === 'string' ? value.split('/').at(-1) : undefined;
-};
+export { googleId };
 
 const targetStorageKey = (workspaceId, connectionId) => `technovahub.googlePostTarget:${workspaceId}:${connectionId}`;
 
