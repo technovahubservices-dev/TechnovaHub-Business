@@ -19,9 +19,11 @@ const request = () => ({
 
 test('profile GET returns the provider profile directly under location', async (t) => {
   t.mock.method(Business, 'exists', async () => true);
+  const diagnostics = [];
+  t.mock.method(console, 'info', (...args) => diagnostics.push(args));
   const controller = createGoogleDirectoryController(
     { withAccessToken: async (_user, operation) => ({ data: await operation('token') }) },
-    { location: async (token, locationId) => { assert.equal(token, 'token'); assert.equal(locationId, '456'); return { name: 'locations/456', title: 'Technovahub', categories: { primaryCategory: { displayName: 'Software company' } }, profile: { description: 'About us' }, storefrontAddress: { locality: 'Puducherry' } }; } },
+    { location: async (token, locationId) => { assert.equal(token, 'token'); assert.equal(locationId, '456'); return { name: 'locations/456', title: 'Technovahub', categories: { primaryCategory: { displayName: 'Software company' } }, profile: { description: 'About us' }, storefrontAddress: { locality: 'Puducherry' }, phoneNumbers: { primaryPhone: '+91 1234567890', additionalPhones: ['+91 2222222222'] } }; } },
   );
   const res = response();
   await controller.location(request(), res);
@@ -31,7 +33,23 @@ test('profile GET returns the provider profile directly under location', async (
   assert.equal(res.body.location.storefrontAddress.locality, 'Puducherry');
   assert.equal(res.body.location.data, undefined);
   assert.equal(res.body.connectionId, 'connection-1');
+  assert.deepEqual(diagnostics.find(([label]) => label === 'Google profile phone metadata')?.[1], { hasPhoneNumbers: true, hasPrimaryPhone: true, hasAdditionalPhones: true, additionalPhoneCount: 1 });
   assert.doesNotMatch(JSON.stringify(res.body), /token|credential|secret/i);
+});
+
+test('profile GET diagnostics distinguish incomplete phone fields without exposing phone values', async (t) => {
+  t.mock.method(Business, 'exists', async () => true);
+  const diagnostics = [];
+  t.mock.method(console, 'info', (...args) => diagnostics.push(args));
+  const controller = createGoogleDirectoryController(
+    { withAccessToken: async (_user, operation) => ({ data: await operation('token') }) },
+    { location: async () => ({ name: 'locations/456', phoneNumbers: { primaryPhone: '+91 1234567890' } }) },
+  );
+  const res = response();
+  await controller.location(request(), res);
+  assert.equal(res.statusCode, 200);
+  assert.deepEqual(diagnostics.find(([label]) => label === 'Google profile phone metadata')?.[1], { hasPhoneNumbers: true, hasPrimaryPhone: true, hasAdditionalPhones: false, additionalPhoneCount: undefined });
+  assert.doesNotMatch(JSON.stringify(diagnostics), /1234567890|token|credential|secret/i);
 });
 
 test('profile GET preserves connection and provider error handling', async (t) => {

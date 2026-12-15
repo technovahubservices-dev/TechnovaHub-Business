@@ -93,6 +93,13 @@ export function createGoogleDirectoryController(connection, profile = googleBusi
       const result = await connection.withAccessToken(req.user._id, (access) => profile.location(access, req.params.locationId), { workspace: selected.workspaceId, connectionId: selected.connectionId });
       if (result?.connectionStatus) return sendConnectionError(res, result.connectionStatus);
       if (result?.providerError) return upstreamError(res, result.providerError);
+      const phoneNumbers = result?.data?.phoneNumbers;
+      console.info('Google profile phone metadata', {
+        hasPhoneNumbers: Boolean(phoneNumbers),
+        hasPrimaryPhone: typeof phoneNumbers?.primaryPhone === 'string',
+        hasAdditionalPhones: Array.isArray(phoneNumbers?.additionalPhones),
+        additionalPhoneCount: Array.isArray(phoneNumbers?.additionalPhones) ? phoneNumbers.additionalPhones.length : undefined,
+      });
       return res.json({ location: result.data, connectionId: selected.connectionId });
     } catch (error) {
       return upstreamError(res, error);
