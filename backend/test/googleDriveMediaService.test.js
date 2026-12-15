@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { Readable } from 'node:stream';
 import { createGoogleDriveMediaService } from '../services/googleDriveMediaService.js';
-import { normalizeGoogleScopeId } from '../controllers/googleDriveMediaController.js';
+import { mediaErrorResponse, normalizeGoogleScopeId } from '../controllers/googleDriveMediaController.js';
 
 test('Drive media scope accepts Google resource names and normalizes them to stored IDs', () => {
   assert.equal(normalizeGoogleScopeId('accounts/123'), '123');
@@ -10,6 +10,12 @@ test('Drive media scope accepts Google resource names and normalizes them to sto
   assert.equal(normalizeGoogleScopeId('accounts/123/locations/456'), '456');
   assert.equal(normalizeGoogleScopeId('456'), '456');
   assert.equal(normalizeGoogleScopeId(undefined), '');
+});
+
+test('Drive provider failures map to safe actionable responses without exposing numeric provider codes', () => {
+  assert.deepEqual(mediaErrorResponse(Object.assign(new Error('forbidden'), { code: 403, response: { status: 403, data: { error: { status: 'PERMISSION_DENIED', message: 'private details' } } } })), { status: 502, code: 'drive_provider_forbidden', error: 'Google Drive denied access for this connection. Verify Drive API access and reauthorize Google if required.' });
+  assert.deepEqual(mediaErrorResponse({ code: 'drive_scope_required', status: 409 }), { status: 409, code: 'drive_reauthorization_required', error: 'Reconnect Google to grant Google Drive access.' });
+  assert.deepEqual(mediaErrorResponse({ code: 'admin_required', status: 403, message: 'Administrator access is required to upload media.' }), { status: 403, code: 'admin_required', error: 'Administrator access is required to upload media.' });
 });
 
 test('Drive media reservations are atomic and idempotent for a publication', async () => {

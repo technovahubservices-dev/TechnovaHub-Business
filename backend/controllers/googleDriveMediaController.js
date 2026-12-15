@@ -16,12 +16,34 @@ async function assertScope(values) {
   if (!linked || !connection) throw Object.assign(new Error('The selected Google location is not linked to this workspace connection.'), { status: 403, code: 'location_not_linked' });
 }
 
+function providerStatus(error) {
+  const value = error?.response?.status ?? error?.status ?? (Number.isInteger(error?.code) ? error.code : undefined);
+  return Number.isInteger(Number(value)) ? Number(value) : undefined;
+}
+
+function providerCode(error) {
+  return error?.response?.data?.error?.status
+    || error?.response?.data?.error?.reason
+    || error?.response?.data?.error?.code
+    || (typeof error?.code === 'string' ? error.code : undefined);
+}
+
+export function mediaErrorResponse(error) {
+  if (error?.code === 'admin_required') return { status: 403, code: error.code, error: error.message };
+  const status = providerStatus(error);
+  if (error?.code === 'drive_scope_required' || status === 401) return { status: 409, code: 'drive_reauthorization_required', error: 'Reconnect Google to grant Google Drive access.' };
+  if (status === 403) return { status: 502, code: 'drive_provider_forbidden', error: 'Google Drive denied access for this connection. Verify Drive API access and reauthorize Google if required.' };
+  if (error?.code === 'location_not_linked') return { status: error.status || 403, code: error.code, error: error.message };
+  if (error?.status && typeof error.code === 'string') return { status: error.status, code: error.code, error: error.message };
+  return { status: error?.status || 502, code: typeof error?.code === 'string' ? error.code : 'drive_media_failed', error: 'Google Drive media request failed.' };
+}
+
 export function createGoogleDriveMediaController({ connectionService }) {
   const service = connectionService ? createGoogleDriveMediaService({ connectionService }) : null;
   const fail = (res, error) => {
-    const safeCodes = new Set(['drive_proxy_token_invalid', 'drive_proxy_media_unavailable', 'drive_proxy_stream_invalid', 'location_not_linked']);
-    const message = safeCodes.has(error?.code) ? error.message : error?.code === 'drive_scope_required' ? 'Reconnect Google to grant Google Drive access.' : 'Google Drive media request failed.';
-    return res.status(error.status || 502).json({ error: message, code: error.code || 'drive_media_failed' });
+    const mapped = mediaErrorResponse(error);
+    if (error?.response) console.warn('Google Drive media provider request failed', { stage: 'drive_request', httpStatus: providerStatus(error), providerCode: providerCode(error) });
+    return res.status(mapped.status).json({ error: mapped.error, code: mapped.code });
   };
   return {
     proxy: async (req, res) => {
