@@ -17,12 +17,14 @@ async function assertScope(values) {
 }
 
 function providerStatus(error) {
-  const value = error?.response?.status ?? error?.status ?? (Number.isInteger(error?.code) ? error.code : undefined);
-  return Number.isInteger(Number(value)) ? Number(value) : undefined;
+  const value = error?.response?.status ?? error?.status ?? error?.code;
+  return Number.isFinite(Number(value)) ? Number(value) : undefined;
 }
 
 function providerCode(error) {
-  return error?.response?.data?.error?.status
+  return error?.response?.data?.error?.errors?.[0]?.reason
+    || error?.response?.data?.errors?.[0]?.reason
+    || error?.response?.data?.error?.status
     || error?.response?.data?.error?.reason
     || error?.response?.data?.error?.code
     || (typeof error?.code === 'string' ? error.code : undefined);

@@ -16,6 +16,7 @@ test('Drive provider failures map to safe actionable responses without exposing 
   assert.deepEqual(mediaErrorResponse(Object.assign(new Error('forbidden'), { code: 403, response: { status: 403, data: { error: { status: 'PERMISSION_DENIED', message: 'private details' } } } })), { status: 502, code: 'drive_provider_forbidden', error: 'Google Drive denied access for this connection. Verify Drive API access and reauthorize Google if required.' });
   assert.deepEqual(mediaErrorResponse({ code: 'drive_scope_required', status: 409 }), { status: 409, code: 'drive_reauthorization_required', error: 'Reconnect Google to grant Google Drive access.' });
   assert.deepEqual(mediaErrorResponse({ code: 'admin_required', status: 403, message: 'Administrator access is required to upload media.' }), { status: 403, code: 'admin_required', error: 'Administrator access is required to upload media.' });
+  assert.deepEqual(mediaErrorResponse({ code: '403', response: { data: { error: { errors: [{ reason: 'accessNotConfigured', message: 'Drive API is disabled.' }] } } } }), { status: 502, code: 'drive_provider_forbidden', error: 'Google Drive denied access for this connection. Verify Drive API access and reauthorize Google if required.' });
 });
 
 test('Drive provider diagnostics expose stage and safe reason fields without tokens or file contents', () => {
