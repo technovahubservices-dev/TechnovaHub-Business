@@ -12,7 +12,7 @@ import User from '../models/User.js';
 import createGoogleRoutes from '../routes/googleRoutes.js';
 import { googleBusinessProfileClient } from '../services/googleBusinessProfileClient.js';
 import { parseProfileUpdate } from '../controllers/googleProfileController.js';
-import { createGoogleOAuthClient, GOOGLE_SCOPE } from '../services/googleOAuthClient.js';
+import { createGoogleOAuthClient, GOOGLE_DRIVE_SCOPE, GOOGLE_SCOPE } from '../services/googleOAuthClient.js';
 import { decryptToken, encryptToken } from '../utils/tokenEncryption.js';
 
 const key = randomBytes(32);
@@ -70,7 +70,7 @@ test('Google configuration and authorization URL use the expected callback, scop
   assert.equal(url.origin, 'https://accounts.google.com');
   const parameters = Object.fromEntries(url.searchParams);
   for (const [name, value] of Object.entries({
-    scope: GOOGLE_SCOPE, state: 'sample-state', code_challenge: 'sample-challenge', code_challenge_method: 'S256',
+    scope: `${GOOGLE_SCOPE} ${GOOGLE_DRIVE_SCOPE}`, state: 'sample-state', code_challenge: 'sample-challenge', code_challenge_method: 'S256',
     response_type: 'code', access_type: 'offline', prompt: 'consent', redirect_uri: env.GOOGLE_REDIRECT_URI,
   })) assert.equal(parameters[name], value);
   assert.equal(parameters.client_secret, undefined);

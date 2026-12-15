@@ -6,6 +6,7 @@ import PostTargetFields from './PostTargetFields';
 import { apiMessage, googlePostAutomationApi } from '../services/api';
 import { googleId } from '../services/googlePosts';
 import { formatConfiguredTime, formatZonedDateTime, timePartsFrom24Hour, timeTo24Hour } from '../services/googlePostTime';
+import GooglePostMediaLibrary from './GooglePostMediaLibrary';
 
 const weekdays = [
   ['0', 'Sunday'], ['1', 'Monday'], ['2', 'Tuesday'], ['3', 'Wednesday'],
@@ -34,6 +35,7 @@ function validTimezone(value) {
 function formFromSettings(value = {}) {
   return {
     automaticPostsEnabled: value.automaticPostsEnabled === true,
+    imageAutomationEnabled: value.imageAutomationEnabled === true,
     postMode: value.postMode ?? 'SUGGESTIONS_ONLY',
     postingFrequency: value.postingFrequency ?? 'WEEKLY',
     preferredPostingDays: Array.isArray(value.preferredPostingDays) ? value.preferredPostingDays.map(String) : [],
@@ -46,7 +48,7 @@ function formFromSettings(value = {}) {
 export default function GooglePostAutomationPanel({ workspaceId, target, setTarget, connection, selectedConnectionId, onChanged }) {
   const complete = Boolean(workspaceId && connection?.connected === true && selectedConnectionId && target?.account?.id && target?.location?.id);
   const [settings, setSettings] = useState(null);
-  const [form, setForm] = useState({ automaticPostsEnabled: false, postMode: 'SUGGESTIONS_ONLY', postingFrequency: 'WEEKLY', preferredPostingDays: [], preferredPostingTimes: ['10:00'], timezone: 'UTC', enabledContentCategories: [] });
+  const [form, setForm] = useState({ automaticPostsEnabled: false, imageAutomationEnabled: false, postMode: 'SUGGESTIONS_ONLY', postingFrequency: 'WEEKLY', preferredPostingDays: [], preferredPostingTimes: ['10:00'], timezone: 'UTC', enabledContentCategories: [] });
   const [state, setState] = useState({ loading: false, saving: false, generating: false, error: '', message: '' });
   const [consent, setConsent] = useState(false);
   const [oneTimeSchedules, setOneTimeSchedules] = useState([]);
@@ -109,6 +111,7 @@ export default function GooglePostAutomationPanel({ workspaceId, target, setTarg
         preferredPostingDays: form.preferredPostingDays.map(Number),
         preferredPostingTimes: form.preferredPostingTimes,
         enabledContentCategories: form.enabledContentCategories,
+        imageAutomationEnabled: form.imageAutomationEnabled,
         consent,
       });
       let persisted = result.settings ?? null;
@@ -221,9 +224,11 @@ export default function GooglePostAutomationPanel({ workspaceId, target, setTarg
       <div className="post-automation-options">
         <label className="post-checkbox-row"><input type="checkbox" checked={form.automaticPostsEnabled} onChange={(event) => update('automaticPostsEnabled', event.target.checked)} /><span><strong>Enable Automatic Publishing</strong><small>Requires explicit consent and a valid linked Google location.</small></span></label>
         <label className="post-checkbox-row"><input type="checkbox" checked={consent} onChange={(event) => setConsent(event.target.checked)} /><span><strong>Consent to automatic Google Post publishing</strong><small>Consent version: {settings?.consentVersion ?? 'not recorded'}</small></span></label>
+        <label className="post-checkbox-row"><input type="checkbox" checked={form.imageAutomationEnabled} onChange={(event) => update('imageAutomationEnabled', event.target.checked)} /><span><strong>Use rotating Drive images</strong><small>Requires a batch of at least 10 images and an approved HTTPS media proxy.</small></span></label>
       </div>
       <div className="post-automation-actions"><button className="button button-primary" type="submit" disabled={state.saving || state.loading}><Save size={16} /> {state.saving ? 'Saving...' : 'Save settings'}</button><button className="button button-secondary" type="button" onClick={generateWeekly} disabled={state.generating || state.loading}><CalendarClock size={16} /> {state.generating ? 'Generating...' : 'Generate weekly drafts'}</button><button className="button button-quiet" type="button" onClick={generateTestDraft} disabled={state.generating || state.loading}>Generate one test draft</button>{consent && <button className="button button-quiet" type="button" onClick={revoke} disabled={state.saving}><RefreshCw size={16} /> Revoke consent</button>}</div>
     </form>
+    <GooglePostMediaLibrary workspaceId={workspaceId} target={target} selectedConnectionId={selectedConnectionId} />
     <form onSubmit={scheduleOneTime} className="post-automation-form" aria-label="Schedule one-time Google Post">
       <div className="section-intro"><h3>Schedule one-time post</h3><p>Automatic Publishing and recorded consent are required. AI content is generated immediately after scheduling.</p></div>
       <div className="post-automation-fields"><label className="field"><span>Publication date</span><input type="date" value={oneTime.localDate} onChange={(event) => setOneTime((current) => ({ ...current, localDate: event.target.value }))} /></label><label className="field"><span>Publication time</span><input type="time" value={oneTime.localTime} onChange={(event) => setOneTime((current) => ({ ...current, localTime: event.target.value }))} /></label><label className="field"><span>Content category</span><select value={oneTime.category} onChange={(event) => setOneTime((current) => ({ ...current, category: event.target.value }))}><option value="STANDARD">Updates</option><option value="EVENT">Events</option><option value="OFFER">Offers</option></select></label><label className="field"><span>AI instructions (optional)</span><input maxLength={1000} value={oneTime.instructions} onChange={(event) => setOneTime((current) => ({ ...current, instructions: event.target.value }))} /></label></div>

@@ -1,6 +1,7 @@
 import { google } from 'googleapis';
 
 export const GOOGLE_SCOPE = 'https://www.googleapis.com/auth/business.manage';
+export const GOOGLE_DRIVE_SCOPE = 'https://www.googleapis.com/auth/drive.file';
 
 export function createGoogleOAuthClient({ clientId, clientSecret, redirectUri }) {
   function newClient() {
@@ -13,7 +14,7 @@ export function createGoogleOAuthClient({ clientId, clientSecret, redirectUri })
   return {
     authorizeUrl(state, challenge) {
       return newClient().generateAuthUrl({
-        scope: [GOOGLE_SCOPE],
+        scope: [GOOGLE_SCOPE, GOOGLE_DRIVE_SCOPE],
         access_type: 'offline',
         prompt: 'consent',
         state,

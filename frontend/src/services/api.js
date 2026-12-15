@@ -121,6 +121,8 @@ export const googlePostAutomationApi = {
   createOneTimeSchedule: async (input) => (await api.post('/google-post-one-time-schedules', input)).data,
   cancelOneTimeSchedule: async (id, input) => (await api.post(`/google-post-one-time-schedules/${id}/cancel`, input)).data,
   rescheduleOneTimeSchedule: async (id, input) => (await api.post(`/google-post-one-time-schedules/${id}/reschedule`, input)).data,
+  media: async (params = {}, signal) => (await api.get('/google-post-media', { params, signal })).data,
+  uploadMedia: async (input, files, onUploadProgress) => { const form = new FormData(); Object.entries(input).forEach(([key, value]) => form.append(key, value)); files.forEach((file) => form.append('files', file)); return (await api.post(`/google-post-media/batch?businessId=${encodeURIComponent(input.businessId)}`, form, { onUploadProgress })).data; },
 };
 
 export const catalogApi = {

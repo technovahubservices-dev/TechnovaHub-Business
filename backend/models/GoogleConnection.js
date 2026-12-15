@@ -11,6 +11,7 @@ const credentialsSchema = new mongoose.Schema({
   refresh: { type: String, required: true },
   expiresAt: { type: Date, required: true },
   refreshExpiresAt: Date,
+  scopes: { type: [String], default: [] },
 }, { _id: false });
 
 const operationSchema = new mongoose.Schema({

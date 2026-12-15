@@ -24,7 +24,7 @@ import { publishAutomaticReviewReply, reconcileUncertainAutomaticReviewReply } f
 import { reserveAutomaticPublishingOperation } from './services/automaticReviewReplyEligibilityService.js';
 import { enqueueAutomaticPublishingExecution } from './services/jobQueue.js';
 import { recoverAutomaticReviewPublishingOperations } from './services/automaticReviewPublishingRecoveryService.js';
-import { executeGooglePostPublicationJob, synchronizeScheduledAction } from './services/googlePostPublishingService.js';
+import { executeGooglePostPublicationJob, publishGooglePostOperation, synchronizeScheduledAction } from './services/googlePostPublishingService.js';
 import GooglePostPublicationOperation from './models/GooglePostPublicationOperation.js';
 import { recoverStaleGooglePostOperations, startGooglePostRecoveryScheduler, discoverEligibleGooglePostWorkspaces, dispatchWorkspaceRecovery, acquireRecoveryLock, renewRecoveryLock, releaseRecoveryLock } from './services/googlePostRecoveryService.js';
 import { reconcileGooglePostOperation } from './services/googlePostReconciliationService.js';
@@ -35,6 +35,7 @@ import { startManagementTaskScheduler } from './services/managementTaskScheduler
 import { installProcessStreamGuards } from './services/processStreamGuard.js';
 import { createMonthlyAnalyticsReportService, MONTHLY_REPORT_JOB } from './services/monthlyAnalyticsReportService.js';
 import { enqueuePreviousMonthReports, startMonthlyReportScheduler } from './services/monthlyReportScheduler.js';
+import { createGoogleDriveMediaService } from './services/googleDriveMediaService.js';
 
 installProcessStreamGuards();
 
@@ -165,6 +166,8 @@ if (!redis) {
     }
     const googleConfig = readGoogleConfig();
     const googleConnection = googleConfig ? createGoogleConnectionService(googleConfig) : null;
+    const googleDriveMedia = googleConnection ? createGoogleDriveMediaService({ connectionService: googleConnection }) : null;
+    if (googleConnection) googleConnection.mediaService = googleDriveMedia;
     const redisClient = await queue.getBackend().client;
     const monthlyReportService = createMonthlyAnalyticsReportService({ connectionService: googleConnection });
     const monthlyReportScheduler = startMonthlyReportScheduler({ run: () => enqueuePreviousMonthReports({ queue }), logger: console });

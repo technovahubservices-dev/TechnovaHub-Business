@@ -37,6 +37,7 @@ import { installProcessStreamGuards } from './services/processStreamGuard.js';
 import createGooglePostGenerationRoutes from './routes/googlePostGenerationRoutes.js';
 import createGooglePostSchedulingRoutes from './routes/googlePostSchedulingRoutes.js';
 import createGooglePostOneTimeScheduleRoutes from './routes/googlePostOneTimeScheduleRoutes.js';
+import createGoogleDriveMediaRoutes from './routes/googleDriveMediaRoutes.js';
 import { ensureGooglePostGenerationIndexes } from './services/googlePostGenerationService.js';
 import { validateMediaSigningSecret } from './services/mediaStorage.js';
 
@@ -125,6 +126,7 @@ async function start() {
   app.use('/api/google-post-generation', createGooglePostGenerationRoutes(jwtConfig, createGeminiService(aiConfig), googleConfig));
   app.use('/api/google-post-scheduling', createGooglePostSchedulingRoutes(jwtConfig, googleConfig));
   app.use('/api/google-post-one-time-schedules', createGooglePostOneTimeScheduleRoutes(jwtConfig));
+  app.use('/api/google-post-media', createGoogleDriveMediaRoutes(jwtConfig, googleConfig));
   app.use('/api/google', createGoogleRoutes(jwtConfig, googleConfig));
 
   app.use((_req, res) => {

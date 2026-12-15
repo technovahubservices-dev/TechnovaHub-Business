@@ -1,0 +1,156 @@
+import { createHmac, randomUUID, timingSafeEqual } from 'node:crypto';
+import { createReadStream } from 'node:fs';
+import { google } from 'googleapis';
+import GoogleDriveMedia from '../models/GoogleDriveMedia.js';
+import GoogleConnection from '../models/GoogleConnection.js';
+
+export const DRIVE_FOLDER_NAME = 'TechnovaHub Business Post Media';
+export const IMAGE_BATCH_SIZE = 10;
+export const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
+export const SUPPORTED_IMAGE_TYPES = new Set(['image/jpeg', 'image/png', 'image/webp']);
+export const PROXY_TTL_MS = 24 * 60 * 60 * 1000;
+
+const safeError = (error) => String(error?.message || 'Google Drive request failed').replace(/bearer\s+[^\s]+/ig, 'Bearer [redacted]').slice(0, 240);
+
+function driveForToken(token) {
+  const auth = new google.auth.OAuth2();
+  auth.setCredentials({ access_token: token });
+  return google.drive({ version: 'v3', auth });
+}
+
+const proxySecret = () => {
+  const secret = (process.env.GOOGLE_POST_MEDIA_PROXY_SECRET || process.env.MEDIA_SIGNING_SECRET || '').trim();
+  if (secret.length < 32) throw Object.assign(new Error('A media proxy signing secret with at least 32 characters is required.'), { code: 'drive_proxy_secret_missing', status: 503 });
+  return secret;
+};
+const proxyOrigin = () => {
+  const value = (process.env.PUBLIC_API_URL || process.env.RENDER_EXTERNAL_URL || '').trim().replace(/\/+$/, '');
+  if (!/^https:\/\//i.test(value)) throw Object.assign(new Error('A public HTTPS API origin is required for image-based automation.'), { code: 'drive_proxy_origin_missing', status: 503 });
+  return value;
+};
+
+export function createGoogleDriveMediaService({ connectionService, mediaModel = GoogleDriveMedia, connectionModel = GoogleConnection, driveFactory = driveForToken, now = () => Date.now() } = {}) {
+  if (!connectionService?.withAccessToken) throw new Error('Google connection service is required.');
+
+  async function withDrive({ userId, workspaceId, connectionId }, operation) {
+    const result = await connectionService.withAccessToken(userId, (token) => operation(driveFactory(token)), { workspace: workspaceId, connectionId: String(connectionId), requiredScope: 'https://www.googleapis.com/auth/drive.file' });
+    if (result?.connectionStatus) throw Object.assign(new Error('Google Drive authorization is required. Reconnect Google to grant Drive access.'), { code: 'drive_scope_required', status: 409 });
+    if (result?.providerError) throw result.providerError;
+    return result?.data;
+  }
+
+  async function ensureFolder(scope) {
+    const workspaceId = String(scope.workspaceId);
+    const found = await withDrive(scope, (drive) => drive.files.list({
+      q: `trashed = false and mimeType = 'application/vnd.google-apps.folder' and appProperties has { key = 'technovahubWorkspace' and value = '${workspaceId}' }`,
+      spaces: 'drive', fields: 'files(id,name,appProperties)', pageSize: 1,
+    }));
+    if (found?.files?.[0]?.id) return found.files[0].id;
+    const created = await withDrive(scope, (drive) => drive.files.create({
+      requestBody: { name: DRIVE_FOLDER_NAME, mimeType: 'application/vnd.google-apps.folder', appProperties: { technovahubWorkspace: workspaceId } },
+      fields: 'id',
+    }));
+    if (!created?.id) throw new Error('Google Drive did not return a folder ID.');
+    return created.id;
+  }
+
+  async function uploadBatch({ files, ...scope }) {
+    if (!Array.isArray(files) || files.length < IMAGE_BATCH_SIZE) throw Object.assign(new Error(`Upload at least ${IMAGE_BATCH_SIZE} images for a new batch.`), { code: 'media_batch_minimum', status: 400 });
+    if (files.length > 50) throw Object.assign(new Error('A media batch cannot contain more than 50 images.'), { code: 'media_batch_too_large', status: 400 });
+    for (const file of files) {
+      if (!SUPPORTED_IMAGE_TYPES.has(file.mimetype) || Number(file.size) > MAX_IMAGE_BYTES) throw Object.assign(new Error('Only JPEG, PNG or WebP images up to 10 MB are supported.'), { code: 'media_file_invalid', status: 400 });
+    }
+    const folderId = await ensureFolder(scope);
+    const batchId = randomUUID();
+    const uploaded = [];
+    try {
+      for (const file of files) {
+        const created = await withDrive(scope, (drive) => drive.files.create({
+          requestBody: { name: file.originalname, parents: [folderId], mimeType: file.mimetype },
+          media: { mimeType: file.mimetype, body: createReadStream(file.path) },
+          fields: 'id,name,mimeType',
+        }));
+        if (!created?.id) throw new Error('Google Drive did not return a file ID.');
+        uploaded.push(await mediaModel.create({ workspace: scope.workspaceId, googleConnection: scope.connectionId, folderId, driveFileId: created.id, filename: file.originalname, mimeType: file.mimetype, batchId }));
+      }
+      return { batchId, folderId, media: uploaded.map((item) => item.toObject?.() ?? item) };
+    } catch (error) {
+      console.error('Google Drive media batch failed', { stage: 'upload', batchId, uploaded: uploaded.length, error: safeError(error) });
+      // Uploaded files are intentionally not silently deleted: an operator can reconcile
+      // orphaned Drive files without destroying a user's media. Database rows are retained.
+      throw error;
+    }
+  }
+
+  async function list({ workspaceId }) {
+    const rows = await mediaModel.find({ workspace: workspaceId }).sort({ uploadedAt: 1 }).lean();
+    const available = rows.filter((row) => row.status === 'AVAILABLE').length;
+    return { media: rows, counts: { total: rows.length, available, reserved: rows.filter((row) => row.status === 'RESERVED').length, consumed: rows.filter((row) => ['CONSUMED', 'DELETION_FAILED'].includes(row.status)).length } };
+  }
+
+  async function download({ driveFileId, ...scope }) {
+    if (!driveFileId) throw Object.assign(new Error('Drive file ID is required.'), { code: 'drive_file_required', status: 400 });
+    return withDrive(scope, (drive) => drive.files.get({ fileId: driveFileId, alt: 'media' }, { responseType: 'stream' }));
+  }
+
+  function signProxyToken(media) {
+    const expiresAt = Math.min(new Date(media.reservedAt || now()).getTime() + PROXY_TTL_MS, now() + PROXY_TTL_MS);
+    const payload = Buffer.from(JSON.stringify({ workspace: String(media.workspace), fileId: String(media.driveFileId), publicationId: String(media.publicationId), reservationToken: String(media.reservationToken), exp: Math.floor(expiresAt / 1000) })).toString('base64url');
+    const signature = createHmac('sha256', proxySecret()).update(payload).digest('base64url');
+    return `${payload}.${signature}`;
+  }
+
+  function verifyProxyToken(token) {
+    const [payload, signature] = String(token || '').split('.');
+    if (!payload || !signature || !/^[A-Za-z0-9_-]+$/.test(payload) || !/^[A-Za-z0-9_-]+$/.test(signature)) return null;
+    const expected = createHmac('sha256', proxySecret()).update(payload).digest();
+    let actual; try { actual = Buffer.from(signature, 'base64url'); } catch { return null; }
+    if (actual.length !== expected.length || !timingSafeEqual(actual, expected)) return null;
+    let value; try { value = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8')); } catch { return null; }
+    if (!value?.workspace || !value.fileId || !value.publicationId || !value.reservationToken || !Number.isSafeInteger(value.exp) || value.exp <= Math.floor(now() / 1000)) return null;
+    return value;
+  }
+
+  async function streamProxy(token) {
+    const value = verifyProxyToken(token);
+    if (!value) throw Object.assign(new Error('Invalid or expired media token.'), { code: 'drive_proxy_token_invalid', status: 404 });
+    const media = await mediaModel.findOne({ workspace: value.workspace, driveFileId: value.fileId, publicationId: value.publicationId, reservationToken: value.reservationToken, status: 'RESERVED' }).lean();
+    if (!media) throw Object.assign(new Error('Media is no longer available.'), { code: 'drive_proxy_media_unavailable', status: 404 });
+    const connection = await connectionModel.findOne({ _id: media.googleConnection, workspace: media.workspace }).select('user').lean();
+    if (!connection) throw Object.assign(new Error('Media connection is unavailable.'), { code: 'drive_proxy_media_unavailable', status: 404 });
+    const response = await download({ driveFileId: media.driveFileId, userId: connection.user, workspaceId: media.workspace, connectionId: media.googleConnection });
+    const stream = response?.data && typeof response.data.pipe === 'function' ? response.data : response;
+    if (!stream || typeof stream.pipe !== 'function') throw Object.assign(new Error('Drive did not return an image stream.'), { code: 'drive_proxy_stream_invalid', status: 502 });
+    return { stream, mimeType: media.mimeType, size: response?.headers?.['content-length'] || response?.headers?.get?.('content-length') };
+  }
+
+  async function reserve({ workspaceId, publicationId, now = new Date() }) {
+    const existing = await mediaModel.findOneAndUpdate({ workspace: workspaceId, publicationId, status: 'RESERVED' }, { $set: { reservedAt: now } }, { new: true }).lean();
+    if (existing) return existing;
+    const reservationToken = `${String(publicationId)}:${randomUUID()}`;
+    return mediaModel.findOneAndUpdate({ workspace: workspaceId, status: 'AVAILABLE' }, { $set: { status: 'RESERVED', publicationId, reservationToken, reservedAt: now } }, { sort: { uploadedAt: 1 }, new: true }).lean();
+  }
+
+  async function release({ workspaceId, publicationId }) {
+    return mediaModel.updateOne({ workspace: workspaceId, publicationId, status: 'RESERVED' }, { $set: { status: 'AVAILABLE' }, $unset: { publicationId: 1, reservationToken: 1, reservedAt: 1 } });
+  }
+
+  async function consume({ workspaceId, publicationId, now = new Date(), driveScope }) {
+    const media = await mediaModel.findOneAndUpdate({ workspace: workspaceId, publicationId, status: 'RESERVED' }, { $set: { status: 'CONSUMED', publishedAt: now } }, { new: true }).lean();
+    if (!media) return null;
+    try {
+      await withDrive(driveScope, (drive) => drive.files.delete({ fileId: media.driveFileId }));
+      await mediaModel.updateOne({ _id: media._id }, { $set: { deletedAt: now } });
+    } catch (error) {
+      await mediaModel.updateOne({ _id: media._id }, { $set: { status: 'DELETION_FAILED', deletionError: safeError(error) } });
+      console.error('Google Drive media deletion failed', { stage: 'delete', mediaId: String(media._id), error: safeError(error) });
+    }
+    return media;
+  }
+
+  function publishSource(media) {
+    return `${proxyOrigin()}/api/google-post-media/proxy/${signProxyToken(media)}`;
+  }
+
+  return { ensureFolder, uploadBatch, list, download, streamProxy, publishSource, verifyProxyToken, reserve, release, consume };
+}

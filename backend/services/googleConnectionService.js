@@ -148,6 +148,7 @@ export function createGoogleConnectionService(config, google = createGoogleOAuth
             refresh: encryptToken(tokens.refresh_token, encryptionKey, tokenContext(connection.user, 'refresh')),
             expiresAt,
             refreshExpiresAt: refreshExpiry(tokens),
+            scopes: typeof tokens.scope === 'string' ? tokens.scope.split(/\s+/).filter(Boolean) : [],
           },
           connectedAt: new Date(),
         },
@@ -199,6 +200,7 @@ export function createGoogleConnectionService(config, google = createGoogleOAuth
         refresh: rotated ? encryptToken(tokens.refresh_token, encryptionKey, context) : credentials.refresh,
         expiresAt,
         refreshExpiresAt: refreshExpiry(tokens) ?? (rotated ? undefined : credentials.refreshExpiresAt),
+        scopes: typeof tokens.scope === 'string' ? tokens.scope.split(/\s+/).filter(Boolean) : credentials.scopes,
       };
       await updateClaimed(lock, { $set: { credentials: updated } });
       return { ...connection, credentials: updated };
@@ -219,6 +221,7 @@ export function createGoogleConnectionService(config, google = createGoogleOAuth
       if (connection === null) return { connectionStatus: 'busy' };
       const state = publicStatus(connection);
       if (!state.connected) return { connectionStatus: state.status };
+      if (options.requiredScope && !connection.credentials.scopes?.includes(options.requiredScope)) return { connectionStatus: 'reauthorization_required' };
 
       const encryptedAccess = connection.credentials.access;
       const access = decryptToken(encryptedAccess, encryptionKey, tokenContext(user, 'access'));

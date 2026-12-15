@@ -6,7 +6,7 @@ The existing application requires one web service, one background worker service
 
 Google Post automation settings currently store one selected Google connection/account/location per workspace. Do not assume that enabling a workspace enables every linked location; multi-location support requires a backward-compatible settings collection keyed by workspace, connection, account and location plus per-location UI and migration review.
 
-Post media currently uses validated public HTTPS URLs. The existing Google Photos upload client is not a Google Local Posts media-upload implementation. Before adding uploads, confirm the officially supported Google Business Profile Local Posts API workflow, required scopes, URL accessibility requirements and retention behavior against a dedicated staging location.
+Google Drive post-media rotation stores authenticated Drive file IDs and deletes files only after a provider-confirmed post. Reauthorizing Google is required for existing connections so they receive `https://www.googleapis.com/auth/drive.file`. Google Local Posts accepts a URL that Google can fetch; private Drive URLs cannot be passed directly. The API now exposes a signed, expiring proxy URL for each reserved image. Configure the public API origin and a separate proxy signing secret; the endpoint authenticates to Drive server-side and never makes files public.
 
 ## Web service
 
@@ -51,6 +51,8 @@ GOOGLE_CLIENT_ID
 GOOGLE_CLIENT_SECRET
 GOOGLE_REDIRECT_URI=https://<api-host>/api/google/callback
 GOOGLE_TOKEN_ENCRYPTION_KEY
+PUBLIC_API_URL=https://<api-host>
+GOOGLE_POST_MEDIA_PROXY_SECRET=<random-32-byte-secret>
 GEMINI_API_KEY
 GEMINI_MODEL=gemini-3.5-flash-lite
 ```

@@ -49,6 +49,7 @@ export async function publishGooglePostOperation({
   enqueueReconciliation = enqueueGooglePostPublicationReconciliation,
   notify = notifySafely,
   allowManual = false,
+  mediaService = connectionService?.mediaService,
   now = new Date(),
 }) {
   if (!mongoose.isObjectIdOrHexString(operationId) || !mongoose.isObjectIdOrHexString(workspaceId)) return { status: 'BLOCKED', reasonCode: 'invalid_operation' };
@@ -87,13 +88,27 @@ export async function publishGooglePostOperation({
     await syncOneTime(op, 'PUBLISHED', undefined, draft.publication.googlePostId);
     return { status: 'PUBLISHED', reasonCode: 'already_published' };
   }
+  let reservedMedia = null;
+  if (settings.imageAutomationEnabled === true) {
+    if (!mediaService?.reserve || !mediaService?.publishSource) {
+      await GooglePostPublicationOperation.updateOne({ _id: op._id, status: 'PUBLISHING', version: expectedVersion }, { $set: { status: 'BLOCKED', errorReason: 'media_service_unavailable' } });
+      return { status: 'BLOCKED', reasonCode: 'media_service_unavailable' };
+    }
+    reservedMedia = await mediaService.reserve({ workspaceId: workspaceId, publicationId: op._id, now });
+    if (!reservedMedia) {
+      await GooglePostPublicationOperation.updateOne({ _id: op._id, status: 'PUBLISHING', version: expectedVersion }, { $set: { status: 'BLOCKED', errorReason: 'media_batch_exhausted' } });
+      void notify({ workspace: workspaceId, recipient: connection?.user, type: 'POST_MEDIA_EXHAUSTED', title: 'New Google Post images required', message: 'Image-based post automation is paused until a new batch of at least 10 images is uploaded.', relatedResourceType: 'google_post_operation', relatedResourceId: String(op._id) });
+      return { status: 'BLOCKED', reasonCode: 'media_batch_exhausted' };
+    }
+    await GooglePostPublicationOperation.updateOne({ _id: op._id, status: 'PUBLISHING', version: expectedVersion }, { $set: { mediaAsset: reservedMedia._id } });
+  }
   try {
     // Manual creation and scheduled publication share the same Google Local
     // Posts client call: the worker only supplies persisted draft content and
     // the workspace-owned target to `posts.create`.
     const response = await connectionService.withAccessToken(
       connection.user,
-      (token) => posts.create(token, parent(op.accountId, op.locationId), { topicType: draft.topicType, summary: draft.content, media: draft.media?.map((source) => ({ sourceUrl: source })) }),
+      (token) => posts.create(token, parent(op.accountId, op.locationId), { topicType: draft.topicType, summary: draft.content, media: [...(draft.media ?? []).map((source) => ({ sourceUrl: source })), ...(reservedMedia ? [{ sourceUrl: mediaService.publishSource(reservedMedia) }] : [])] }),
       { workspace: workspaceId, connectionId: String(op.googleConnection) },
     );
     // withAccessToken deliberately wraps provider results as { data } and
@@ -109,11 +124,18 @@ export async function publishGooglePostOperation({
     if (draftUpdate.matchedCount === 0) throw Object.assign(new Error('Draft publication could not be persisted.'), { code: 'draft_publish_persist_failed' });
     const operationUpdate = await GooglePostPublicationOperation.updateOne({ _id: op._id, status: 'PUBLISHING', version: expectedVersion }, { $set: { status: 'PUBLISHED', googlePostId: id, providerStatus: 200, publishedAt: now, completedAt: now } });
     if (operationUpdate.matchedCount === 0) throw Object.assign(new Error('Publication operation state changed before completion.'), { code: 'operation_publish_persist_failed' });
+    if (reservedMedia) await mediaService.consume({ workspaceId, publicationId: op._id, now, driveScope: { userId: connection.user, workspaceId, connectionId: op.googleConnection } });
     await synchronizeScheduledAction({ operation: op, status: 'PUBLISHED', googlePostId: id, providerStatus: 200 });
     await syncOneTime(op, 'PUBLISHED', undefined, id);
     void notify({ workspace: workspaceId, recipient: connection?.user, type: 'POST_PUBLISHED', title: 'Google Post published', message: 'Google confirmed a scheduled post was published.', relatedResourceType: 'google_post_operation', relatedResourceId: String(op._id) });
     return { status: 'PUBLISHED', googlePostId: id };
   } catch (error) {
+    if (reservedMedia && String(error?.code || '').startsWith('drive_media_source_')) {
+      await mediaService.release({ workspaceId, publicationId: op._id }).catch(() => {});
+      await GooglePostPublicationOperation.updateOne({ _id: op._id, status: 'PUBLISHING', version: expectedVersion }, { $set: { status: 'BLOCKED', errorReason: error.code } });
+      void notify({ workspace: workspaceId, recipient: connection?.user, type: 'POST_MEDIA_BLOCKED', title: 'Image-based post automation paused', message: 'Configure the public API origin and media proxy signing secret before image-based automation can publish.', relatedResourceType: 'google_post_operation', relatedResourceId: String(op._id) });
+      return { status: 'BLOCKED', reasonCode: error.code };
+    }
     const policy = classifyGooglePostFailure(error);
     const providerStatus = Number(error?.response?.status) || undefined;
     const providerCode = error?.response?.data?.error?.status || error?.response?.data?.error?.code || error?.code || undefined;
@@ -139,6 +161,7 @@ export async function publishGooglePostOperation({
       }
     }
     const uncertain = Boolean(policy.reconcile);
+    if (reservedMedia) await mediaService.release({ workspaceId, publicationId: op._id }).catch(() => {});
     const terminalStatus = uncertain ? 'UNCERTAIN' : policy.blocked ? 'BLOCKED' : 'FAILED';
     await GooglePostPublicationOperation.updateOne({ _id: op._id, status: 'PUBLISHING', version: expectedVersion }, { $set: { status: terminalStatus, failureClassification: policy.kind, errorReason: providerCode || 'provider_error', providerStatus, providerResponse: metadata, nextRetryAt: null } });
     await synchronizeScheduledAction({ operation: op, status: terminalStatus, errorReason: providerCode || 'provider_error', providerStatus });

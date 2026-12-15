@@ -1,0 +1,24 @@
+import mongoose from 'mongoose';
+
+const schema = new mongoose.Schema({
+  workspace: { type: mongoose.Schema.Types.ObjectId, ref: 'Business', required: true, index: true },
+  googleConnection: { type: mongoose.Schema.Types.ObjectId, ref: 'GoogleConnection', required: true, index: true },
+  folderId: { type: String, required: true },
+  driveFileId: { type: String, required: true, unique: true },
+  filename: { type: String, required: true, maxlength: 255 },
+  mimeType: { type: String, required: true, enum: ['image/jpeg', 'image/png', 'image/webp'] },
+  batchId: { type: String, required: true, index: true },
+  status: { type: String, enum: ['AVAILABLE', 'RESERVED', 'CONSUMED', 'DELETION_FAILED'], default: 'AVAILABLE', index: true },
+  publicationId: { type: mongoose.Schema.Types.ObjectId, ref: 'GooglePostPublicationOperation' },
+  reservationToken: String,
+  reservedAt: Date,
+  publishedAt: Date,
+  deletedAt: Date,
+  deletionError: String,
+  uploadedAt: { type: Date, default: Date.now },
+}, { timestamps: true });
+
+schema.index({ workspace: 1, status: 1, uploadedAt: 1 });
+schema.index({ workspace: 1, batchId: 1, driveFileId: 1 }, { unique: true });
+
+export default mongoose.model('GoogleDriveMedia', schema);

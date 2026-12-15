@@ -3,6 +3,7 @@ import mongoose from 'mongoose';
 const schema = new mongoose.Schema({
   workspace: { type: mongoose.Schema.Types.ObjectId, ref: 'Business', required: true, unique: true, index: true },
   automaticPostsEnabled: { type: Boolean, default: false },
+  imageAutomationEnabled: { type: Boolean, default: false },
   postMode: { type: String, enum: ['AUTOMATIC', 'SUGGESTIONS_ONLY'], default: 'SUGGESTIONS_ONLY' },
   consentStatus: { type: String, enum: ['NOT_GRANTED', 'GRANTED', 'REVOKED'], default: 'NOT_GRANTED' },
   consentVersion: String, consentAcceptedAt: Date, consentRevokedAt: Date,

@@ -30,6 +30,18 @@ test('Google Posts automation panel exposes persisted settings, consent and week
   assert.match(panel, /Generate weekly drafts/);
 });
 
+test('Google Posts automation exposes the Drive rotation library and ten-image batch upload', async () => {
+  const api = await readFile(new URL('../src/services/api.js', import.meta.url), 'utf8');
+  const panel = await readFile(new URL('../src/components/GooglePostAutomationPanel.jsx', import.meta.url), 'utf8');
+  const library = await readFile(new URL('../src/components/GooglePostMediaLibrary.jsx', import.meta.url), 'utf8');
+  assert.match(api, /google-post-media/);
+  assert.match(api, /uploadMedia/);
+  assert.match(panel, /GooglePostMediaLibrary/);
+  assert.match(library, /at least 10 images/);
+  assert.match(library, /multiple/);
+  assert.match(library, /available/);
+});
+
 test('Google Posts automation controls use aligned compact responsive layout classes', async () => {
   const panel = await readFile(new URL('../src/components/GooglePostAutomationPanel.jsx', import.meta.url), 'utf8');
   const styles = await readFile(new URL('../src/App.css', import.meta.url), 'utf8');

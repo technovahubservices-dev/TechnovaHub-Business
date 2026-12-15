@@ -107,7 +107,7 @@ export function createGooglePostAutomationController() {
       const current = await findAutomationSettings(values);
       if (body.automaticPostsEnabled === true && (!current || current.consentStatus !== 'GRANTED' || current.consentVersion !== 'v1' || !current.consentAcceptedAt || current.consentRevokedAt)) return res.status(400).json({ error: 'Use the explicit consent action before enabling automatic publishing.', code: 'consent_required' });
       const updateValues = { updatedBy: req.user._id, googleConnection: values.googleConnection, accountId: values.accountId, locationId: values.locationId };
-      for (const field of ['postingFrequency', 'preferredPostingDays', 'preferredPostingTimes', 'timezone', 'enabledContentCategories']) if (body[field] !== undefined) updateValues[field] = body[field];
+      for (const field of ['postingFrequency', 'preferredPostingDays', 'preferredPostingTimes', 'timezone', 'enabledContentCategories', 'imageAutomationEnabled']) if (body[field] !== undefined) updateValues[field] = body[field];
       if (body.postMode !== undefined) updateValues.postMode = body.postMode;
       if (body.automaticPostsEnabled !== undefined) updateValues.automaticPostsEnabled = body.automaticPostsEnabled;
       if (body.automaticPostsEnabled === true) updateValues.postMode = 'AUTOMATIC';
