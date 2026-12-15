@@ -53,8 +53,9 @@ export function createGoogleProfileController(connection, profile = googleBusine
       const result = await connection.withAccessToken(req.user._id, (access) => profile.updateLocation(access, locationId, parsed.profile, parsed.updateMask), { workspace: businessId, connectionId: selected.connectionId });
       if (result.connectionStatus) return res.status(409).json({ error: 'Reconnect Google before editing this profile.', code: result.connectionStatus });
       if (result.providerError) return providerFailure(res, result);
-      if (!result.data?.name) return res.status(502).json({ error: 'Google did not confirm the profile update.', code: 'profile_update_unconfirmed' });
-      return res.json({ location: result.data, updatedFields: parsed.updateMask });
+      const location = result.data?.data;
+      if (!location?.name) return res.status(502).json({ error: 'Google did not confirm the profile update.', code: 'profile_update_unconfirmed' });
+      return res.json({ location, updatedFields: parsed.updateMask });
     },
   };
 }
