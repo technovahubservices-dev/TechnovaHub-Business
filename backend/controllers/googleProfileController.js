@@ -4,7 +4,25 @@ import { hasLinkedGoogleLocation } from '../middleware/tenantMiddleware.js';
 import { ConnectionResolutionError, resolveWorkspaceConnection } from '../services/googleConnectionResolver.js';
 import { googleBusinessProfileClient } from '../services/googleBusinessProfileClient.js';
 
-const allowed = new Set(['description', 'websiteUri']);
+const allowed = new Set(['description', 'websiteUri', 'primaryPhone', 'additionalPhones']);
+
+function parsePhoneUpdate(body, profile, updateMask) {
+  const hasPrimary = body.primaryPhone !== undefined;
+  const hasAdditional = body.additionalPhones !== undefined;
+  if (!hasPrimary && !hasAdditional) return;
+  if (!hasPrimary || !hasAdditional) return { error: 'Provide both the primary phone and additional phone numbers.' };
+  if (typeof body.primaryPhone !== 'string' || body.primaryPhone.trim().length < 3 || body.primaryPhone.trim().length > 30) return { error: 'Primary phone must be between 3 and 30 characters.' };
+  if (!Array.isArray(body.additionalPhones) || body.additionalPhones.length > 2) return { error: 'Provide no more than two additional phone numbers.' };
+  const additionalPhones = body.additionalPhones.map((phone) => {
+    if (typeof phone !== 'string') return undefined;
+    const value = phone.trim();
+    if (!value) return null;
+    return value.length >= 3 && value.length <= 30 ? value : undefined;
+  });
+  if (additionalPhones.some((phone) => phone === undefined)) return { error: 'Each additional phone must be between 3 and 30 characters.' };
+  profile.phoneNumbers = { primaryPhone: body.primaryPhone.trim(), additionalPhones: additionalPhones.filter(Boolean) };
+  updateMask.push('phoneNumbers');
+}
 
 export function parseProfileUpdate(body) {
   if (!body || body.confirmed !== true) return { error: 'Confirm the profile changes before saving.' };
@@ -20,6 +38,8 @@ export function parseProfileUpdate(body) {
     profile.websiteUri = body.websiteUri.trim();
     updateMask.push('websiteUri');
   }
+  const phoneError = parsePhoneUpdate(body, profile, updateMask);
+  if (phoneError) return phoneError;
   if (!updateMask.length || Object.keys(body).some((key) => !['confirmed', ...allowed].includes(key))) return { error: 'Provide at least one supported profile field.' };
   return { profile, updateMask };
 }

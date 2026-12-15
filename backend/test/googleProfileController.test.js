@@ -62,7 +62,19 @@ test('description and website updates exclude phone fields from the payload and 
   assert.deepEqual(website.updateMask, ['websiteUri']);
   assert.equal(website.profile.phoneNumbers, undefined);
   const phoneOnly = parseProfileUpdate({ confirmed: true, primaryPhone: '+91 1234567890' });
-  assert.match(phoneOnly.error, /supported profile field/);
+  assert.match(phoneOnly.error, /both.*primary phone.*additional/i);
+});
+
+test('phone updates send the complete phone object, preserve numbers, and support intentional clearing', () => {
+  const primary = parseProfileUpdate({ confirmed: true, primaryPhone: '+91 1234567890', additionalPhones: ['+91 2222222222', '+91 3333333333'] });
+  assert.deepEqual(primary.updateMask, ['phoneNumbers']);
+  assert.deepEqual(primary.profile.phoneNumbers, { primaryPhone: '+91 1234567890', additionalPhones: ['+91 2222222222', '+91 3333333333'] });
+  const additional = parseProfileUpdate({ confirmed: true, primaryPhone: '+91 1234567890', additionalPhones: ['+91 4444444444'] });
+  assert.deepEqual(additional.profile.phoneNumbers.additionalPhones, ['+91 4444444444']);
+  const cleared = parseProfileUpdate({ confirmed: true, primaryPhone: '+91 1234567890', additionalPhones: [] });
+  assert.deepEqual(cleared.profile.phoneNumbers, { primaryPhone: '+91 1234567890', additionalPhones: [] });
+  assert.match(parseProfileUpdate({ confirmed: true, additionalPhones: [] }).error, /both.*primary phone/i);
+  assert.match(parseProfileUpdate({ confirmed: true, primaryPhone: '+91 1234567890', additionalPhones: ['+91 1', '+91 2', '+91 3'] }).error, /no more than two/i);
 });
 
 test('provider errors retain safe status mapping', async (t) => {

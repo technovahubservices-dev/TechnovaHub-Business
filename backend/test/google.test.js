@@ -53,7 +53,11 @@ test('Business Information profile updates use the supported patch mask and safe
   const parsed = parseProfileUpdate({ confirmed: true, description: 'A better description', websiteUri: 'https://example.test' });
   assert.deepEqual(parsed.updateMask, ['profile.description', 'websiteUri']);
   assert.deepEqual(parsed.profile, { profile: { description: 'A better description' }, websiteUri: 'https://example.test' });
-  assert.match(parseProfileUpdate({ confirmed: true, primaryPhone: '+91 1234567890' }).error, /supported profile field/);
+  const phone = parseProfileUpdate({ confirmed: true, primaryPhone: '+91 1234567890', additionalPhones: ['+91 2222222222'] });
+  assert.deepEqual(phone.updateMask, ['phoneNumbers']);
+  assert.deepEqual(phone.profile.phoneNumbers, { primaryPhone: '+91 1234567890', additionalPhones: ['+91 2222222222'] });
+  assert.match(parseProfileUpdate({ confirmed: true, primaryPhone: '+91 1234567890' }).error, /both.*primary phone.*additional/i);
+  assert.match(parseProfileUpdate({ confirmed: true, primaryPhone: '+91 1234567890', additionalPhones: ['+91 1', '+91 2', '+91 3'] }).error, /no more than two/i);
   assert.equal(parseProfileUpdate({ confirmed: true, websiteUri: 'http://example.test' }).error, 'Website must be a valid HTTPS URL.');
   assert.match(parseProfileUpdate({ description: 'x' }).error, /Confirm/);
   const result = await googleBusinessProfileClient.updateLocation('test-access', 'locations/456', parsed.profile, parsed.updateMask);
@@ -61,6 +65,14 @@ test('Business Information profile updates use the supported patch mask and safe
   assert.equal(String(request.mock.calls[0].arguments[0].url), 'https://mybusinessbusinessinformation.googleapis.com/v1/locations/456');
   assert.equal(request.mock.calls[0].arguments[0].params.updateMask, 'profile.description,websiteUri');
   assert.equal(request.mock.calls[0].arguments[0].data.phoneNumbers, undefined);
+});
+
+test('Business Information profile GET preserves the complete phone-number object', async (t) => {
+  const transport = Object.getPrototypeOf(new google.auth.OAuth2().transporter);
+  const request = t.mock.method(transport, 'request', async ({ params }) => ({ data: { name: 'locations/456', phoneNumbers: { primaryPhone: '+91 1234567890', additionalPhones: ['+91 2222222222', '+91 3333333333'] }, params } }));
+  const result = await googleBusinessProfileClient.location('test-access', 'locations/456');
+  assert.deepEqual(result.phoneNumbers, { primaryPhone: '+91 1234567890', additionalPhones: ['+91 2222222222', '+91 3333333333'] });
+  assert.match(request.mock.calls[0].arguments[0].params.readMask, /phoneNumbers/);
 });
 
 test('Google configuration and authorization URL use the expected callback, scope, offline access and PKCE', () => {
