@@ -55,6 +55,9 @@ PUBLIC_API_URL=https://<api-host>
 GOOGLE_POST_MEDIA_PROXY_SECRET=<random-32-byte-secret>
 GEMINI_API_KEY
 GEMINI_MODEL=gemini-3.5-flash-lite
+# Optional Google Posts generation poll interval; defaults to 60000 and is
+# clamped to a minimum of 30000 milliseconds.
+GOOGLE_POST_SCHEDULER_INTERVAL_MS=60000
 ```
 
 Required by the web service:

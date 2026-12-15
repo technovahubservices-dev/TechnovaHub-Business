@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { startGooglePostGenerationScheduler, runWeeklyGooglePostGeneration, calculateGooglePostScheduleStatus, inspectGenerationConnection } from '../services/googlePostGenerationScheduler.js';
+import { googlePostSchedulerIntervalMs, normalizeGooglePostSchedulerIntervalMs, startGooglePostGenerationScheduler, runWeeklyGooglePostGeneration, calculateGooglePostScheduleStatus, inspectGenerationConnection } from '../services/googlePostGenerationScheduler.js';
 import { createGooglePostProfileContextLoader } from '../services/googlePostGenerationService.js';
 
 test('generation profile context accepts the direct Google location response shape', async () => {
@@ -45,6 +45,33 @@ test('weekly generation scheduler prevents overlapping runs and can be stopped',
   release();
   await Promise.all([first, second]);
   scheduler.stop();
+});
+
+test('generation polling interval defaults to one minute and clamps invalid or too-frequent values', () => {
+  assert.equal(googlePostSchedulerIntervalMs({}), 60_000);
+  assert.equal(googlePostSchedulerIntervalMs({ GOOGLE_POST_SCHEDULER_INTERVAL_MS: '45000' }), 45_000);
+  assert.equal(googlePostSchedulerIntervalMs({ GOOGLE_POST_SCHEDULER_INTERVAL_MS: '1000' }), 30_000);
+  assert.equal(googlePostSchedulerIntervalMs({ GOOGLE_POST_SCHEDULER_INTERVAL_MS: 'not-a-number' }), 60_000);
+  assert.equal(normalizeGooglePostSchedulerIntervalMs(Infinity), 60_000);
+});
+
+test('generation status next check uses the configured polling interval', async () => {
+  const updates = [];
+  const settings = { workspace: 'workspace-interval', googleConnection: 'connection-interval', accountId: 'account-interval', locationId: 'location-interval', postMode: 'SUGGESTIONS_ONLY', timezone: 'UTC', preferredPostingDays: [1], preferredPostingTimes: ['10:00'] };
+  const now = new Date('2027-01-04T12:00:00.000Z');
+  await runWeeklyGooglePostGeneration({
+    now,
+    intervalMs: 45_000,
+    settingsModel: {
+      find: () => ({ sort: () => ({ limit: () => ({ lean: async () => [settings] }) }) }),
+      updateOne: async (_filter, update) => { updates.push(update); },
+    },
+    connectionModel: { findOne: () => ({ select: () => ({ lean: async () => ({ _id: settings.googleConnection, user: 'user-interval' }) }) }) },
+    linkModel: { findOne: () => ({ select: () => ({ lean: async () => ({ _id: 'link-interval' }) }) }) },
+    generationService: { weekly: async () => [] },
+    redis: { set: async () => 'OK', eval: async () => 1 },
+  });
+  assert.equal(updates.at(-1).$set.generationStatus.nextExpectedRunAt.toISOString(), '2027-01-04T12:00:45.000Z');
 });
 
 test('NO_DUE_SLOTS replaces a previous SUCCESS and persists as a valid status', async () => {

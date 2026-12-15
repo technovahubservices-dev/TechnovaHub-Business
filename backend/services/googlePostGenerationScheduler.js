@@ -8,6 +8,22 @@ import { createHash } from 'node:crypto';
 import { createScheduledAction } from './scheduledActionService.js';
 import ContentDraft from '../models/ContentDraft.js';
 
+export const GOOGLE_POST_SCHEDULER_DEFAULT_INTERVAL_MS = 60_000;
+export const GOOGLE_POST_SCHEDULER_MIN_INTERVAL_MS = 30_000;
+
+export function normalizeGooglePostSchedulerIntervalMs(value) {
+  const parsed = Number(value);
+  if (!Number.isFinite(parsed) || parsed <= 0) return GOOGLE_POST_SCHEDULER_DEFAULT_INTERVAL_MS;
+  return Math.max(GOOGLE_POST_SCHEDULER_MIN_INTERVAL_MS, Math.floor(parsed));
+}
+
+export function googlePostSchedulerIntervalMs(env = process.env) {
+  const configured = env?.GOOGLE_POST_SCHEDULER_INTERVAL_MS;
+  return configured === undefined || configured === ''
+    ? GOOGLE_POST_SCHEDULER_DEFAULT_INTERVAL_MS
+    : normalizeGooglePostSchedulerIntervalMs(configured);
+}
+
 const operationKey = ({ workspace, googleConnection, accountId, locationId, scheduledAt, topicType }) => createHash('sha256')
   .update(`${workspace}:${googleConnection}:${accountId}:${locationId}:${new Date(scheduledAt).toISOString()}:${topicType}`)
   .digest('hex');
@@ -103,7 +119,8 @@ export async function scheduleGeneratedDraft({ draft, settings, workspace, userI
   }
 }
 
-export async function runWeeklyGooglePostGeneration({ gemini, redis, logger = console, limit = 50, now = new Date(), generationLeadTimeMs = 24 * 60 * 60 * 1000, settingsModel = GooglePostAutomationSettings, connectionModel = GoogleConnection, linkModel = GoogleLocationLink, operationModel = GooglePostPublicationOperation, draftModel = ContentDraft, generationService, scheduleAction = createScheduledAction }) {
+export async function runWeeklyGooglePostGeneration({ gemini, redis, logger = console, limit = 50, now = new Date(), generationLeadTimeMs = 24 * 60 * 60 * 1000, intervalMs = googlePostSchedulerIntervalMs(), settingsModel = GooglePostAutomationSettings, connectionModel = GoogleConnection, linkModel = GoogleLocationLink, operationModel = GooglePostPublicationOperation, draftModel = ContentDraft, generationService, scheduleAction = createScheduledAction }) {
+  const schedulerIntervalMs = normalizeGooglePostSchedulerIntervalMs(intervalMs);
   const pageSize = Math.min(100, Math.max(1, Number(limit) || 50));
   logger.info?.('Google Post weekly generation started', { settingsPageSize: pageSize });
   const service = generationService ?? createGooglePostGenerationService({ gemini });
@@ -120,7 +137,7 @@ export async function runWeeklyGooglePostGeneration({ gemini, redis, logger = co
     const writeStatus = async (status) => {
       if (typeof settingsModel.updateOne !== 'function') return;
       try {
-        await settingsModel.updateOne(targetFilter, { $set: { generationStatus: { ...status, lastRunAt: runAt, nextExpectedRunAt: new Date(runAt.getTime() + 60 * 60 * 1000), updatedAt: new Date() } } });
+        await settingsModel.updateOne(targetFilter, { $set: { generationStatus: { ...status, lastRunAt: runAt, nextExpectedRunAt: new Date(runAt.getTime() + schedulerIntervalMs), updatedAt: new Date() } } });
       } catch (error) {
         logger.warn?.('Google Post generation status persistence failed', {
           workspace,
@@ -236,10 +253,11 @@ export async function runWeeklyGooglePostGeneration({ gemini, redis, logger = co
   return results;
 }
 
-export function startGooglePostGenerationScheduler({ intervalMs = 60 * 60 * 1000, run = async () => {}, logger = console } = {}) {
+export function startGooglePostGenerationScheduler({ intervalMs = googlePostSchedulerIntervalMs(), run = async () => {}, logger = console } = {}) {
+  const schedulerIntervalMs = normalizeGooglePostSchedulerIntervalMs(intervalMs);
   let running = false;
   const tick = async () => { if (running) return; running = true; try { await run(); } catch (error) { logger.warn?.('Google Post generation scheduler failed', { code: error?.code ?? 'generation_scheduler_failed' }); } finally { running = false; } };
-  const timer = setInterval(tick, intervalMs); timer.unref?.();
+  const timer = setInterval(tick, schedulerIntervalMs); timer.unref?.();
   // Run once at startup so a worker restart recovers missed weekly generation
   // without waiting for the next interval. Draft/slot checks remain the
   // idempotency boundary for repeated or concurrent runs.

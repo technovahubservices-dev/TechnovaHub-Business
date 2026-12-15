@@ -56,3 +56,14 @@ test('Google Post generation scheduler still initializes without Google credenti
   assert.ok(result.generation);
   assert.equal(generated, 1);
 });
+
+test('worker passes the configured Google Post polling interval to the scheduler', () => {
+  let options;
+  initializeGooglePostSchedulers({
+    generationIntervalMs: 45_000,
+    generate: async () => {},
+    generationScheduler: (value) => { options = value; return { stop() {} }; },
+    logger: { info() {} },
+  });
+  assert.equal(options.intervalMs, 45_000);
+});

@@ -28,7 +28,7 @@ import { executeGooglePostPublicationJob, publishGooglePostOperation, synchroniz
 import GooglePostPublicationOperation from './models/GooglePostPublicationOperation.js';
 import { recoverStaleGooglePostOperations, startGooglePostRecoveryScheduler, discoverEligibleGooglePostWorkspaces, dispatchWorkspaceRecovery, acquireRecoveryLock, renewRecoveryLock, releaseRecoveryLock } from './services/googlePostRecoveryService.js';
 import { reconcileGooglePostOperation } from './services/googlePostReconciliationService.js';
-import { runWeeklyGooglePostGeneration, startGooglePostGenerationScheduler } from './services/googlePostGenerationScheduler.js';
+import { googlePostSchedulerIntervalMs, runWeeklyGooglePostGeneration, startGooglePostGenerationScheduler } from './services/googlePostGenerationScheduler.js';
 import { runOneTimeGooglePostScheduleRecovery, startOneTimeGooglePostScheduleScheduler } from './services/googlePostOneTimeScheduleService.js';
 import { validateMediaSigningSecret } from './services/mediaStorage.js';
 import { startManagementTaskScheduler } from './services/managementTaskScheduler.js';
@@ -67,11 +67,11 @@ export function formatStartupError(error) {
   };
 }
 
-export function initializeGooglePostSchedulers({ googleConnection, redisClient, recover, generate, recoveryScheduler = startGooglePostRecoveryScheduler, generationScheduler = startGooglePostGenerationScheduler, logger = console } = {}) {
+export function initializeGooglePostSchedulers({ googleConnection, redisClient, recover, generate, generationIntervalMs = googlePostSchedulerIntervalMs(), recoveryScheduler = startGooglePostRecoveryScheduler, generationScheduler = startGooglePostGenerationScheduler, logger = console } = {}) {
   const recovery = googleConnection ? recoveryScheduler({ recover, redis: redisClient }) : null;
   if (recovery) logger.info?.('Google Post recovery scheduler initialized', { intervalMs: 60_000 });
-  const generation = generationScheduler({ run: generate });
-  logger.info?.('Google Post generation scheduler initialized', { intervalMs: 60 * 60 * 1000 });
+  const generation = generationScheduler({ run: generate, intervalMs: generationIntervalMs });
+  logger.info?.('Google Post generation scheduler initialized', { intervalMs: generationIntervalMs });
   return { recovery, generation };
 }
 
@@ -174,11 +174,13 @@ if (!redis) {
     console.info('Monthly analytics report scheduler initialized', { intervalMs: Number(process.env.MONTHLY_REPORT_INTERVAL_MS || 60 * 60 * 1000) });
     const recoverAllGooglePostWorkspaces = createGooglePostRecoveryRunner({ googleConnection, redisClient, recover: (options) => recoverStaleGooglePostOperations({ ...options, queue }) });
     const generationService = createGooglePostGenerationService({ gemini: ai, businessContextLoader: createGooglePostProfileContextLoader({ connectionService: googleConnection, profileClient: googleBusinessProfileClient }) });
+    const postGenerationIntervalMs = googlePostSchedulerIntervalMs();
     const postSchedulers = initializeGooglePostSchedulers({
       googleConnection,
       redisClient,
       recover: recoverAllGooglePostWorkspaces,
-      generate: () => runWeeklyGooglePostGeneration({ gemini: ai, redis: redisClient, generationService }),
+      generationIntervalMs: postGenerationIntervalMs,
+      generate: () => runWeeklyGooglePostGeneration({ gemini: ai, redis: redisClient, generationService, intervalMs: postGenerationIntervalMs }),
     });
     const postRecoveryScheduler = postSchedulers.recovery;
     const postGenerationScheduler = postSchedulers.generation;
