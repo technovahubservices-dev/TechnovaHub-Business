@@ -1,0 +1,70 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import Business from '../models/Business.js';
+import { createGoogleDirectoryController } from '../controllers/googleDirectoryController.js';
+
+const response = () => ({
+  statusCode: 200,
+  body: null,
+  status(code) { this.statusCode = code; return this; },
+  json(value) { this.body = value; return this; },
+});
+
+const request = () => ({
+  user: { _id: 'user-1' },
+  tenant: { businessId: 'workspace-1' },
+  params: { accountId: '123', locationId: '456' },
+  query: { connectionId: 'connection-1' },
+});
+
+test('profile GET returns the provider profile directly under location', async (t) => {
+  t.mock.method(Business, 'exists', async () => true);
+  const controller = createGoogleDirectoryController(
+    { withAccessToken: async (_user, operation) => ({ data: await operation('token') }) },
+    { location: async (token, locationId) => { assert.equal(token, 'token'); assert.equal(locationId, '456'); return { name: 'locations/456', title: 'Technovahub', categories: { primaryCategory: { displayName: 'Software company' } }, profile: { description: 'About us' }, storefrontAddress: { locality: 'Puducherry' } }; } },
+  );
+  const res = response();
+  await controller.location(request(), res);
+  assert.equal(res.statusCode, 200);
+  assert.equal(res.body.location.title, 'Technovahub');
+  assert.equal(res.body.location.profile.description, 'About us');
+  assert.equal(res.body.location.storefrontAddress.locality, 'Puducherry');
+  assert.equal(res.body.location.data, undefined);
+  assert.equal(res.body.connectionId, 'connection-1');
+  assert.doesNotMatch(JSON.stringify(res.body), /token|credential|secret/i);
+});
+
+test('profile GET preserves connection and provider error handling', async (t) => {
+  t.mock.method(Business, 'exists', async () => true);
+  const connectionErrorController = createGoogleDirectoryController(
+    { withAccessToken: async () => ({ connectionStatus: 'reauthorization_required' }) },
+    { location: async () => ({}) },
+  );
+  const connectionResponse = response();
+  await connectionErrorController.location(request(), connectionResponse);
+  assert.equal(connectionResponse.statusCode, 409);
+  assert.equal(connectionResponse.body.code, 'reauthorization_required');
+
+  const providerErrorController = createGoogleDirectoryController(
+    { withAccessToken: async () => ({ providerError: { response: { status: 403, data: { error: { status: 'PERMISSION_DENIED' } } } } }) },
+    { location: async () => ({}) },
+  );
+  const providerResponse = response();
+  await providerErrorController.location(request(), providerResponse);
+  assert.equal(providerResponse.statusCode, 403);
+  assert.doesNotMatch(JSON.stringify(providerResponse.body), /token|credential|secret/i);
+});
+
+test('profile GET rejects an unlinked location before calling Google', async (t) => {
+  t.mock.method(Business, 'exists', async () => false);
+  let providerCalled = false;
+  const controller = createGoogleDirectoryController(
+    { withAccessToken: async () => ({ data: {} }) },
+    { location: async () => { providerCalled = true; return {}; } },
+  );
+  const res = response();
+  await controller.location(request(), res);
+  assert.equal(res.statusCode, 409);
+  assert.equal(res.body.code, 'location_not_linked');
+  assert.equal(providerCalled, false);
+});

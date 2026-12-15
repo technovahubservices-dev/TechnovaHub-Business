@@ -89,18 +89,14 @@ export function createGoogleDirectoryController(connection, profile = googleBusi
     try { selected = await resolveWorkspaceConnection({ userId: req.user._id, workspaceId: req.tenant?.businessId, connectionId: req.query.connectionId }); }
     catch (error) { if (error instanceof ConnectionResolutionError) return res.status(error.status).json({ error: error.message, code: error.code }); throw error; }
     if (!await hasLinkedGoogleLocation(req.tenant?.businessId, req.user._id, req.params.accountId, req.params.locationId)) return res.status(409).json({ error: 'The selected Google location is not linked to this business.', code: 'location_not_linked' });
-    let result;
     try {
-      const data = await connection.withAccessToken(req.user._id, (access) => profile.location(access, req.params.locationId), { workspace: selected.workspaceId, connectionId: selected.connectionId });
-      if (data?.connectionStatus) return sendConnectionError(res, data.connectionStatus);
-      if (data?.providerError) return upstreamError(res, data.providerError);
-      result = { data };
+      const result = await connection.withAccessToken(req.user._id, (access) => profile.location(access, req.params.locationId), { workspace: selected.workspaceId, connectionId: selected.connectionId });
+      if (result?.connectionStatus) return sendConnectionError(res, result.connectionStatus);
+      if (result?.providerError) return upstreamError(res, result.providerError);
+      return res.json({ location: result.data, connectionId: selected.connectionId });
     } catch (error) {
       return upstreamError(res, error);
     }
-    if (result.connectionStatus) return sendConnectionError(res, result.connectionStatus);
-    if ('providerError' in result) return upstreamError(res, result.providerError);
-    return res.json({ location: result.data, connectionId: selected.connectionId });
   }
 
   return {
