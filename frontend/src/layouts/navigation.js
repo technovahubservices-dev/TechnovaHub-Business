@@ -14,7 +14,6 @@ export const navigation = [
     { label: 'AI Content Studio', to: '/ai-studio', icon: Sparkles },
     { label: 'Calendar', to: '/calendar', icon: CalendarDays },
     { label: 'Services', to: '/catalog', icon: Wrench },
-    { label: 'Restaurant & retail', to: '/restaurant-retail', icon: Store },
   ] },
   { group: 'Preferences', items: [{ label: 'Settings', to: '/settings', icon: Settings }] },
   { group: 'Growth', items: [{ label: 'SEO & reports', to: '/seo-reports', icon: BarChart3 }, { label: 'Attributes', to: '/attributes', icon: SlidersHorizontal }] },
