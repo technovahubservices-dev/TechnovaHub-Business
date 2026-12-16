@@ -1,8 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { EventEmitter } from 'node:events';
+import dns from 'node:dns/promises';
+import https from 'node:https';
 import { safeUrl, createSeoAuditController } from '../controllers/seoAuditController.js';
 import { createSeoAuditControllerComplete } from '../controllers/seoAuditControllerComplete.js';
-import { extractSameOriginLinks } from '../services/seoCrawlerService.js';
+import { extractSameOriginLinks, isPublicAddress, publicRequest, safePublicUrl } from '../services/seoCrawlerService.js';
 
 test('SEO URL validation rejects private IPv4, IPv6 and non-HTTPS targets', async () => {
   await assert.rejects(() => safeUrl('http://example.com'), /public HTTPS/);
@@ -52,4 +55,39 @@ test('SEO location access denies an empty assignment for non-owner members', asy
   const response = { statusCode: 200, body: null, status(code) { this.statusCode = code; return this; }, json(value) { this.body = value; return this; } };
   await controller.get({ workspace: { workspace: { _id: 'workspace-1' }, role: 'staff', locationIds: [] }, params: { id: 'audit-1' } }, response);
   assert.equal(response.statusCode, 404);
+});
+
+test('active SEO crawler rejects private, mapped, reserved and non-public addresses', async () => {
+  for (const address of ['127.0.0.1', '10.0.0.1', '172.16.0.1', '192.168.1.1', '192.0.0.1', '198.51.100.1', '240.0.0.1', '::1', '::ffff:172.16.0.1', 'fc00::1', 'fe80::1', '100::1', '3fff::1', '2001:db8::1']) {
+    assert.equal(isPublicAddress(address), false, `expected ${address} to be rejected`);
+  }
+  assert.equal(isPublicAddress('93.184.216.34'), true);
+  await assert.rejects(() => safePublicUrl('https://[::ffff:172.16.0.1]/'), /public HTTPS|non-public/);
+  await assert.rejects(() => safePublicUrl('https://192.0.0.1/'), /public HTTPS|non-public/);
+});
+
+test('active crawler pins the validated DNS address for the actual HTTPS request', async (t) => {
+  t.mock.method(dns, 'lookup', async () => [{ address: '93.184.216.34', family: 4 }]);
+  let requestOptions;
+  t.mock.method(https, 'request', (options, callback) => {
+    requestOptions = options;
+    const response = new EventEmitter();
+    response.statusCode = 200;
+    response.headers = { 'content-type': 'text/html' };
+    const request = new EventEmitter();
+    request.end = () => queueMicrotask(() => { callback(response); response.emit('data', Buffer.from('<html>ok</html>')); response.emit('end'); });
+    return request;
+  });
+  const result = await publicRequest(new URL('https://example.com/'), { timeoutMs: 1000, maxBytes: 1000 });
+  assert.equal(result.status, 200);
+  assert.equal(requestOptions.hostname, '93.184.216.34');
+  assert.equal(requestOptions.servername, 'example.com');
+});
+
+test('active crawler never opens a request when DNS returns a non-public address', async (t) => {
+  t.mock.method(dns, 'lookup', async () => [{ address: '192.168.1.10', family: 4 }]);
+  let opened = false;
+  t.mock.method(https, 'request', () => { opened = true; throw new Error('request must not open'); });
+  await assert.rejects(() => publicRequest(new URL('https://example.com/'), { timeoutMs: 1000, maxBytes: 1000 }), /non-public/);
+  assert.equal(opened, false);
 });
