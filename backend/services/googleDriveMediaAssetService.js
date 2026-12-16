@@ -1,4 +1,5 @@
 import { createHmac, timingSafeEqual } from 'node:crypto';
+import { Readable } from 'node:stream';
 import { google } from 'googleapis';
 import MediaAsset from '../models/MediaAsset.js';
 import GoogleConnection from '../models/GoogleConnection.js';
@@ -94,7 +95,7 @@ export function createGoogleDriveMediaAssetService({ connectionService, assetMod
     try {
       file = await withDrive({ workspaceId, connectionId, userId }, (drive) => drive.files.create({
         requestBody: { name: filename, parents: [folderId], mimeType, appProperties: { technovahubWorkspace: String(workspaceId) } },
-        media: { mimeType, body: buffer }, fields: 'id,name,mimeType,size',
+        media: { mimeType, body: Readable.from(buffer) }, fields: 'id,name,mimeType,size',
       }), 'file_upload');
       if (!file?.id) throw Object.assign(new Error('Google Drive did not return a file ID.'), { code: 'drive_file_missing', status: 502 });
       const asset = await assetModel.create({ workspace: workspaceId, googleConnection: connectionId, folderId, driveFileId: file.id, objectKey: `drive:${file.id}`, uploadedBy: userId, originalFilename: filename, mimeType, size, width, height, status: 'ready' });

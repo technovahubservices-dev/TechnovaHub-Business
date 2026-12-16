@@ -14,7 +14,7 @@ test('Drive-backed composer upload stores scoped metadata and returns a public H
   t.mock.method(GoogleLocationLink, 'findOne', () => query({ _id: 'link' }));
   t.mock.method(GoogleConnection, 'findOne', () => query({ _id: 'connection-1', user: 'user-1' }));
   const created = [];
-  const drive = { files: { list: async () => ({ data: { files: [] } }), create: async ({ requestBody }) => ({ data: { id: requestBody.mimeType.includes('folder') ? 'folder-1' : 'file-1' } }) } };
+  const drive = { files: { list: async () => ({ data: { files: [] } }), create: async ({ requestBody, media }) => { if (!requestBody.mimeType.includes('folder') && typeof media?.body?.pipe !== 'function') throw new Error('part.body.pipe is not a function'); return { data: { id: requestBody.mimeType.includes('folder') ? 'folder-1' : 'file-1' } }; } } };
   const service = createGoogleDriveMediaAssetService({
     connectionService: { withAccessToken: async (_user, operation) => ({ data: await operation('token') }) }, driveFactory: () => drive,
     assetModel: { create: async (row) => { const value = { _id: 'asset-1', ...row, toObject: () => ({ _id: 'asset-1', ...row }) }; created.push(value); return value; } },
