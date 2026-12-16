@@ -7,6 +7,8 @@ import GoogleLocationLink from '../models/GoogleLocationLink.js';
 import { suggestionBlockReason } from '../services/reviewReplyEligibilityService.js';
 import { enqueueReviewDraftBackfill, linkedReviewLocation } from '../services/reviewReplyBackfillService.js';
 import AutomaticReviewPublishingOperation from '../models/AutomaticReviewPublishingOperation.js';
+import AutomaticReviewReplyProcessing from '../models/AutomaticReviewReplyProcessing.js';
+import { classifyPublishingFailures } from '../services/reviewPublishingStatusService.js';
 
 const safe = (doc) => ({
   workspace: doc.workspace, reviewReplyMode: doc.reviewReplyMode, automaticRepliesEnabled: doc.automaticRepliesEnabled,
@@ -38,8 +40,26 @@ export function createAISettingsController() {
     publishingStatus: async (req, res) => {
       const id = workspace(req);
       if (!id || !mongoose.isObjectIdOrHexString(id)) return res.status(404).json({ error: 'Active workspace is required.', code: 'workspace_required' });
-      const operations = await AutomaticReviewPublishingOperation.find({ workspace: id, status: { $in: ['FAILED', 'UNCERTAIN', 'PUBLISHED'] } }).select('status errorCode updatedAt completedAt').sort('-updatedAt').limit(25).lean();
-      return res.json({ status: operations[0]?.status ?? 'IDLE', failures: operations.filter((item) => item.status === 'FAILED').length, uncertain: operations.filter((item) => item.status === 'UNCERTAIN').length, recent: operations });
+      const operations = await AutomaticReviewPublishingOperation.find({ workspace: id, status: { $in: ['FAILED', 'UNCERTAIN', 'PUBLISHED'] } }).select('status errorCode providerStatus providerCode updatedAt completedAt workspace accountId locationId reviewId').sort('-updatedAt').limit(25).lean();
+      const failedOperations = operations.filter((item) => item.status === 'FAILED');
+      const scopes = failedOperations.map((item) => ({ workspace: id, accountId: item.accountId, locationId: item.locationId, reviewId: item.reviewId }));
+      const [reviews, processing] = scopes.length ? await Promise.all([
+        GoogleReview.find({ $or: scopes }).select('workspace accountId locationId reviewId reply updateTime lastSyncedAt updatedAt').lean(),
+        AutomaticReviewReplyProcessing.find({ $or: scopes }).select('workspace accountId locationId reviewId status reasonCode updatedAt').lean(),
+      ]) : [[], []];
+      const classification = classifyPublishingFailures({ failedOperations, reviews, processing });
+      const recent = operations.map(({ status, errorCode, updatedAt, completedAt }) => ({ status, errorCode, updatedAt, completedAt }));
+      return res.json({
+        status: operations[0]?.status ?? 'IDLE',
+        failures: classification.historicalFailures,
+        historicalFailures: classification.historicalFailures,
+        recovered: classification.recovered,
+        notFound: classification.notFound,
+        actionableUnresolved: classification.actionableUnresolved,
+        actionableUnresolvedVerified: classification.actionableUnresolvedVerified,
+        uncertain: operations.filter((item) => item.status === 'UNCERTAIN').length,
+        recent,
+      });
     },
     update: async (req, res) => {
       if (req.workspace.role !== 'business_owner') return res.status(403).json({ error: 'Workspace owner access is required.' });
