@@ -30,7 +30,7 @@ export default function ReviewAutomationControls({ settings, onSaved }) {
     <label className="consent-box"><input type="checkbox" checked={settings.reviewReplyMode === 'AUTOMATIC' && settings.automaticRepliesEnabled === true} disabled={saving} onChange={(e) => update(e.target.checked ? { reviewReplyMode: 'AUTOMATIC', automaticRepliesEnabled: true, consent: true } : { reviewReplyMode: 'SUGGESTIONS_ONLY', automaticRepliesEnabled: false })} /><span>Automatic Replies <small>Publishes only eligible replies after explicit consent. The server flag must also be enabled.</small></span></label>
     <p className="field-help">Status: {modeState.badge}{settings.consentStatus === 'GRANTED' && settings.consentVersion ? ` · Consent ${settings.consentVersion}` : ' · Consent not valid'}{publishing && ` · Latest operation: ${publishing.status.toLowerCase()}`}</p>
     {modeState.warning && <p role="alert" className="ai-settings-alert">{modeState.warning}</p>}
-    {publishing?.failures > 0 && <p role="alert" className="ai-settings-alert">{publishing.failures} publishing failure{publishing.failures === 1 ? '' : 's'} need review.</p>}
+    {publishing?.failures > 0 && <p role="alert" className="ai-settings-alert">{publishing.failures} historical publishing failure{publishing.failures === 1 ? '' : 's'}.</p>}
     {publishing?.uncertain > 0 && <p role="alert" className="ai-settings-alert">{publishing.uncertain} uncertain publishing operation{publishing.uncertain === 1 ? '' : 's'} require reconciliation.</p>}
     {message && <p role="status" className="ai-settings-success">{message}</p>}{error && <p role="alert" className="ai-settings-alert">{error}</p>}
   </section>;
