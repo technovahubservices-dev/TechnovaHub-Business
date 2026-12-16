@@ -51,18 +51,12 @@ GOOGLE_CLIENT_ID
 GOOGLE_CLIENT_SECRET
 GOOGLE_REDIRECT_URI=https://<api-host>/api/google/callback
 GOOGLE_TOKEN_ENCRYPTION_KEY
-PUBLIC_API_URL=https://<api-host>
-GOOGLE_POST_MEDIA_PROXY_SECRET=<random-32-byte-secret>
 GEMINI_API_KEY
 GEMINI_MODEL=gemini-3.5-flash-lite
-# Direct Posts composer uploads. Mount MEDIA_STORAGE_DIR on a verified Render
-# Persistent Disk; this filesystem adapter is single-instance only and does not
-# support horizontally scaled API instances. MEDIA_PUBLIC_BASE_URL must be the
-# public HTTPS API origin. MEDIA_SIGNING_SECRET signs image URLs and must be at
-# least 32 random characters.
-MEDIA_STORAGE_DIR=/var/data/technovahub-media
-MEDIA_PUBLIC_BASE_URL=https://<api-host>
-MEDIA_SIGNING_SECRET=<random-32-byte-secret>
+# Direct Posts composer uploads use the connected Google Drive account. The API
+# origin must be public HTTPS so Google can fetch the signed media proxy URL.
+PUBLIC_API_URL=https://<api-host>
+GOOGLE_POST_MEDIA_PROXY_SECRET=<random-32-byte-secret>
 # Signed URLs must outlive the longest allowed scheduled post. Defaults to one
 # year and is bounded between 300 and 31536000 seconds.
 MEDIA_URL_TTL_SECONDS=31536000

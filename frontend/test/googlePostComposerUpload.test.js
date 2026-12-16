@@ -9,6 +9,9 @@ test('Google Post composer uploads local images and uses the returned public URL
   assert.match(source, /Uploading image/);
   assert.match(source, /Wait for the image upload to finish/);
   assert.doesNotMatch(source, /readAsDataURL/);
+  assert.match(source, /connectionId: selectedConnectionId/);
+  assert.match(source, /accountId: target\.account\.id/);
+  assert.match(source, /locationId: target\.location\.id/);
 });
 
 test('Google Post composer supports safe image replacement and removal', () => {

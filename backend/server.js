@@ -39,7 +39,6 @@ import createGooglePostSchedulingRoutes from './routes/googlePostSchedulingRoute
 import createGooglePostOneTimeScheduleRoutes from './routes/googlePostOneTimeScheduleRoutes.js';
 import createGoogleDriveMediaRoutes from './routes/googleDriveMediaRoutes.js';
 import { ensureGooglePostGenerationIndexes } from './services/googlePostGenerationService.js';
-import { validateMediaSigningSecret, validateMediaStorageConfig } from './services/mediaStorage.js';
 
 installProcessStreamGuards();
 
@@ -78,8 +77,6 @@ let shuttingDown = false;
 
 async function start() {
   const { mongoUri, port, clientOrigin, jwtConfig, googleConfig, aiConfig } = readConfig();
-  validateMediaSigningSecret();
-  validateMediaStorageConfig();
 
   app.use(helmet());
   // Render terminates TLS and forwards one client request through its proxy.
@@ -118,7 +115,7 @@ async function start() {
   app.use('/api/google-profile-onboarding', createGoogleProfileOnboardingRoutes(jwtConfig, googleConfig));
   app.use('/api/checklist', createChecklistRoutes(jwtConfig));
   app.use('/api/restaurant-retail', createRestaurantRetailRoutes(jwtConfig));
-  app.use('/api/media', createMediaRoutes(jwtConfig));
+  app.use('/api/media', createMediaRoutes(jwtConfig, googleConfig));
   app.use('/api/notifications', createNotificationRoutes(jwtConfig));
   app.use('/api/review-replies', createReviewReplyRoutes(jwtConfig, googleConfig));
   app.use('/api/ai', createAiRoutes(jwtConfig, aiConfig));

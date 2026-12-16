@@ -51,6 +51,7 @@ export default function GooglePostComposer({ draft, post, day, target, setTarget
   const [uploading, setUploading] = useState(false);
   const [uploadProgress, setUploadProgress] = useState(0);
   const [uploadedImageUrl, setUploadedImageUrl] = useState('');
+  const [uploadedMediaId, setUploadedMediaId] = useState('');
   const uploadSequence = useRef(0);
   const previewUrls = useRef(new Set());
   const [linked, setLinked] = useState('');
@@ -99,16 +100,19 @@ export default function GooglePostComposer({ draft, post, day, target, setTarget
     const sequence = ++uploadSequence.current;
     if (form.image?.startsWith('blob:')) URL.revokeObjectURL(form.image);
     const previousUploadedUrl = uploadedImageUrl;
+    const previousUploadedId = uploadedMediaId;
+    if (previousUploadedId) mediaApi.remove(previousUploadedId).catch(() => {});
     if (previousUploadedUrl) setForm((current) => ({ ...current, media: current.media.split(/\r?\n/).filter((value) => value.trim() !== previousUploadedUrl).join('\n') }));
-    setUploadedImageUrl('');
+    setUploadedImageUrl(''); setUploadedMediaId('');
     const previewUrl = URL.createObjectURL(file);
     previewUrls.current.add(previewUrl);
     setForm((current) => ({ ...current, image: previewUrl }));
     setUploading(true);
     setUploadProgress(0);
     setReading(true);
-    mediaApi.upload(file, (progress) => { if (uploadSequence.current === sequence && progress.total) setUploadProgress(Math.round(progress.loaded * 100 / progress.total)); })
-      .then(({ media: uploadedMedia }) => { if (uploadSequence.current !== sequence) return; setUploadedImageUrl(uploadedMedia.url); setForm((current) => ({ ...current, media: [current.media, uploadedMedia.url].filter(Boolean).join('\n'), image: previewUrl })); setError(null); })
+    if (!complete || !selectedConnectionId) { setForm((current) => ({ ...current, image: '' })); URL.revokeObjectURL(previewUrl); setError({ text: 'Select a connected Google location before uploading an image.' }); setUploading(false); setReading(false); return; }
+    mediaApi.upload(file, (progress) => { if (uploadSequence.current === sequence && progress.total) setUploadProgress(Math.round(progress.loaded * 100 / progress.total)); }, { businessId: target.business.id, connectionId: selectedConnectionId, accountId: target.account.id, locationId: target.location.id })
+      .then(({ media: uploadedMedia }) => { if (uploadSequence.current !== sequence) return; setUploadedImageUrl(uploadedMedia.url); setUploadedMediaId(uploadedMedia._id || ''); setForm((current) => ({ ...current, media: [current.media, uploadedMedia.url].filter(Boolean).join('\n'), image: previewUrl })); setError(null); })
       .catch((failure) => { if (uploadSequence.current === sequence) { setForm((current) => ({ ...current, image: '' })); setError({ text: apiMessage(failure, 'Unable to upload the image.') }); } })
       .finally(() => { if (uploadSequence.current === sequence) { setUploading(false); setReading(false); setUploadProgress(0); } });
   }
@@ -121,7 +125,8 @@ export default function GooglePostComposer({ draft, post, day, target, setTarget
       URL.revokeObjectURL(blobPreview);
       previewUrls.current.delete(blobPreview);
     }
-    setUploadedImageUrl('');
+    if (uploadedMediaId) mediaApi.remove(uploadedMediaId).catch(() => {});
+    setUploadedImageUrl(''); setUploadedMediaId('');
     setUploading(false);
     setReading(false);
     setUploadProgress(0);

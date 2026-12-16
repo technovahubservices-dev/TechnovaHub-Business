@@ -30,7 +30,6 @@ import { recoverStaleGooglePostOperations, startGooglePostRecoveryScheduler, dis
 import { reconcileGooglePostOperation } from './services/googlePostReconciliationService.js';
 import { googlePostSchedulerIntervalMs, runWeeklyGooglePostGeneration, startGooglePostGenerationScheduler } from './services/googlePostGenerationScheduler.js';
 import { runOneTimeGooglePostScheduleRecovery, startOneTimeGooglePostScheduleScheduler } from './services/googlePostOneTimeScheduleService.js';
-import { validateMediaSigningSecret } from './services/mediaStorage.js';
 import { startManagementTaskScheduler } from './services/managementTaskScheduler.js';
 import { installProcessStreamGuards } from './services/processStreamGuard.js';
 import { createMonthlyAnalyticsReportService, MONTHLY_REPORT_JOB } from './services/monthlyAnalyticsReportService.js';
@@ -139,7 +138,6 @@ if (!redis) {
 } else {
   const run = async () => {
     console.info('Worker starting', { queue: queueName, redisConfigured: true });
-    validateMediaSigningSecret();
     await connectDatabase(process.env.MONGODB_URI);
     await ensureGooglePostGenerationIndexes();
     await Promise.all([ReviewProcessingClaim.init(), ReviewReplyDraft.init()]);

@@ -127,11 +127,13 @@ export const googlePostAutomationApi = {
 };
 
 export const mediaApi = {
-  upload: async (file, onUploadProgress) => {
+  upload: async (file, onUploadProgress, scope = {}) => {
     const form = new FormData();
+    Object.entries(scope).forEach(([key, value]) => { if (value) form.append(key, value); });
     form.append('file', file);
     return (await api.post('/media', form, { onUploadProgress, timeout: 90000 })).data;
   },
+  remove: async (id) => api.delete(`/media/${id}`),
 };
 
 export const catalogApi = {
