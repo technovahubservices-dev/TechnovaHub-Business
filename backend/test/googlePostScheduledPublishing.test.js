@@ -119,6 +119,25 @@ test('automatic publication sends the Google-required mediaFormat for each image
   assert.deepEqual(payload.media, [{ mediaFormat: 'PHOTO', sourceUrl: 'https://example.test/draft.jpg' }]);
 });
 
+test('scheduled EVENT publication includes its persisted event payload', async (t) => {
+  fixtures(t, { draftOverrides: { topicType: 'EVENT', event: { title: 'Open day', start: '2027-01-20T10:00', end: '2027-01-20T12:00' }, callToAction: { actionType: 'LEARN_MORE', url: 'https://example.test/details' } } });
+  let payload;
+  const result = await runPublish({ operationId, workspaceId: workspace, expectedVersion: 4, now, connectionService: connectionService(), posts: { create: async (_token, _parent, data) => { payload = data; return { name: 'event-post' }; } } });
+  assert.equal(result.status, 'PUBLISHED');
+  assert.equal(payload.event.title, 'Open day');
+  assert.deepEqual(payload.event.schedule.startTime, { hours: 10, minutes: 0 });
+  assert.deepEqual(payload.callToAction, { actionType: 'LEARN_MORE', url: 'https://example.test/details' });
+});
+
+test('scheduled OFFER publication includes its persisted offer payload', async (t) => {
+  fixtures(t, { draftOverrides: { topicType: 'OFFER', event: { title: 'Offer period', start: '2027-01-20', end: '2027-01-22' }, offer: { couponCode: 'SAVE10', redeemOnlineUrl: 'https://example.test/redeem', termsConditions: 'Terms apply' } } });
+  let payload;
+  const result = await runPublish({ operationId, workspaceId: workspace, expectedVersion: 4, now, connectionService: connectionService(), posts: { create: async (_token, _parent, data) => { payload = data; return { name: 'offer-post' }; } } });
+  assert.equal(result.status, 'PUBLISHED');
+  assert.equal(payload.offer.couponCode, 'SAVE10');
+  assert.equal(payload.event.title, 'Offer period');
+});
+
 test('Google INVALID_ARGUMENT diagnostics preserve safe field violations', () => {
   const diagnostics = normalizeGooglePostProviderError({
     message: 'Request contains an invalid argument https://signed.example/token',

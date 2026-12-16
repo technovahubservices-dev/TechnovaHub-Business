@@ -97,6 +97,21 @@ export function readPostPayload(body, editing = false) {
   }
 }
 
+// Scheduled drafts persist the editor's structured fields and are validated
+// again immediately before publication, using the same Google contract as
+// immediate publishing.
+export function readStoredDraftPayload(draft) {
+  return readPostPayload({
+    confirmed: true,
+    topicType: draft?.topicType,
+    summary: draft?.content,
+    media: draft?.media ?? [],
+    ...(draft?.callToAction !== undefined ? { callToAction: draft.callToAction } : {}),
+    ...(draft?.event !== undefined ? { event: draft.event } : {}),
+    ...(draft?.offer !== undefined ? { offer: draft.offer } : {}),
+  });
+}
+
 export function publicPost(data) {
   const { title, schedule } = data.event ?? {};
   const dateField = (date, time) => {

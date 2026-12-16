@@ -194,7 +194,7 @@ export default function GooglePostComposer({ draft, post, day, target, setTarget
       if (settings?.automaticPostsEnabled !== true || settings?.postMode !== 'AUTOMATIC' || settings?.consentStatus !== 'GRANTED' || settings?.consentVersion !== 'v1' || !consentAt || !Number.isFinite(consentAt.getTime()) || consentAt > new Date() || settings?.consentRevokedAt) throw Object.assign(new Error('Enable Automatic Publishing and record valid consent before scheduling a Google post.'), { response: { data: { code: 'automatic_consent_required' } } });
       const accountId = googleId(target.account);
       const locationId = googleId(target.location);
-      const payload = { businessId: target.business.id, connectionId: selectedConnectionId, accountId, locationId, title, content: form.content, topicType: form.topicType, media, suggestedCta: form.action || null, scheduledAt: form.planned, scheduledTimezone: 'Asia/Kolkata' };
+      const payload = { businessId: target.business.id, connectionId: selectedConnectionId, accountId, locationId, title, content: form.content, topicType: form.topicType, media, suggestedCta: form.action || null, callToAction: form.action ? { actionType: form.action, ...(form.action !== 'CALL' ? { url: form.actionUrl } : {}) } : null, ...(hasEvent ? { event: { title: form.eventTitle, start: form.start, end: form.end } } : {}), ...(isOffer ? { offer: { couponCode: form.couponCode, redeemOnlineUrl: form.redeemOnlineUrl, termsConditions: form.termsConditions } } : {}), scheduledAt: form.planned, scheduledTimezone: 'Asia/Kolkata' };
       const created = draft?._id
         ? await googlePostAutomationApi.updateDraft(draft._id, payload)
         : await googlePostAutomationApi.createDraft(payload);

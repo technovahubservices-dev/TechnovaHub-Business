@@ -10,6 +10,7 @@ import { classifyGooglePostFailure, retryBackoff } from './googlePostRetryPolicy
 import { enqueueGooglePostPublicationRetry, enqueueGooglePostPublicationReconciliation } from './jobQueue.js';
 import { notifySafely } from './notificationService.js';
 import GooglePostOneTimeSchedule from '../models/GooglePostOneTimeSchedule.js';
+import { readStoredDraftPayload } from './googlePostPayload.js';
 const parent=(a,l)=>`accounts/${a}/locations/${l}`;
 const postMedia = (sourceUrl) => ({ mediaFormat: 'PHOTO', sourceUrl });
 const safeProviderText = (value) => String(value ?? '').replace(/https?:\/\/[^\s"']+/gi, '[url]').replace(/bearer\s+[^\s]+/ig, 'Bearer [redacted]').slice(0, 240);
@@ -139,9 +140,11 @@ export async function publishGooglePostOperation({
     // Manual creation and scheduled publication share the same Google Local
     // Posts client call: the worker only supplies persisted draft content and
     // the workspace-owned target to `posts.create`.
+    const storedPayload = readStoredDraftPayload(draft);
+    if (storedPayload.error) throw Object.assign(new Error(storedPayload.error), { code: 'invalid_persisted_post' });
     const response = await connectionService.withAccessToken(
       connection.user,
-      (token) => posts.create(token, parent(op.accountId, op.locationId), { languageCode: 'en', topicType: draft.topicType, summary: draft.content, media: [...(draft.media ?? []).map((source) => postMedia(source)), ...(reservedMedia ? [postMedia(mediaService.publishSource(reservedMedia))] : [])] }),
+      (token) => posts.create(token, parent(op.accountId, op.locationId), { ...storedPayload.post, media: [...(storedPayload.post.media ?? []), ...(reservedMedia ? [postMedia(mediaService.publishSource(reservedMedia))] : [])] }),
       { workspace: workspaceId, connectionId: String(op.googleConnection) },
     );
     // withAccessToken deliberately wraps provider results as { data } and

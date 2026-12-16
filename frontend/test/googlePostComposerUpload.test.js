@@ -34,6 +34,9 @@ test('Google Post composer separates immediate publishing from queued scheduling
   assert.match(source, /const accountId = googleId\(target\.account\)/);
   assert.match(source, /const locationId = googleId\(target\.location\)/);
   assert.match(source, /accountId, locationId, title/);
+  assert.match(source, /callToAction: form\.action/);
+  assert.match(source, /event: \{ title: form\.eventTitle/);
+  assert.match(source, /offer: \{ couponCode: form\.couponCode/);
   assert.match(source, /future date\. Use/);
   assert.match(source, /form\.content \|\| 'The post description will appear here\.'/);
   assert.match(source, /uploadedImageUrl \|\| form\.image/);

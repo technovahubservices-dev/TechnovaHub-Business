@@ -6,9 +6,21 @@ import { createGooglePostDraftController } from '../controllers/googlePostDraftC
 const workspace = new mongoose.Types.ObjectId();
 const connection = new mongoose.Types.ObjectId();
 const user = new mongoose.Types.ObjectId();
-const request = (scheduledAt) => ({
-  body: { businessId: workspace, connectionId: connection, accountId: 'account-1', locationId: 'location-1', title: 'Scheduled post', content: 'Hello from the composer', topicType: 'STANDARD', media: ['https://cdn.example.test/image.jpg'], scheduledAt, scheduledTimezone: 'Asia/Kolkata' },
+const request = (scheduledAt, overrides = {}) => ({
+  body: { businessId: workspace, connectionId: connection, accountId: 'account-1', locationId: 'location-1', title: 'Scheduled post', content: 'Hello from the composer', topicType: 'STANDARD', media: ['https://cdn.example.test/image.jpg'], scheduledAt, scheduledTimezone: 'Asia/Kolkata', ...overrides },
   query: {}, tenant: { businessId: workspace }, user: { _id: user },
+});
+
+test('scheduled EVENT draft persists validated CTA and event fields', async () => {
+  let created;
+  const draftModel = { create: async (value) => { created = value; return { _id: 'draft-event', ...value }; } };
+  const out = response();
+  await createGooglePostDraftController(null, { resolveScope: async () => true, draftModel }).create(request('2027-01-15T13:00', {
+    topicType: 'EVENT', media: [], event: { title: 'Open day', start: '2027-01-20T10:00', end: '2027-01-20T12:00' }, callToAction: { actionType: 'LEARN_MORE', url: 'https://example.test/details' },
+  }), out);
+  assert.equal(out.statusCode, 201);
+  assert.deepEqual(created.event, { title: 'Open day', start: '2027-01-20T10:00', end: '2027-01-20T12:00' });
+  assert.deepEqual(created.callToAction, { actionType: 'LEARN_MORE', url: 'https://example.test/details' });
 });
 const response = () => ({ statusCode: 200, value: null, status(code) { this.statusCode = code; return this; }, json(value) { this.value = value; return this; } });
 
