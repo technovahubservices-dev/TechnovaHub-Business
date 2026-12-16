@@ -8,6 +8,22 @@ test('stored STANDARD drafts produce the same minimal Local Post payload', () =>
   assert.deepEqual(result.post, { summary: 'Hello', languageCode: 'en', topicType: 'STANDARD', media: [] });
 });
 
+test('stored STANDARD drafts preserve valid short summaries and deduplicate only identical media URLs', () => {
+  const first = 'https://example.test/image.jpg';
+  const second = 'https://example.test/second.jpg';
+  const result = readStoredDraftPayload({ topicType: 'STANDARD', content: 'Four', media: [first, first, second] });
+  assert.equal(result.error, undefined);
+  assert.deepEqual(result.post, {
+    summary: 'Four',
+    languageCode: 'en',
+    topicType: 'STANDARD',
+    media: [
+      { mediaFormat: 'PHOTO', sourceUrl: first },
+      { mediaFormat: 'PHOTO', sourceUrl: second },
+    ],
+  });
+});
+
 test('stored EVENT drafts preserve the required event schedule', () => {
   const result = readStoredDraftPayload({
     topicType: 'EVENT', content: 'Join us', media: [],

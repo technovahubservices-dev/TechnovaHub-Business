@@ -46,6 +46,7 @@ function fixtures(t, { consent = {}, draftOverrides = {}, claim = true } = {}) {
     topicType: 'STANDARD',
     content: 'A scheduled test draft',
     media: [],
+    aiGenerated: true,
     ...draftOverrides,
   };
   const settings = {
@@ -108,6 +109,23 @@ test('scheduled worker publication invokes the same Google Local Posts create cl
   assert.equal(scopes.draft.locationId, 'location-456');
 });
 
+test('scheduled worker preserves one Calendar-selected image through execution', async (t) => {
+  const selected = 'https://api.example.test/proxy/calendar-image';
+  const { updates, draftUpdates } = fixtures(t, { consent: { imageAutomationEnabled: true }, draftOverrides: { aiGenerated: false, media: [selected] } });
+  t.mock.method(GooglePostPublicationOperation, 'findOne', () => query({ status: 'QUEUED', version: 4 }));
+  const calls = [];
+  const result = await executeGooglePostPublicationJob({
+    job: { data: { scheduledActionId: 'scheduled-action-calendar', workspace, operationVersion: 4 } },
+    action: { _id: 'scheduled-action-calendar', workspace, resourceId: operationId, actionType: 'GOOGLE_POST_PUBLICATION', operationVersion: 4 },
+    connectionService: connectionService(),
+    publish: (args) => runPublish({ ...args, now, posts: { create: async (...apiArgs) => { calls.push(apiArgs); return { name: 'calendar-worker-post' }; } } }),
+  });
+  assert.equal(result.status, 'PUBLISHED');
+  assert.deepEqual(calls[0][2].media, [{ mediaFormat: 'PHOTO', sourceUrl: selected }]);
+  assert.ok(updates.some(({ update }) => update.$set?.status === 'PUBLISHED'));
+  assert.ok(draftUpdates.some(({ update }) => update.$set?.status === 'PUBLISHED'));
+});
+
 test('automatic publication sends the Google-required mediaFormat for each image', async (t) => {
   fixtures(t, { draftOverrides: { media: ['https://example.test/draft.jpg'] } });
   let payload;
@@ -117,6 +135,73 @@ test('automatic publication sends the Google-required mediaFormat for each image
   });
   assert.equal(result.status, 'PUBLISHED');
   assert.deepEqual(payload.media, [{ mediaFormat: 'PHOTO', sourceUrl: 'https://example.test/draft.jpg' }]);
+});
+
+test('Calendar drafts with zero selected images do not receive an automatic Drive image', async (t) => {
+  fixtures(t, { consent: { imageAutomationEnabled: true }, draftOverrides: { aiGenerated: false, media: [] } });
+  let reserved = 0;
+  let payload;
+  const result = await runPublish({
+    operationId, workspaceId: workspace, expectedVersion: 4, now, connectionService: connectionService(),
+    mediaService: { reserve: async () => { reserved += 1; return { _id: 'unexpected' }; }, publishSource: () => 'https://api.example.test/proxy/unexpected' },
+    posts: { create: async (_token, _parent, data) => { payload = data; return { name: 'calendar-no-media' }; } },
+  });
+  assert.equal(result.status, 'PUBLISHED');
+  assert.equal(reserved, 0);
+  assert.deepEqual(payload.media, []);
+});
+
+test('Calendar drafts preserve one selected image and two distinct selected images', async (t) => {
+  const first = 'https://api.example.test/proxy/image-1';
+  const second = 'https://api.example.test/proxy/image-2';
+  for (const media of [[first], [first, second]]) {
+    fixtures(t, { consent: { imageAutomationEnabled: true }, draftOverrides: { aiGenerated: false, media } });
+    let reserved = 0;
+    let payload;
+    const result = await runPublish({
+      operationId, workspaceId: workspace, expectedVersion: 4, now, connectionService: connectionService(),
+      mediaService: { reserve: async () => { reserved += 1; return { _id: 'unexpected' }; }, publishSource: () => 'https://api.example.test/proxy/unexpected' },
+      posts: { create: async (_token, _parent, data) => { payload = data; return { name: `calendar-${media.length}-media` }; } },
+    });
+    assert.equal(result.status, 'PUBLISHED');
+    assert.equal(reserved, 0);
+    assert.equal(payload.media.length, media.length);
+    assert.deepEqual(payload.media.map((item) => item.sourceUrl), media);
+  }
+});
+
+test('Calendar duplicate media references collapse without removing distinct images', async (t) => {
+  const first = 'https://api.example.test/proxy/image-1';
+  const second = 'https://api.example.test/proxy/image-2';
+  fixtures(t, { consent: { imageAutomationEnabled: true }, draftOverrides: { aiGenerated: false, media: [first, first, second] } });
+  let payload;
+  const result = await runPublish({
+    operationId, workspaceId: workspace, expectedVersion: 4, now, connectionService: connectionService(),
+    mediaService: { reserve: async () => assert.fail('Calendar media must not reserve a rotating image'), publishSource: () => '' },
+    posts: { create: async (_token, _parent, data) => { payload = data; return { name: 'calendar-deduplicated-media' }; } },
+  });
+  assert.equal(result.status, 'PUBLISHED');
+  assert.deepEqual(payload.media.map((item) => item.sourceUrl), [first, second]);
+});
+
+test('automatic image publishing still reserves exactly one Drive image for an AI draft', async (t) => {
+  fixtures(t, { consent: { imageAutomationEnabled: true }, draftOverrides: { aiGenerated: true, media: [] } });
+  let reserved = 0;
+  let consumed = 0;
+  let payload;
+  const result = await runPublish({
+    operationId, workspaceId: workspace, expectedVersion: 4, now, connectionService: connectionService(),
+    mediaService: {
+      reserve: async () => { reserved += 1; return { _id: 'media-1' }; },
+      publishSource: () => 'https://api.example.test/proxy/automatic-image',
+      consume: async () => { consumed += 1; },
+    },
+    posts: { create: async (_token, _parent, data) => { payload = data; return { name: 'automatic-media' }; } },
+  });
+  assert.equal(result.status, 'PUBLISHED');
+  assert.equal(reserved, 1);
+  assert.equal(consumed, 1);
+  assert.deepEqual(payload.media, [{ mediaFormat: 'PHOTO', sourceUrl: 'https://api.example.test/proxy/automatic-image' }]);
 });
 
 test('scheduled EVENT publication includes its persisted event payload', async (t) => {

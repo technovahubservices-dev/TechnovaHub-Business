@@ -13,6 +13,11 @@ import GooglePostOneTimeSchedule from '../models/GooglePostOneTimeSchedule.js';
 import { readStoredDraftPayload } from './googlePostPayload.js';
 const parent=(a,l)=>`accounts/${a}/locations/${l}`;
 const postMedia = (sourceUrl) => ({ mediaFormat: 'PHOTO', sourceUrl });
+export function shouldReserveAutomatedMedia({ settings, draft } = {}) {
+  return settings?.imageAutomationEnabled === true
+    && draft?.aiGenerated === true
+    && (!Array.isArray(draft.media) || draft.media.length === 0);
+}
 const payloadDiagnostics = (draft, mediaCount) => ({
   topicType: draft?.topicType,
   summaryLength: typeof draft?.content === 'string' ? draft.content.length : 0,
@@ -132,7 +137,7 @@ export async function publishGooglePostOperation({
     return { status: 'PUBLISHED', reasonCode: 'already_published' };
   }
   let reservedMedia = null;
-  if (settings.imageAutomationEnabled === true) {
+  if (shouldReserveAutomatedMedia({ settings, draft })) {
     if (!mediaService?.reserve || !mediaService?.publishSource) {
       await GooglePostPublicationOperation.updateOne({ _id: op._id, status: 'PUBLISHING', version: expectedVersion }, { $set: { status: 'BLOCKED', errorReason: 'media_service_unavailable' } });
       return { status: 'BLOCKED', reasonCode: 'media_service_unavailable' };
@@ -145,15 +150,19 @@ export async function publishGooglePostOperation({
     }
     await GooglePostPublicationOperation.updateOne({ _id: op._id, status: 'PUBLISHING', version: expectedVersion }, { $set: { mediaAsset: reservedMedia._id } });
   }
+  let providerPayload;
   try {
     // Manual creation and scheduled publication share the same Google Local
     // Posts client call: the worker only supplies persisted draft content and
     // the workspace-owned target to `posts.create`.
     const storedPayload = readStoredDraftPayload(draft);
     if (storedPayload.error) throw Object.assign(new Error(storedPayload.error), { code: 'invalid_persisted_post' });
+    const media = [...(storedPayload.post.media ?? [])];
+    if (reservedMedia) media.push(postMedia(mediaService.publishSource(reservedMedia)));
+    providerPayload = { ...storedPayload.post, media };
     const response = await connectionService.withAccessToken(
       connection.user,
-      (token) => posts.create(token, parent(op.accountId, op.locationId), { ...storedPayload.post, media: [...(storedPayload.post.media ?? []), ...(reservedMedia ? [postMedia(mediaService.publishSource(reservedMedia))] : [])] }),
+      (token) => posts.create(token, parent(op.accountId, op.locationId), providerPayload),
       { workspace: workspaceId, connectionId: String(op.googleConnection) },
     );
     // withAccessToken deliberately wraps provider results as { data } and
@@ -206,7 +215,7 @@ export async function publishGooglePostOperation({
       providerDomain: provider.providerDomain,
       providerDetails: provider.providerDetails,
       fieldViolations: provider.fieldViolations,
-      payload: payloadDiagnostics(draft, (draft.media ?? []).length + (reservedMedia ? 1 : 0)),
+      payload: payloadDiagnostics(draft, providerPayload?.media?.length ?? 0),
     });
     if (policy.retryable && attempt < maxAttempts) {
       const delay = Math.max(Number(policy.retryAfterMs) || 0, retryBackoff(attempt));

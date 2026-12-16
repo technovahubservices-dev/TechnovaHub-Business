@@ -19,6 +19,16 @@ function url(value, protocols, label) {
   return parsed.href;
 }
 
+function mediaItems(images) {
+  const seen = new Set();
+  return images.map((image) => {
+    const sourceUrl = url(image, ['https:'], 'public HTTPS image URL');
+    if (seen.has(sourceUrl)) return null;
+    seen.add(sourceUrl);
+    return { mediaFormat: 'PHOTO', sourceUrl };
+  }).filter(Boolean);
+}
+
 function dateTime(value) {
   const match = typeof value === 'string' && /^(\d{4})-(\d{2})-(\d{2})(?:T(\d{2}):(\d{2}))?$/.exec(value);
   if (!match) throw new PostValidationError('Enter valid event start and end dates.');
@@ -59,7 +69,7 @@ export function readPostPayload(body, editing = false) {
 
     if (body.media !== undefined) {
       if (!Array.isArray(body.media) || body.media.length > 10) throw new PostValidationError('Provide up to 10 public image URLs.');
-      post.media = body.media.map((image) => ({ mediaFormat: 'PHOTO', sourceUrl: url(image, ['https:'], 'public HTTPS image URL') }));
+      post.media = mediaItems(body.media);
       mask.push('media');
     }
     if (!editing && topicType === 'STANDARD' && !summary && !post.media?.length) {
