@@ -156,6 +156,31 @@ test('Google INVALID_ARGUMENT diagnostics preserve safe field violations', () =>
   assert.doesNotMatch(diagnostics.providerMessage, /signed\.example/);
 });
 
+test('Google Local Post failures log scoped sanitized diagnostics without content or media URLs', async (t) => {
+  fixtures(t, { draftOverrides: { content: 'private post content', media: ['https://signed.example.test/private-token'] } });
+  const logs = [];
+  t.mock.method(console, 'warn', (...args) => logs.push(args));
+  const result = await runPublish({
+    operationId, workspaceId: workspace, expectedVersion: 4, now,
+    connectionService: connectionService(),
+    posts: { create: async () => { throw Object.assign(new Error('provider'), { response: { status: 400, data: { error: { status: 'INVALID_ARGUMENT', message: 'Invalid event', details: [{ reason: 'field_invalid', domain: 'googleapis.com', fieldViolations: [{ field: 'event', description: 'event is required' }] }] } } } }); } },
+  });
+  assert.equal(result.status, 'FAILED');
+  const entry = logs.find(([label]) => label === 'Google Post publication provider failure')?.[1];
+  assert.equal(entry.apiVersion, 'v4');
+  assert.equal(entry.method, 'POST');
+  assert.equal(entry.operationId, operationId);
+  assert.equal(entry.draftId, draftId);
+  assert.equal(entry.accountId, 'account-123');
+  assert.equal(entry.locationId, 'location-456');
+  assert.equal(entry.providerStatus, 400);
+  assert.equal(entry.providerCode, 'INVALID_ARGUMENT');
+  assert.deepEqual(entry.fieldViolations, [{ field: 'event', description: 'event is required' }]);
+  assert.equal(entry.payload.summaryLength, 'private post content'.length);
+  assert.equal(entry.payload.mediaCount, 1);
+  assert.doesNotMatch(JSON.stringify(entry), /private post content|signed\.example|private-token/i);
+});
+
 test('invalid publication releases reserved Drive media without consuming it', async (t) => {
   fixtures(t, { consent: { imageAutomationEnabled: true } });
   let released = 0;

@@ -13,6 +13,15 @@ import GooglePostOneTimeSchedule from '../models/GooglePostOneTimeSchedule.js';
 import { readStoredDraftPayload } from './googlePostPayload.js';
 const parent=(a,l)=>`accounts/${a}/locations/${l}`;
 const postMedia = (sourceUrl) => ({ mediaFormat: 'PHOTO', sourceUrl });
+const payloadDiagnostics = (draft, mediaCount) => ({
+  topicType: draft?.topicType,
+  summaryLength: typeof draft?.content === 'string' ? draft.content.length : 0,
+  mediaCount,
+  mediaFormats: mediaCount ? Array.from({ length: mediaCount }, () => 'PHOTO') : [],
+  hasCallToAction: Boolean(draft?.callToAction),
+  hasEvent: Boolean(draft?.event),
+  hasOffer: Boolean(draft?.offer),
+});
 const safeProviderText = (value) => String(value ?? '').replace(/https?:\/\/[^\s"']+/gi, '[url]').replace(/bearer\s+[^\s]+/ig, 'Bearer [redacted]').slice(0, 240);
 const diagnosticHeaders = new Set(['x-request-id', 'x-goog-request-id', 'x-google-gfe-request-trace', 'retry-after', 'date', 'content-type']);
 const readHeader = (headers, name) => {
@@ -179,7 +188,26 @@ export async function publishGooglePostOperation({
     const attempt = Number(op.attemptCount || 1);
     const maxAttempts = 3;
     const metadata = { status: providerStatus, code: providerCode, message: provider.providerMessage, reason: provider.providerReason, domain: provider.providerDomain, details: provider.providerDetails, fieldViolations: provider.fieldViolations, headers: provider.headers, retryAfterMs: policy.retryAfterMs || 0 };
-    console.warn('Google Post publication provider failure', { stage: 'google_local_post_create', operationId: String(op._id), workspace: String(workspaceId), attempt, providerStatus, providerCode, providerMessage: provider.providerMessage, providerReason: provider.providerReason, providerDomain: provider.providerDomain, providerDetails: provider.providerDetails, fieldViolations: provider.fieldViolations });
+    console.warn('Google Post publication provider failure', {
+      stage: 'google_local_post_create',
+      apiVersion: 'v4',
+      method: 'POST',
+      resource: `accounts/${op.accountId}/locations/${op.locationId}/localPosts`,
+      operationId: String(op._id),
+      draftId: String(draft?._id || op.draft),
+      workspace: String(workspaceId),
+      accountId: String(op.accountId),
+      locationId: String(op.locationId),
+      attempt,
+      providerStatus,
+      providerCode,
+      providerMessage: provider.providerMessage,
+      providerReason: provider.providerReason,
+      providerDomain: provider.providerDomain,
+      providerDetails: provider.providerDetails,
+      fieldViolations: provider.fieldViolations,
+      payload: payloadDiagnostics(draft, (draft.media ?? []).length + (reservedMedia ? 1 : 0)),
+    });
     if (policy.retryable && attempt < maxAttempts) {
       const delay = Math.max(Number(policy.retryAfterMs) || 0, retryBackoff(attempt));
       try {
