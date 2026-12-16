@@ -8,7 +8,26 @@ test('SEO analysis detects headings in fetched HTML and labels dynamic-only limi
   assert.equal(withHeading.headings, 1);
   assert.equal(withHeading.findings.some((finding) => finding.code === 'missing_headings'), false);
   const withoutHeading = inspectSeoPage('<title>Home</title><div id="app"></div>', 'https://example.com/');
-  assert.match(withoutHeading.findings.find((finding) => finding.code === 'missing_headings').message, /fetched HTML/i);
+  assert.equal(withoutHeading.findings.find((finding) => finding.code === 'headings_not_evaluated').message, 'JavaScript-rendered headings could not be evaluated from the initial HTML.');
+  assert.equal(withoutHeading.findings.some((finding) => finding.code === 'missing_headings'), false);
+});
+
+test('SEO analysis reports genuinely missing headings and applies the warning penalty', () => {
+  const result = inspectSeoPage('<html><head><title>Home</title><meta name="description" content="A useful page."><link rel="canonical" href="https://example.com/"><script type="application/ld+json">{"@type":"WebSite"}</script></head><body><p>Content</p></body></html>', 'https://example.com/');
+  assert.equal(result.jsLikely, false);
+  assert.equal(result.findings.find((finding) => finding.code === 'missing_headings').severity, 'WARNING');
+  assert.equal(result.score, 88);
+});
+
+test('SEO analysis keeps JavaScript-rendered heading uncertainty visible without reducing the score', () => {
+  const result = inspectSeoPage('<html><head><title>Home</title><meta name="description" content="A useful page."><link rel="canonical" href="https://example.com/"><script type="application/ld+json">{"@type":"WebSite"}</script><script src="/assets/app.js"></script></head><body><div id="root"></div></body></html>', 'https://example.com/');
+  const finding = result.findings.find((item) => item.code === 'headings_not_evaluated');
+  assert.equal(finding.message, 'JavaScript-rendered headings could not be evaluated from the initial HTML.');
+  assert.equal(finding.severity, 'WARNING');
+  assert.equal(result.score, 100);
+  const crawl = analyzeCrawl({ pages: [{ url: new URL('https://example.com/'), status: 200, contentType: 'text/html', text: '<div id="root"></div><script src="/assets/app.js"></script><title>Home</title><meta name="description" content="A useful page."><link rel="canonical" href="https://example.com/"><script type="application/ld+json">{"@type":"WebSite"}</script>', depth: 0 }], brokenLinks: [] });
+  assert.equal(crawl.score, 100);
+  assert.equal(crawl.findings[0].message, 'JavaScript-rendered headings could not be evaluated from the initial HTML.');
 });
 
 test('SEO controller persists crawl metadata and page-level findings', async () => {

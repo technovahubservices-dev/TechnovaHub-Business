@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { GeminiInvalidKeyError, GeminiModelError, GeminiMissingKeyError, GeminiQuotaError, GeminiRateLimitError, GeminiResponseError, GeminiTimeoutError, GEMINI_API_VERSION, createGeminiService, geminiClientOptions } from '../services/geminiService.js';
-import { createAiController } from '../controllers/aiController.js';
+import { createAiController, promptFor } from '../controllers/aiController.js';
 import { readAiConfig } from '../config/ai.js';
 
 const response = () => ({ statusCode: 200, status(n) { this.statusCode = n; return this; }, json(data) { this.data = data; return this; } });
@@ -15,6 +15,35 @@ test('Gemini AI controller validates briefs and returns structured content', asy
   const controller = createAiController({}, { generate: async () => JSON.stringify({ content: 'Visit us this week.', suggestedCta: 'Learn more' }) }).generate;
   const out = response(); await controller(req(brief), out); assert.deepEqual(out.data, { content: 'Visit us this week.', suggestedCta: 'Learn more', contentType: 'Business update', tone: 'Friendly' });
   const invalid = response(); await controller(req({ ...brief, description: '' }), invalid); assert.equal(invalid.statusCode, 400);
+});
+test('manual AI generation uses relevant Analytics keywords only for the authorized selected location', async () => {
+  let prompt;
+  let loaderScope;
+  const controller = createAiController({}, { generate: async (value) => { prompt = value; return JSON.stringify({ content: 'A useful update.', suggestedCta: null }); } }, {
+    resolveScope: async (scope) => scope.workspace === 'workspace-1' && scope.googleConnection === 'connection-1' && scope.accountId === 'account-1' && scope.locationId === 'location-1',
+    keywordContextLoader: async (scope) => { loaderScope = scope; return [{ keyword: 'custom cakes', value: '20' }, { keyword: 'unrelated plumbing', value: '100' }]; },
+  }).generate;
+  const out = response();
+  await controller({ body: { ...brief, description: 'A local bakery offering custom cakes', connectionId: 'connection-1', accountId: 'account-1', locationId: 'location-1' }, user: { _id: 'user-1' }, workspace: { workspace: { _id: 'workspace-1' } } }, out);
+  assert.equal(out.statusCode, 200);
+  assert.deepEqual(loaderScope, { userId: 'user-1', workspace: 'workspace-1', googleConnection: 'connection-1', accountId: 'account-1', locationId: 'location-1', timezone: 'UTC' });
+  assert.match(prompt, /Relevant Google search phrases/);
+  assert.match(prompt, /\["custom cakes"\]/);
+  assert.doesNotMatch(prompt, /unrelated plumbing/);
+});
+test('manual AI generation keeps the original prompt when no Google location context is selected', async () => {
+  let prompt;
+  const controller = createAiController({}, { generate: async (value) => { prompt = value; return JSON.stringify({ content: 'A useful update.', suggestedCta: null }); } }).generate;
+  const out = response(); await controller(req(brief), out);
+  assert.equal(prompt, promptFor(brief));
+});
+test('manual AI generation rejects a selected Google scope that is not linked to the workspace', async () => {
+  let generated = false;
+  const controller = createAiController({}, { generate: async () => { generated = true; return JSON.stringify({ content: 'Unexpected.', suggestedCta: null }); } }, { resolveScope: async () => false, keywordContextLoader: async () => [{ keyword: 'should not load' }] }).generate;
+  const out = response();
+  await controller({ body: { ...brief, connectionId: 'connection-1', accountId: 'account-1', locationId: 'location-1' }, user: { _id: 'user-1' }, workspace: { workspace: { _id: 'workspace-1' } } }, out);
+  assert.equal(out.statusCode, 403);
+  assert.equal(generated, false);
 });
 test('Gemini errors map to safe API responses', async () => {
   for (const [error, status] of [[new GeminiMissingKeyError(), 503], [new GeminiInvalidKeyError(), 502], [new GeminiQuotaError(), 429], [new GeminiRateLimitError(), 429], [new GeminiModelError(), 503], [new GeminiTimeoutError(), 504], [new GeminiResponseError(), 502]]) {

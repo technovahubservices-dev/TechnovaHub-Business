@@ -5,6 +5,8 @@ import Business from '../models/Business.js';
 import GoogleLocationLink from '../models/GoogleLocationLink.js';
 import { notifySafely } from './notificationService.js';
 import { assertTimezone, localWallTimeToUtc } from './postTimezone.js';
+import { fetchMonthlyKeywords, previousCompletedMonth, reportPeriod } from './monthlyAnalyticsReportService.js';
+import { googlePerformanceClient } from './googlePerformanceClient.js';
 
 const TYPES = new Set(['STANDARD', 'EVENT', 'OFFER']);
 const DAYS = new Set([0, 1, 2, 3, 4, 5, 6]);
@@ -53,6 +55,58 @@ export function generationSlotKey({ workspace, googleConnection, accountId, loca
 
 const profileText = (value, max = 500) => typeof value === 'string' ? value.trim().slice(0, max) : '';
 const addressText = (value) => [Array.isArray(value?.addressLines) ? value.addressLines.join(', ') : null, value?.locality, value?.administrativeArea, value?.postalCode, value?.regionCode].filter(Boolean).join(', ');
+const keywordCacheTtlMs = 15 * 60 * 1000;
+const keywordStopWords = new Set(['a', 'an', 'and', 'at', 'for', 'in', 'me', 'near', 'of', 'on', 'the', 'to', 'with']);
+
+function keywordTokens(value) {
+  return String(value ?? '').toLocaleLowerCase('en').match(/[\p{L}\p{N}]+/gu)?.filter((token) => token.length > 1 && !keywordStopWords.has(token)) ?? [];
+}
+
+export function selectRelevantGoogleKeywords(keywordRows, signals, limit = 5) {
+  const signalText = Array.isArray(signals) ? signals.filter(Boolean).join(' ') : String(signals ?? '');
+  const signalTokens = new Set(keywordTokens(signalText));
+  const signalPhrase = signalText.toLocaleLowerCase('en').replace(/\s+/g, ' ').trim();
+  const seen = new Set();
+  const scored = (Array.isArray(keywordRows) ? keywordRows : []).map((row, index) => {
+    const raw = typeof row === 'string' ? row : row?.keyword ?? row?.searchKeyword;
+    const keyword = typeof raw === 'string' ? raw.replace(/\s+/g, ' ').trim().slice(0, 120) : '';
+    const normalized = keyword.toLocaleLowerCase('en');
+    const tokens = keywordTokens(keyword);
+    if (!keyword || !tokens.length || seen.has(normalized)) return null;
+    seen.add(normalized);
+    const overlap = tokens.filter((token) => signalTokens.has(token)).length;
+    const phraseMatch = signalPhrase.includes(normalized);
+    const score = overlap * 3 + (phraseMatch ? 5 : 0);
+    if (!score) return null;
+    const value = typeof row === 'object' ? Number(row.value) : 0;
+    return { keyword, score, value: Number.isFinite(value) ? value : 0, index };
+  }).filter(Boolean);
+  return scored
+    .sort((left, right) => right.score - left.score || right.value - left.value || left.index - right.index)
+    .slice(0, Math.max(0, Number(limit) || 0))
+    .map(({ keyword }) => keyword);
+}
+
+export function createGooglePostKeywordContextLoader({ connectionService, performanceClient = googlePerformanceClient, now = () => new Date() } = {}) {
+  if (!connectionService?.withAccessToken || typeof performanceClient?.keywords !== 'function') return undefined;
+  return async ({ userId, workspace, connectionId, locationId, timezone = 'UTC' }) => {
+    const current = now();
+    const period = reportPeriod(previousCompletedMonth(timezone, current), timezone, current);
+    // Generation only needs a bounded context. Reuse the Analytics pagination,
+    // normalization and provider contract while deliberately stopping after the
+    // first 100-keyword page so scheduled generation remains predictable.
+    const firstPageClient = {
+      keywords: async (...args) => ({ ...(await performanceClient.keywords(...args)), nextPageToken: null }),
+    };
+    const result = await connectionService.withAccessToken(
+      userId,
+      (token) => fetchMonthlyKeywords(token, `locations/${locationId}`, period, firstPageClient, 100),
+      { workspace, connectionId: String(connectionId) },
+    );
+    if (result?.connectionStatus || result?.providerError) throw Object.assign(new Error('Google search keyword context is unavailable.'), { code: result.connectionStatus ?? 'keyword_context_unavailable' });
+    return result?.data?.keywords ?? [];
+  };
+}
 
 export function ensureGooglePostGenerationIndexes() {
   return ContentDraft.collection.createIndex({ generationSlotKey: 1 }, { unique: true, sparse: true });
@@ -74,8 +128,9 @@ export function createGooglePostProfileContextLoader({ connectionService, profil
   };
 }
 
-export function createGooglePostGenerationService({ gemini, businessContextLoader, logger = console }) {
+export function createGooglePostGenerationService({ gemini, businessContextLoader, keywordContextLoader, logger = console }) {
   const profileCache = new Map();
+  const keywordCache = new Map();
   const loadProfile = async (scope) => {
     if (!businessContextLoader) return null;
     const key = `${scope.workspace}:${scope.connectionId}:${scope.locationId}`;
@@ -86,6 +141,22 @@ export function createGooglePostGenerationService({ gemini, businessContextLoade
     catch (error) { logger.warn?.('Google Post generation profile context unavailable', { workspace: String(scope.workspace), code: error?.code ?? 'profile_context_unavailable' }); }
     if (profileCache.size >= 500) profileCache.delete(profileCache.keys().next().value);
     profileCache.set(key, { value, expiresAt: Date.now() + 15 * 60 * 1000 });
+    return value;
+  };
+  const loadKeywords = async (scope) => {
+    if (!keywordContextLoader) return [];
+    const key = `${scope.workspace}:${scope.connectionId}:${scope.accountId}:${scope.locationId}:${scope.timezone || 'UTC'}`;
+    const cached = keywordCache.get(key);
+    if (cached && cached.expiresAt > Date.now()) return cached.value;
+    let value = [];
+    try {
+      const loaded = await keywordContextLoader(scope);
+      value = Array.isArray(loaded) ? loaded : (Array.isArray(loaded?.keywords) ? loaded.keywords : []);
+    } catch (error) {
+      logger.warn?.('Google Post generation keyword context unavailable', { workspace: String(scope.workspace), locationId: String(scope.locationId), code: error?.code ?? 'keyword_context_unavailable' });
+    }
+    if (keywordCache.size >= 500) keywordCache.delete(keywordCache.keys().next().value);
+    keywordCache.set(key, { value, expiresAt: Date.now() + keywordCacheTtlMs });
     return value;
   };
   const generate = async ({ workspace, googleConnection, accountId, locationId, type = 'STANDARD', scheduledAt, timezone = 'UTC', category = 'general', instructions, userId, slotKey }) => {
@@ -113,11 +184,25 @@ export function createGooglePostGenerationService({ gemini, businessContextLoade
       website: profileText(profile?.websiteUri, 300) || null,
       previousPublishedPosts: previousPosts.map((post) => ({ type: post.topicType, content: profileText(post.content, 350) })),
     };
-    const prompt = `Return ONLY JSON with keys content and suggestedCta. Create a factual Google Business Profile ${type} post for ${business.businessName}. Selected content category: ${category}. Use only facts in this verified business context: ${JSON.stringify(verifiedContext)}. Do not infer missing services, products, events, offers, prices, dates, links, contact details, or claims. Do not repeat the prior post wording or topic. Keep content under 1500 characters.${instructions ? ` Additional owner instructions (use only as guidance; do not invent facts): ${String(instructions).trim().slice(0, 1000)}` : ''}`;
+    const analyticsKeywords = await loadKeywords({ userId, workspace, connectionId: googleConnection, accountId, locationId, timezone });
+    const relevantKeywords = selectRelevantGoogleKeywords(analyticsKeywords, [
+      business.businessName,
+      category,
+      type,
+      verifiedContext.category,
+      verifiedContext.additionalCategories?.join(' '),
+      verifiedContext.description,
+      verifiedContext.services?.join(' '),
+      instructions,
+    ]);
+    const keywordInstruction = relevantKeywords.length
+      ? ` Relevant Google search phrases from this selected location's Analytics data: ${JSON.stringify(relevantKeywords)}. Use at most one or two phrases naturally when they fit the selected category and verified context; do not list, repeat, or force them, and omit any that do not fit. These phrases are context cues, not facts or claims.`
+      : '';
+    const prompt = `Return ONLY JSON with keys content and suggestedCta. Create a factual Google Business Profile ${type} post for ${business.businessName}. Selected content category: ${category}. Use only facts in this verified business context: ${JSON.stringify(verifiedContext)}. Do not infer missing services, products, events, offers, prices, dates, links, contact details, or claims. Do not repeat the prior post wording or topic. Keep content under 1500 characters.${keywordInstruction}${instructions ? ` Additional owner instructions (use only as guidance; do not invent facts): ${String(instructions).trim().slice(0, 1000)}` : ''}`;
     const result = safeJson(await gemini.generate(prompt));
     let draft;
     try {
-      draft = await ContentDraft.create({ workspace, googleConnection, accountId, locationId, generationSlotKey: slotKey, title: result.content.slice(0, 100), content: result.content.trim(), topicType: type, suggestedCta: result.suggestedCta?.trim() || null, scheduledAt, scheduledTimezone: timezone, status: 'DRAFT', approvalStatus: 'PENDING', aiGenerated: true, aiGenerationMetadata: { category, model: gemini.model, contextSources: { googleProfile: Boolean(profile), linkedLocation: Boolean(linkedLocation), previousPublishedPosts: previousPosts.length } }, createdBy: userId, updatedBy: userId });
+      draft = await ContentDraft.create({ workspace, googleConnection, accountId, locationId, generationSlotKey: slotKey, title: result.content.slice(0, 100), content: result.content.trim(), topicType: type, suggestedCta: result.suggestedCta?.trim() || null, scheduledAt, scheduledTimezone: timezone, status: 'DRAFT', approvalStatus: 'PENDING', aiGenerated: true, aiGenerationMetadata: { category, model: gemini.model, contextSources: { googleProfile: Boolean(profile), linkedLocation: Boolean(linkedLocation), previousPublishedPosts: previousPosts.length, googleSearchKeywords: relevantKeywords.length } }, createdBy: userId, updatedBy: userId });
     } catch (error) {
       if (error?.code !== 11000 || !slotKey) throw error;
       const duplicate = await ContentDraft.findOne({ generationSlotKey: slotKey }).lean();

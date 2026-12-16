@@ -375,6 +375,102 @@ test('AI generation prompt uses verified Google profile category, description, l
   }
 });
 
+test('Google Post keyword context uses the scoped Analytics location and one bounded page', async () => {
+  const { createGooglePostKeywordContextLoader } = await import('../services/googlePostGenerationService.js');
+  const calls = [];
+  const loader = createGooglePostKeywordContextLoader({
+    now: () => new Date('2026-12-16T00:00:00.000Z'),
+    connectionService: {
+      withAccessToken: async (userId, operation, options) => {
+        assert.equal(userId, 'user-1');
+        assert.deepEqual(options, { workspace: 'workspace-1', connectionId: 'connection-1' });
+        return { data: await operation('scoped-token') };
+      },
+    },
+    performanceClient: {
+      keywords: async (...args) => {
+        calls.push(args);
+        return { searchKeywordsCounts: [{ searchKeyword: 'custom cakes', insightsValue: { value: '12' } }], nextPageToken: 'ignored-after-first-page' };
+      },
+    },
+  });
+  const keywords = await loader({ userId: 'user-1', workspace: 'workspace-1', connectionId: 'connection-1', accountId: 'account-1', locationId: 'location-1', timezone: 'Asia/Kolkata' });
+  assert.deepEqual(keywords, [{ keyword: 'custom cakes', value: '12', threshold: null }]);
+  assert.equal(calls.length, 1);
+  assert.deepEqual(calls[0].slice(0, 4), ['scoped-token', 'locations/location-1', '2026-11-01', '2026-11-30']);
+  assert.equal(calls[0][4].pageSize, 100);
+});
+
+test('manual and automatic Google Post generation use relevant keywords once without stuffing', async () => {
+  const { createGooglePostGenerationService, selectRelevantGoogleKeywords } = await import('../services/googlePostGenerationService.js');
+  const Draft = (await import('../models/ContentDraft.js')).default;
+  const Business = (await import('../models/Business.js')).default;
+  const originalCreate = Draft.create;
+  const originalFindOne = Draft.findOne;
+  const originalBusinessFindById = Business.findById;
+  const prompts = [];
+  let keywordLoads = 0;
+  Draft.create = async (value) => ({ _id: `keyword-draft-${prompts.length}`, ...value });
+  Draft.findOne = () => ({ lean: async () => null });
+  Business.findById = () => ({ select: () => ({ lean: async () => ({ businessName: 'Verified Test Business', owner: 'owner' }) }) });
+  try {
+    assert.deepEqual(
+      selectRelevantGoogleKeywords([
+        { keyword: 'custom cakes', value: '12' },
+        { keyword: 'custom cakes', value: '99' },
+        { keyword: 'bakery near me', value: '8' },
+        { keyword: 'plumbing services', value: '100' },
+      ], ['Bakery', 'Custom cakes']),
+      ['custom cakes', 'bakery near me'],
+    );
+    const service = createGooglePostGenerationService({
+      gemini: { model: 'mock', generate: async (prompt) => { prompts.push(prompt); return JSON.stringify({ content: 'A factual update' }); } },
+      businessContextLoader: async () => ({ title: 'Main location', categories: { primaryCategory: { displayName: 'Bakery' } }, profile: { description: 'Independent bakery serving the neighborhood.' }, serviceItems: [{ freeFormServiceItem: { label: 'Custom cakes' } }] }),
+      keywordContextLoader: async (scope) => { keywordLoads += 1; assert.equal(scope.workspace, 'workspace'); assert.equal(scope.connectionId, 'connection'); assert.equal(scope.locationId, 'location'); return [{ keyword: 'custom cakes', value: '12' }, { keyword: 'bakery near me', value: '8' }, { keyword: 'plumbing services', value: '100' }]; },
+    });
+    await service.generate({ workspace: 'workspace', googleConnection: 'connection', accountId: 'account', locationId: 'location', category: 'seasonal', userId: 'user' });
+    const generated = await service.weekly({ workspace: 'workspace', googleConnection: 'connection', accountId: 'account', locationId: 'location', settings: { postingFrequency: 'WEEKLY', preferredPostingDays: [1], preferredPostingTimes: ['10:00'], timezone: 'UTC', enabledContentCategories: ['seasonal'] }, userId: 'user', now: new Date('2027-01-04T00:00:00.000Z'), leadTimeMs: 24 * 60 * 60 * 1000 });
+    assert.equal(generated.length, 1);
+    assert.equal(prompts.length, 2);
+    assert.equal(keywordLoads, 1);
+    for (const prompt of prompts) {
+      assert.match(prompt, /Relevant Google search phrases/);
+      assert.match(prompt, /\["custom cakes","bakery near me"\]/);
+      assert.doesNotMatch(prompt, /plumbing services/);
+      assert.match(prompt, /at most one or two phrases naturally/i);
+    }
+  } finally {
+    Draft.create = originalCreate;
+    Draft.findOne = originalFindOne;
+    Business.findById = originalBusinessFindById;
+  }
+});
+
+test('unavailable or irrelevant Google keywords preserve the existing generation prompt', async () => {
+  const { createGooglePostGenerationService } = await import('../services/googlePostGenerationService.js');
+  const Draft = (await import('../models/ContentDraft.js')).default;
+  const Business = (await import('../models/Business.js')).default;
+  const originalCreate = Draft.create;
+  const originalBusinessFindById = Business.findById;
+  const prompts = [];
+  Draft.create = async (value) => ({ _id: 'fallback-draft', ...value });
+  Business.findById = () => ({ select: () => ({ lean: async () => ({ businessName: 'Fallback Business', owner: 'owner' }) }) });
+  try {
+    const input = { workspace: 'workspace', googleConnection: 'connection', accountId: 'account', locationId: 'location', type: 'STANDARD', category: 'general', userId: 'user' };
+    const withoutKeywords = createGooglePostGenerationService({ gemini: { model: 'mock', generate: async (prompt) => { prompts.push(prompt); return JSON.stringify({ content: 'A factual update' }); } } });
+    const withIrrelevantKeywords = createGooglePostGenerationService({ gemini: { model: 'mock', generate: async (prompt) => { prompts.push(prompt); return JSON.stringify({ content: 'A factual update' }); } }, keywordContextLoader: async () => [{ keyword: 'unrelated plumbing service', value: '50' }] });
+    const withUnavailableKeywords = createGooglePostGenerationService({ gemini: { model: 'mock', generate: async (prompt) => { prompts.push(prompt); return JSON.stringify({ content: 'A factual update' }); } }, keywordContextLoader: async () => { throw Object.assign(new Error('analytics unavailable'), { code: 'analytics_unavailable' }); }, logger: { warn: () => {} } });
+    await withoutKeywords.generate(input);
+    await withIrrelevantKeywords.generate(input);
+    await withUnavailableKeywords.generate(input);
+    assert.equal(prompts[0], prompts[1]);
+    assert.equal(prompts[1], prompts[2]);
+  } finally {
+    Draft.create = originalCreate;
+    Business.findById = originalBusinessFindById;
+  }
+});
+
 test('generation slot recovery includes late runs before publication and applies lead time in the saved timezone', async () => {
   const { weeklyGenerationSlots } = await import('../services/googlePostGenerationService.js');
   const now = new Date('2027-01-04T11:15:00.000Z'); // 16:45 Asia/Kolkata, after the 16:44 generation threshold

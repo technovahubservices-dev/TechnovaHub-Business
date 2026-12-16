@@ -11,7 +11,7 @@ import { closeJobQueue, getFailedJobDiagnostics, getJobQueue, getJobQueueCounts,
 import { readGoogleConfig } from './config/google.js';
 import { createGoogleConnectionService } from './services/googleConnectionService.js';
 import { googleBusinessProfileClient } from './services/googleBusinessProfileClient.js';
-import { createGooglePostGenerationService, createGooglePostProfileContextLoader, ensureGooglePostGenerationIndexes } from './services/googlePostGenerationService.js';
+import { createGooglePostGenerationService, createGooglePostKeywordContextLoader, createGooglePostProfileContextLoader, ensureGooglePostGenerationIndexes } from './services/googlePostGenerationService.js';
 import { synchronizeLinkedLocation, enqueueDiscoveredReviewSync } from './services/backgroundReviewSyncService.js';
 import GoogleConnection from './models/GoogleConnection.js';
 import ReviewProcessingClaim from './models/ReviewProcessingClaim.js';
@@ -33,6 +33,7 @@ import { runOneTimeGooglePostScheduleRecovery, startOneTimeGooglePostScheduleSch
 import { startManagementTaskScheduler } from './services/managementTaskScheduler.js';
 import { installProcessStreamGuards } from './services/processStreamGuard.js';
 import { createMonthlyAnalyticsReportService, MONTHLY_REPORT_JOB } from './services/monthlyAnalyticsReportService.js';
+import { googlePerformanceClient } from './services/googlePerformanceClient.js';
 import { enqueuePreviousMonthReports, startMonthlyReportScheduler } from './services/monthlyReportScheduler.js';
 import { createGoogleDriveMediaService } from './services/googleDriveMediaService.js';
 
@@ -171,7 +172,7 @@ if (!redis) {
     const monthlyReportScheduler = startMonthlyReportScheduler({ run: () => enqueuePreviousMonthReports({ queue }), logger: console });
     console.info('Monthly analytics report scheduler initialized', { intervalMs: Number(process.env.MONTHLY_REPORT_INTERVAL_MS || 60 * 60 * 1000) });
     const recoverAllGooglePostWorkspaces = createGooglePostRecoveryRunner({ googleConnection, redisClient, recover: (options) => recoverStaleGooglePostOperations({ ...options, queue }) });
-    const generationService = createGooglePostGenerationService({ gemini: ai, businessContextLoader: createGooglePostProfileContextLoader({ connectionService: googleConnection, profileClient: googleBusinessProfileClient }) });
+    const generationService = createGooglePostGenerationService({ gemini: ai, businessContextLoader: createGooglePostProfileContextLoader({ connectionService: googleConnection, profileClient: googleBusinessProfileClient }), keywordContextLoader: createGooglePostKeywordContextLoader({ connectionService: googleConnection, performanceClient: googlePerformanceClient }) });
     const postGenerationIntervalMs = googlePostSchedulerIntervalMs();
     const postSchedulers = initializeGooglePostSchedulers({
       googleConnection,
