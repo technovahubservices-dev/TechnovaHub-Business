@@ -1,4 +1,4 @@
-import { Activity, BarChart3, CalendarDays, CheckSquare, ClipboardCheck, FileText, Image, LayoutDashboard, MapPin, MessageSquare, Package, Settings, SlidersHorizontal, Sparkles, Store } from 'lucide-react';
+import { Activity, BarChart3, CalendarDays, CheckSquare, ClipboardCheck, FileText, Image, LayoutDashboard, MapPin, MessageSquare, Settings, SlidersHorizontal, Sparkles, Store, Wrench } from 'lucide-react';
 
 export const navigation = [
   { group: 'Workspace', items: [
@@ -13,7 +13,7 @@ export const navigation = [
     { label: 'Photos', to: '/photos', icon: Image },
     { label: 'AI Content Studio', to: '/ai-studio', icon: Sparkles },
     { label: 'Calendar', to: '/calendar', icon: CalendarDays },
-    { label: 'Products & services', to: '/catalog', icon: Package },
+    { label: 'Services', to: '/catalog', icon: Wrench },
     { label: 'Restaurant & retail', to: '/restaurant-retail', icon: Store },
   ] },
   { group: 'Preferences', items: [{ label: 'Settings', to: '/settings', icon: Settings }] },
