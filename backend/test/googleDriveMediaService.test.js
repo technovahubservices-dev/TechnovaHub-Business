@@ -122,9 +122,21 @@ test('reserved media receives an expiring signed HTTPS proxy URL', () => {
   } finally { if (old.secret === undefined) delete process.env.GOOGLE_POST_MEDIA_PROXY_SECRET; else process.env.GOOGLE_POST_MEDIA_PROXY_SECRET = old.secret; if (old.origin === undefined) delete process.env.PUBLIC_API_URL; else process.env.PUBLIC_API_URL = old.origin; }
 });
 
+test('proxy URL for a publication scheduled beyond 24 hours remains valid through the scheduled time', () => {
+  const old = { secret: process.env.GOOGLE_POST_MEDIA_PROXY_SECRET, origin: process.env.PUBLIC_API_URL, ttl: process.env.MEDIA_URL_TTL_SECONDS };
+  process.env.GOOGLE_POST_MEDIA_PROXY_SECRET = 'z'.repeat(32); process.env.PUBLIC_API_URL = 'https://api.example.test'; process.env.MEDIA_URL_TTL_SECONDS = String(7 * 24 * 60 * 60);
+  try {
+    const now = Date.parse('2027-01-01T00:00:00.000Z');
+    const service = createGoogleDriveMediaService({ now: () => now, connectionService: { withAccessToken: async () => ({}) }, mediaModel: {} });
+    const scheduledAt = Date.parse('2027-01-03T00:00:00.000Z');
+    const token = service.verifyProxyToken(service.publishSource({ workspace: 'workspace-1', driveFileId: 'file-1', publicationId: 'operation-1', reservationToken: 'reservation-1', reservedAt: new Date(now), scheduledAt: new Date(scheduledAt) }).split('/').pop());
+    assert.ok(token.exp > Math.floor(scheduledAt / 1000));
+  } finally { if (old.secret === undefined) delete process.env.GOOGLE_POST_MEDIA_PROXY_SECRET; else process.env.GOOGLE_POST_MEDIA_PROXY_SECRET = old.secret; if (old.origin === undefined) delete process.env.PUBLIC_API_URL; else process.env.PUBLIC_API_URL = old.origin; if (old.ttl === undefined) delete process.env.MEDIA_URL_TTL_SECONDS; else process.env.MEDIA_URL_TTL_SECONDS = old.ttl; }
+});
+
 test('proxy rejects invalid and expired tokens and streams only reserved workspace media', async () => {
-  const old = { secret: process.env.GOOGLE_POST_MEDIA_PROXY_SECRET, origin: process.env.PUBLIC_API_URL };
-  process.env.GOOGLE_POST_MEDIA_PROXY_SECRET = 'y'.repeat(32); process.env.PUBLIC_API_URL = 'https://api.example.test';
+  const old = { secret: process.env.GOOGLE_POST_MEDIA_PROXY_SECRET, origin: process.env.PUBLIC_API_URL, ttl: process.env.MEDIA_URL_TTL_SECONDS };
+  process.env.GOOGLE_POST_MEDIA_PROXY_SECRET = 'y'.repeat(32); process.env.PUBLIC_API_URL = 'https://api.example.test'; process.env.MEDIA_URL_TTL_SECONDS = '300';
   try {
     let clock = Date.now();
     const media = { workspace: 'workspace-1', driveFileId: 'file-1', publicationId: 'operation-1', reservationToken: 'reservation-1', status: 'RESERVED', googleConnection: 'connection-1', mimeType: 'image/png', reservedAt: new Date(clock) };
@@ -135,9 +147,9 @@ test('proxy rejects invalid and expired tokens and streams only reserved workspa
     const otherWorkspaceToken = service.publishSource({ ...media, workspace: 'workspace-2' }).split('/').pop();
     await assert.rejects(() => service.streamProxy(otherWorkspaceToken), { code: 'drive_proxy_media_unavailable' });
     await assert.rejects(() => service.streamProxy(`${token}tampered`), { code: 'drive_proxy_token_invalid' });
-    clock += 24 * 60 * 60 * 1000 + 1;
+    clock += 300 * 1000 + 1;
     await assert.rejects(() => service.streamProxy(token), { code: 'drive_proxy_token_invalid' });
-  } finally { if (old.secret === undefined) delete process.env.GOOGLE_POST_MEDIA_PROXY_SECRET; else process.env.GOOGLE_POST_MEDIA_PROXY_SECRET = old.secret; if (old.origin === undefined) delete process.env.PUBLIC_API_URL; else process.env.PUBLIC_API_URL = old.origin; }
+  } finally { if (old.secret === undefined) delete process.env.GOOGLE_POST_MEDIA_PROXY_SECRET; else process.env.GOOGLE_POST_MEDIA_PROXY_SECRET = old.secret; if (old.origin === undefined) delete process.env.PUBLIC_API_URL; else process.env.PUBLIC_API_URL = old.origin; if (old.ttl === undefined) delete process.env.MEDIA_URL_TTL_SECONDS; else process.env.MEDIA_URL_TTL_SECONDS = old.ttl; }
 });
 
 test('new media batches require at least ten validated images', async () => {

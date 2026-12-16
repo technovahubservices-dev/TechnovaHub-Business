@@ -112,7 +112,7 @@ export default function GooglePostComposer({ draft, post, day, target, setTarget
     setReading(true);
     if (!complete || !selectedConnectionId) { setForm((current) => ({ ...current, image: '' })); URL.revokeObjectURL(previewUrl); setError({ text: 'Select a connected Google location before uploading an image.' }); setUploading(false); setReading(false); return; }
     mediaApi.upload(file, (progress) => { if (uploadSequence.current === sequence && progress.total) setUploadProgress(Math.round(progress.loaded * 100 / progress.total)); }, { businessId: target.business.id, connectionId: selectedConnectionId, accountId: target.account.id, locationId: target.location.id })
-      .then(({ media: uploadedMedia }) => { if (uploadSequence.current !== sequence) return; setUploadedImageUrl(uploadedMedia.url); setUploadedMediaId(uploadedMedia._id || ''); setForm((current) => ({ ...current, media: [current.media, uploadedMedia.url].filter(Boolean).join('\n'), image: previewUrl })); setError(null); })
+      .then(({ media: uploadedMedia }) => { if (uploadSequence.current !== sequence) return; URL.revokeObjectURL(previewUrl); previewUrls.current.delete(previewUrl); setUploadedImageUrl(uploadedMedia.url); setUploadedMediaId(uploadedMedia._id || ''); setForm((current) => ({ ...current, media: [current.media, uploadedMedia.url].filter(Boolean).join('\n'), image: '' })); setError(null); })
       .catch((failure) => { if (uploadSequence.current === sequence) { setForm((current) => ({ ...current, image: '' })); setError({ text: apiMessage(failure, 'Unable to upload the image.') }); } })
       .finally(() => { if (uploadSequence.current === sequence) { setUploading(false); setReading(false); setUploadProgress(0); } });
   }
@@ -161,6 +161,10 @@ export default function GooglePostComposer({ draft, post, day, target, setTarget
     if (!complete || !connection?.connected) return fail('Select a business, Google account, and location.');
     if ((!post || mediaChanged) && (media.length > 10 || media.some((value) => !imageUrl(value)))) return fail('Enter up to 10 public HTTPS image URLs, one per line.');
     if (uploading) return fail('Wait for the image upload to finish before publishing.');
+    if (!post && form.planned) {
+      const plannedAt = new Date(form.planned);
+      if (Number.isFinite(plannedAt.getTime()) && plannedAt > new Date()) return fail('This post has a future date. Use “Schedule for publishing” instead of immediate publish.');
+    }
     if (form.image && !media.length) return fail('Upload the selected image or remove it before publishing.');
     if (!hasEvent && !form.content.trim() && !media.length) return fail('Add a description or image to the update.');
     if (hasEvent && (!form.eventTitle.trim() || !form.start || !form.end)) return fail('Enter the event or offer title and its start and end dates.');
@@ -168,6 +172,38 @@ export default function GooglePostComposer({ draft, post, day, target, setTarget
     const values = contentValues();
     if (post && !mediaChanged) delete values.media;
     setConfirmation({ values, target });
+  }
+
+  async function scheduleForPublishing() {
+    setError(null);
+    if (post) return setError({ text: 'Edit the existing Google post directly; scheduled editing is not supported.' });
+    if (!complete || !connection?.connected || !selectedConnectionId) return setError({ text: 'Select a connected business, Google account, and location.' });
+    if (uploading) return setError({ text: 'Wait for the image upload to finish before scheduling.' });
+    const plannedAt = new Date(form.planned);
+    if (!form.planned || !Number.isFinite(plannedAt.getTime()) || plannedAt <= new Date()) return setError({ text: 'Choose a future date and time for publishing.' });
+    if (media.length > 10 || media.some((value) => !imageUrl(value))) return setError({ text: 'Enter up to 10 public HTTPS image URLs, one per line.' });
+    if (!hasEvent && !form.content.trim() && !media.length) return setError({ text: 'Add a description or image before scheduling.' });
+    if (hasEvent && (!form.eventTitle.trim() || !form.start || !form.end)) return setError({ text: 'Enter the event or offer title and its start and end dates.' });
+    if (!isOffer && form.action && form.action !== 'CALL' && !form.actionUrl.trim()) return setError({ text: 'Enter a URL for this call to action.' });
+    const title = form.title.trim() || form.eventTitle.trim() || form.content.trim().slice(0, 65);
+    if (!title) return setError({ text: 'Add a draft title, event title, or description.' });
+    setBusy('schedule');
+    try {
+      const { settings } = await googlePostAutomationApi.settings({ businessId: target.business.id, connectionId: selectedConnectionId, accountId: target.account.id, locationId: target.location.id });
+      const consentAt = settings?.consentAcceptedAt ? new Date(settings.consentAcceptedAt) : null;
+      if (settings?.automaticPostsEnabled !== true || settings?.postMode !== 'AUTOMATIC' || settings?.consentStatus !== 'GRANTED' || settings?.consentVersion !== 'v1' || !consentAt || !Number.isFinite(consentAt.getTime()) || consentAt > new Date() || settings?.consentRevokedAt) throw Object.assign(new Error('Enable Automatic Publishing and record valid consent before scheduling a Google post.'), { response: { data: { code: 'automatic_consent_required' } } });
+      const payload = { businessId: target.business.id, connectionId: selectedConnectionId, accountId: target.account.id, locationId: target.location.id, title, content: form.content, topicType: form.topicType, media, suggestedCta: form.action || null, scheduledAt: form.planned, scheduledTimezone: 'Asia/Kolkata' };
+      const created = draft?._id
+        ? await googlePostAutomationApi.updateDraft(draft._id, payload)
+        : await googlePostAutomationApi.createDraft(payload);
+      const serverDraft = created.draft;
+      await googlePostAutomationApi.approveDraft(serverDraft._id, payload);
+      const scheduled = await googlePostAutomationApi.schedule(serverDraft._id, { ...payload, scheduledAt: new Date(serverDraft.scheduledAt).toISOString() });
+      if (scheduled.manualAuthorizationRequired) throw Object.assign(new Error('Automatic Publishing with valid consent is required for scheduled Google posts.'), { response: { data: { code: 'automatic_consent_required' } } });
+      onSaved({ state: 'SCHEDULED', operation: scheduled.operation }, true);
+    } catch (failure) {
+      setError({ text: apiMessage(failure, 'Unable to schedule this Google post.') });
+    } finally { setBusy(''); }
   }
 
   async function publish() {
@@ -224,11 +260,11 @@ export default function GooglePostComposer({ draft, post, day, target, setTarget
           <Field id="media-urls" label="Public image URLs (optional)" hint="Enter one public HTTPS image URL per line."><textarea id="media-urls" rows={3} value={form.media} onChange={(event) => { change('media')(event); setMediaChanged(true); }} /></Field>
           {!post && <>
           <label className="upload-control" htmlFor="post-image"><ImagePlus size={19} />{uploading ? `Uploading image… ${uploadProgress}%` : reading ? 'Reading image…' : 'Choose and upload an image'}<input id="post-image" type="file" accept={imageTypes.join(',')} onChange={chooseImage} disabled={reading || uploading} /></label>
-            <Field id="post-date" label="Local plan date and time" type="datetime-local" value={form.planned} onChange={change('planned')} />
+          <Field id="post-date" label="Schedule date and time (Asia/Kolkata)" type="datetime-local" value={form.planned} onChange={change('planned')} />
           </>}
           <div className="button-row">
             <button className="button button-primary" type="button" onClick={review} disabled={reading || !complete || unconfirmed}>{post ? 'Review changes' : 'Review and publish'}</button>
-            {!post && <><button className="button button-secondary" type="button" onClick={() => saveDraft(false)} disabled={reading}>Save draft</button><button className="button button-quiet" type="button" onClick={() => saveDraft(true)} disabled={reading}><CalendarClock size={17} /> Plan locally</button></>}
+            {!post && <><button className="button button-secondary" type="button" onClick={() => saveDraft(false)} disabled={reading || Boolean(busy)}>Save draft</button><button className="button button-primary" type="button" onClick={scheduleForPublishing} disabled={reading || Boolean(busy)}><CalendarClock size={17} /> Schedule for publishing</button><button className="button button-quiet" type="button" onClick={() => saveDraft(true)} disabled={reading || Boolean(busy)}><CalendarClock size={17} /> Plan locally</button></>}
             {unconfirmed && <button className="button button-secondary" type="button" onClick={onClose}>Check Google posts</button>}
           </div>
         </fieldset>
@@ -238,7 +274,7 @@ export default function GooglePostComposer({ draft, post, day, target, setTarget
         {hasEvent && <h3>{form.eventTitle || (isOffer ? 'Offer title' : 'Event title')}</h3>}
         <p className="preview-text">{form.content || 'The post description will appear here.'}</p>
         {(isOffer || form.action) && <Badge tone="purple">{isOffer ? 'View offer' : postActions[form.action]}</Badge>}
-        {!post && <p className="detail-text">Local plans appear on your calendar. Publishing sends the post to Google immediately for review.</p>}
+        {!post && <p className="detail-text">Use Schedule for publishing for a queued Google post, or Plan locally for a workspace-only calendar note.</p>}
       </section>
     </div>
     {confirmation && <PostConfirmation title={post ? 'Confirm changes to Google post' : 'Publish this Google post?'} action={post ? 'Confirm changes' : 'Confirm publish'} pending={busy === 'publish'} onConfirm={publish} onCancel={() => setConfirmation(null)}>

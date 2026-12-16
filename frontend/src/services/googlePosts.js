@@ -46,7 +46,7 @@ export const postTypes = { STANDARD: 'Standard update', EVENT: 'Event', OFFER: '
 export const postActions = { LEARN_MORE: 'Learn more', BOOK: 'Book', ORDER: 'Order online', SHOP: 'Shop', SIGN_UP: 'Sign up', CALL: 'Call' };
 const postStates = {
   LIVE: ['Live', 'success'], PROCESSING: ['Processing', 'warning'], REJECTED: ['Rejected', 'warning'],
-  SCHEDULED: ['Scheduled on Google', 'purple'], RECURRING: ['Recurring on Google', 'purple'],
+  SCHEDULED: ['Scheduled for publishing', 'purple'], RECURRING: ['Recurring on Google', 'purple'],
 };
 
 export const postState = (value) => postStates[value] ?? ['Status unavailable', 'neutral'];

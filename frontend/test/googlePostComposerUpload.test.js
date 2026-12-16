@@ -23,3 +23,15 @@ test('Google Post composer supports safe image replacement and removal', () => {
   assert.match(source, /uploadSequence/);
   assert.match(source, /mediaApi\.upload/);
 });
+
+test('Google Post composer separates immediate publishing from queued scheduling and keeps preview content scoped', () => {
+  const source = fs.readFileSync(new URL('../src/components/GooglePostComposer.jsx', import.meta.url), 'utf8');
+  assert.match(source, /Schedule for publishing/);
+  assert.match(source, /googlePostAutomationApi\.createDraft/);
+  assert.match(source, /googlePostAutomationApi\.approveDraft/);
+  assert.match(source, /googlePostAutomationApi\.schedule/);
+  assert.match(source, /googlePostAutomationApi\.settings/);
+  assert.match(source, /future date\. Use/);
+  assert.match(source, /form\.content \|\| 'The post description will appear here\.'/);
+  assert.match(source, /uploadedImageUrl \|\| form\.image/);
+});

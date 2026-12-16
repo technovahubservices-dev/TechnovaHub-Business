@@ -3,12 +3,13 @@ import { createReadStream } from 'node:fs';
 import { google } from 'googleapis';
 import GoogleDriveMedia from '../models/GoogleDriveMedia.js';
 import GoogleConnection from '../models/GoogleConnection.js';
+import { mediaProxyExpirySeconds } from './mediaProxyPolicy.js';
 
 export const DRIVE_FOLDER_NAME = 'TechnovaHub Business Post Media';
 export const IMAGE_BATCH_SIZE = 10;
 export const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
 export const SUPPORTED_IMAGE_TYPES = new Set(['image/jpeg', 'image/png', 'image/webp']);
-export const PROXY_TTL_MS = 24 * 60 * 60 * 1000;
+export const PROXY_TTL_MS = 365 * 24 * 60 * 60 * 1000;
 
 const safeError = (error) => String(error?.message || 'Google Drive request failed').replace(/bearer\s+[^\s]+/ig, 'Bearer [redacted]').replace(/https?:\/\/[^\s]+/ig, '[endpoint]').slice(0, 240);
 const responseData = (response) => response?.data !== undefined ? response.data : response;
@@ -115,7 +116,7 @@ export function createGoogleDriveMediaService({ connectionService, mediaModel = 
   }
 
   function signProxyToken(media) {
-    const expiresAt = Math.min(new Date(media.reservedAt || now()).getTime() + PROXY_TTL_MS, now() + PROXY_TTL_MS);
+    const expiresAt = mediaProxyExpirySeconds({ nowMs: now(), scheduledAt: media.scheduledAt }) * 1000;
     const payload = Buffer.from(JSON.stringify({ workspace: String(media.workspace), fileId: String(media.driveFileId), publicationId: String(media.publicationId), reservationToken: String(media.reservationToken), exp: Math.floor(expiresAt / 1000) })).toString('base64url');
     const signature = createHmac('sha256', proxySecret()).update(payload).digest('base64url');
     return `${payload}.${signature}`;

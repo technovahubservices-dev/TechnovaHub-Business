@@ -1,0 +1,33 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import mongoose from 'mongoose';
+import { createGooglePostDraftController } from '../controllers/googlePostDraftController.js';
+
+const workspace = new mongoose.Types.ObjectId();
+const connection = new mongoose.Types.ObjectId();
+const user = new mongoose.Types.ObjectId();
+const request = (scheduledAt) => ({
+  body: { businessId: workspace, connectionId: connection, accountId: 'account-1', locationId: 'location-1', title: 'Scheduled post', content: 'Hello from the composer', topicType: 'STANDARD', media: ['https://cdn.example.test/image.jpg'], scheduledAt, scheduledTimezone: 'Asia/Kolkata' },
+  query: {}, tenant: { businessId: workspace }, user: { _id: user },
+});
+const response = () => ({ statusCode: 200, value: null, status(code) { this.statusCode = code; return this; }, json(value) { this.value = value; return this; } });
+
+test('composer draft creation persists a scoped future Asia/Kolkata schedule', async (t) => {
+  let created;
+  const draftModel = { create: async (value) => { created = value; return { _id: 'draft-1', ...value }; } };
+  const out = response();
+  await createGooglePostDraftController(null, { resolveScope: async () => true, draftModel }).create(request('2027-01-15T13:00'), out);
+  assert.equal(out.statusCode, 201);
+  assert.equal(created.googleConnection, connection);
+  assert.equal(created.locationId, 'location-1');
+  assert.equal(created.scheduledTimezone, 'Asia/Kolkata');
+  assert.equal(created.scheduledAt.toISOString(), '2027-01-15T07:30:00.000Z');
+});
+
+test('composer draft creation rejects a past schedule before persistence', async (t) => {
+  const draftModel = { create: async () => { throw new Error('must not persist'); } };
+  const out = response();
+  await createGooglePostDraftController(null, { resolveScope: async () => true, draftModel }).create(request('2020-01-15T13:00'), out);
+  assert.equal(out.statusCode, 400);
+  assert.equal(out.value.code, 'invalid_schedule');
+});

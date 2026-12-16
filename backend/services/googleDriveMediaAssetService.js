@@ -4,6 +4,7 @@ import { google } from 'googleapis';
 import MediaAsset from '../models/MediaAsset.js';
 import GoogleConnection from '../models/GoogleConnection.js';
 import GoogleLocationLink from '../models/GoogleLocationLink.js';
+import { mediaProxyTtlSeconds } from './mediaProxyPolicy.js';
 
 const DRIVE_SCOPE = 'https://www.googleapis.com/auth/drive.file';
 const FOLDER_NAME = 'TechnovaHub Business Post Media';
@@ -34,13 +35,6 @@ function origin() {
   return value;
 }
 
-function ttlSeconds() {
-  const value = process.env.MEDIA_URL_TTL_SECONDS === undefined || process.env.MEDIA_URL_TTL_SECONDS === ''
-    ? 365 * 24 * 60 * 60 : Number(process.env.MEDIA_URL_TTL_SECONDS);
-  if (!Number.isInteger(value) || value < 300 || value > 365 * 24 * 60 * 60) throw new Error('MEDIA_URL_TTL_SECONDS must be an integer between 300 and 31536000 seconds.');
-  return value;
-}
-
 export function createGoogleDriveMediaAssetService({ connectionService, assetModel = MediaAsset, connectionModel = GoogleConnection, driveFactory = defaultDriveFactory, now = () => Date.now() } = {}) {
   if (!connectionService?.withAccessToken) throw new Error('Google connection service is required.');
 
@@ -68,7 +62,7 @@ export function createGoogleDriveMediaAssetService({ connectionService, assetMod
   }
 
   function tokenFor(asset) {
-    const exp = Math.floor(now() / 1000) + ttlSeconds();
+    const exp = Math.floor(now() / 1000) + mediaProxyTtlSeconds();
     const payload = Buffer.from(JSON.stringify({ assetId: String(asset._id), workspace: String(asset.workspace), fileId: String(asset.driveFileId), exp })).toString('base64url');
     const signature = createHmac('sha256', secret()).update(payload).digest('base64url');
     return `${origin()}/api/media/file/${payload}.${signature}`;

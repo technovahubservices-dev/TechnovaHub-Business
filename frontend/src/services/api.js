@@ -105,9 +105,11 @@ export const googleApi = {
   location: async (target, connectionId, signal) => (await api.get(googleProfileLocationPath(target), { params: { connectionId }, signal })).data,
 };
 export const googlePostAutomationApi = {
+  createDraft: async (input) => (await api.post('/google-post-generation/drafts', input)).data,
   drafts: async (params = {}, signal) => (await api.get('/google-post-generation/drafts', { params, signal })).data,
   getDraft: async (id, params = {}) => (await api.get(`/google-post-generation/drafts/${id}`, { params })).data,
   updateDraft: async (id, input) => (await api.patch(`/google-post-generation/drafts/${id}`, input)).data,
+  approveDraft: async (id, input) => (await api.post(`/google-post-generation/drafts/${id}/approve`, input)).data,
   operations: async (params = {}, signal) => (await api.get('/google-post-scheduling/operations', { params, signal })).data,
   settings: async (params = {}, signal) => (await api.get('/google-post-automation/settings', { params, signal })).data,
   updateSettings: async (input) => (await api.patch('/google-post-automation/settings', input)).data,

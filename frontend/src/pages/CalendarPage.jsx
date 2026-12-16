@@ -5,7 +5,9 @@ import { Badge, EmptyState, Notice, PageHeading } from '../components/ui';
 import { api, apiMessage } from '../services/api';
 
 const days = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
-const dateKey = (date) => [date.getFullYear(), date.getMonth() + 1, date.getDate()].map((number) => String(number).padStart(2, '0')).join('-');
+const CALENDAR_TIMEZONE = 'Asia/Kolkata';
+const dateKey = (date) => { const parts = new Intl.DateTimeFormat('en-CA', { timeZone: CALENDAR_TIMEZONE, year: 'numeric', month: '2-digit', day: '2-digit' }).formatToParts(date); const values = Object.fromEntries(parts.filter(({ type }) => type !== 'literal').map(({ type, value }) => [type, value])); return `${values.year}-${values.month}-${values.day}`; };
+const zonedBoundary = (date, end = false) => new Date(`${date}T${end ? '23:59:59.999' : '00:00:00.000'}+05:30`).toISOString();
 
 export default function CalendarPage() {
   const navigate = useNavigate();
@@ -15,12 +17,12 @@ export default function CalendarPage() {
   const total = Math.ceil((start + new Date(month.getFullYear(), month.getMonth() + 1, 0).getDate()) / 7) * 7;
   const today = dateKey(new Date());
   const rangeStart = dateKey(new Date(month.getFullYear(), month.getMonth(), 1)); const rangeEnd = dateKey(new Date(month.getFullYear(), month.getMonth() + 1, 0));
-  useEffect(() => { let active = true; const reset = setTimeout(() => { setLoading(true); setError(null); setEntries([]); }, 0); api.get('/content/calendar', { params: { start: `${rangeStart}T00:00:00.000Z`, end: `${rangeEnd}T23:59:59.999Z` } }).then(({ data }) => { if (active) setEntries(data.entries ?? []); }).catch((e) => { if (active) setError(apiMessage(e, 'Unable to load workspace calendar.')); }).finally(() => { if (active) setLoading(false); }); return () => { clearTimeout(reset); active = false; }; }, [rangeStart, rangeEnd, version]);
+  useEffect(() => { let active = true; const reset = setTimeout(() => { setLoading(true); setError(null); setEntries([]); }, 0); api.get('/content/calendar', { params: { start: zonedBoundary(rangeStart), end: zonedBoundary(rangeEnd, true) } }).then(({ data }) => { if (active) setEntries(data.entries ?? []); }).catch((e) => { if (active) setError(apiMessage(e, 'Unable to load workspace calendar.')); }).finally(() => { if (active) setLoading(false); }); return () => { clearTimeout(reset); active = false; }; }, [rangeStart, rangeEnd, version]);
   const listed = entries;
   const monthName = month.toLocaleDateString(undefined, { month: 'long', year: 'numeric' });
 
   function shift(delta) { setMonth(new Date(month.getFullYear(), month.getMonth() + delta, 1)); }
-  async function addEntry(day) { const title = globalThis.prompt('Calendar entry title'); if (!title?.trim()) return; try { await api.post('/content/calendar', { title: title.trim(), startsAt: `${day}T09:00:00.000Z` }); setVersion((v) => v + 1); } catch (e) { setError(apiMessage(e, 'Unable to create calendar entry.')); } }
+  async function addEntry(day) { const title = globalThis.prompt('Calendar entry title'); if (!title?.trim()) return; try { await api.post('/content/calendar', { title: title.trim(), startsAt: zonedBoundary(day).replace('T00:00:00.000Z', 'T09:00:00.000Z') }); setVersion((v) => v + 1); } catch (e) { setError(apiMessage(e, 'Unable to create calendar entry.')); } }
   async function removeEntry(entry) { if (!globalThis.confirm(`Delete “${entry.title}”?`)) return; try { await api.delete(`/content/calendar/${entry._id}`); setVersion((v) => v + 1); } catch (e) { setError(apiMessage(e, 'Unable to delete calendar entry.')); } }
   async function moveEntry(entry) { const value = globalThis.prompt('New date and time (ISO format)', new Date(entry.startsAt).toISOString()); if (!value) return; try { await api.patch(`/content/calendar/${entry._id}`, { title: entry.title, startsAt: value }); setVersion((v) => v + 1); } catch (e) { setError(apiMessage(e, 'Unable to reschedule calendar entry.')); } }
   function openEntry(entry) { if (entry.kind === 'GOOGLE_POST' && entry.draft) { navigate(`/posts?post=${entry.draft}`); return; } moveEntry(entry); }
@@ -36,7 +38,7 @@ export default function CalendarPage() {
           const key = dateKey(date);
           return <div key={key} className={`calendar-cell${date.getMonth() !== month.getMonth() ? ' other-month' : ''}`}>
             <Link aria-current={key === today ? 'date' : undefined} className={`calendar-day${key === today ? ' today' : ''}`} aria-label={`Plan a post for ${date.toLocaleDateString(undefined, { dateStyle: 'long' })}`} to={`/posts?compose=1&day=${key}`}>{date.getDate()}</Link>
-            {entries.filter((entry) => dateKey(new Date(entry.startsAt)) === key).slice(0, 2).map((entry) => <button className={`calendar-event${entry.kind === 'GOOGLE_POST' ? ' calendar-event-google' : ''}`} type="button" onClick={() => openEntry(entry)} title={entryLabel(entry)} key={entry._id}><span />{entry.title}</button>)}{entries.filter((entry) => dateKey(new Date(entry.startsAt)) === key).length > 2 && <span className="calendar-more">+{entries.filter((entry) => dateKey(new Date(entry.startsAt)) === key).length - 2} more</span>}<button className="calendar-day-add" type="button" onClick={() => addEntry(key)} aria-label={`Add entry for ${key}`}><Plus size={12} /></button>
+            {entries.filter((entry) => dateKey(new Date(entry.startsAt)) === key).slice(0, 3).map((entry) => <button className={`calendar-event${entry.kind === 'GOOGLE_POST' ? ' calendar-event-google' : ''}`} type="button" onClick={() => openEntry(entry)} title={entryLabel(entry)} key={entry._id}><span />{entry.kind === 'GOOGLE_POST' ? `${entry.title} · ${String(entry.status || '').toLowerCase()}` : entry.title}</button>)}{entries.filter((entry) => dateKey(new Date(entry.startsAt)) === key).length > 3 && <span className="calendar-more">+{entries.filter((entry) => dateKey(new Date(entry.startsAt)) === key).length - 3} more</span>}<button className="calendar-day-add" type="button" onClick={() => addEntry(key)} aria-label={`Add entry for ${key}`}><Plus size={12} /></button>
           </div>;
         })}
       </div>

@@ -41,7 +41,15 @@ export function createGooglePostSchedulingController({ connectionService, schedu
         const idempotencyKey = key(s, draft._id);
         const existing = await GooglePostPublicationOperation.findOne({ idempotencyKey }).lean();
         if (existing) return res.status(200).json({ operation: existing, deduplicated: true });
-        const operation = await GooglePostPublicationOperation.create({ workspace: s.workspace, googleConnection: s.connectionId, accountId: s.accountId, locationId: s.locationId, draft: draft._id, idempotencyKey, scheduledAt: at, status: 'SCHEDULED', version: 1, operationType: manualSchedule ? 'MANUAL_CREATE' : 'CREATE' });
+        let operation;
+        try {
+          operation = await GooglePostPublicationOperation.create({ workspace: s.workspace, googleConnection: s.connectionId, accountId: s.accountId, locationId: s.locationId, draft: draft._id, idempotencyKey, scheduledAt: at, status: 'SCHEDULED', version: 1, operationType: manualSchedule ? 'MANUAL_CREATE' : 'CREATE' });
+        } catch (error) {
+          if (error?.code !== 11000) throw error;
+          const duplicate = await GooglePostPublicationOperation.findOne({ idempotencyKey, workspace: s.workspace, googleConnection: s.connectionId, accountId: s.accountId, locationId: s.locationId }).lean();
+          if (duplicate) return res.status(200).json({ operation: duplicate, deduplicated: true });
+          throw error;
+        }
         if (manualSchedule) return res.status(201).json({ operation, manualAuthorizationRequired: true });
         try {
           const action = await scheduleAction({ workspace: s.workspace, createdBy: req.user._id, actionType: 'GOOGLE_POST_PUBLICATION', resourceType: 'GooglePostPublicationOperation', resourceId: String(operation._id), operationVersion: operation.version, scheduledAt: at, timezone: settings.timezone });

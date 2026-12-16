@@ -17,3 +17,11 @@ test('calendar refreshes after local note changes and does not offer delete for 
   assert.match(source, /entry\.kind === 'GOOGLE_POST' \? <Badge/);
   assert.match(source, /entry\.kind === 'GOOGLE_POST' \? <Badge[\s\S]*: <button/);
 });
+
+test('calendar uses Asia/Kolkata boundaries and bounded event cards for dense days', () => {
+  assert.match(source, /CALENDAR_TIMEZONE = 'Asia\/Kolkata'/);
+  assert.match(source, /zonedBoundary\(rangeStart\)/);
+  assert.match(source, /\.slice\(0, 3\)/);
+  assert.match(source, /calendar-event-google/);
+  assert.match(source, /calendar-day-add/);
+});
