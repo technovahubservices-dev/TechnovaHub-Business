@@ -3,7 +3,7 @@ import { ArrowLeft, CalendarClock, ImagePlus, X } from 'lucide-react';
 import { Link, useNavigate } from 'react-router-dom';
 import { useDrafts, useGoogle } from '../hooks/contexts';
 import { apiMessage, googlePostAutomationApi, mediaApi } from '../services/api';
-import { googlePosts, postActions, postTypes, targetComplete } from '../services/googlePosts';
+import { googleId, googlePosts, postActions, postTypes, targetComplete } from '../services/googlePosts';
 import PostConfirmation from './PostConfirmation';
 import PostTargetFields from './PostTargetFields';
 import { Badge, Field, Notice, PageHeading } from './ui';
@@ -192,7 +192,9 @@ export default function GooglePostComposer({ draft, post, day, target, setTarget
       const { settings } = await googlePostAutomationApi.settings({ businessId: target.business.id, connectionId: selectedConnectionId, accountId: target.account.id, locationId: target.location.id });
       const consentAt = settings?.consentAcceptedAt ? new Date(settings.consentAcceptedAt) : null;
       if (settings?.automaticPostsEnabled !== true || settings?.postMode !== 'AUTOMATIC' || settings?.consentStatus !== 'GRANTED' || settings?.consentVersion !== 'v1' || !consentAt || !Number.isFinite(consentAt.getTime()) || consentAt > new Date() || settings?.consentRevokedAt) throw Object.assign(new Error('Enable Automatic Publishing and record valid consent before scheduling a Google post.'), { response: { data: { code: 'automatic_consent_required' } } });
-      const payload = { businessId: target.business.id, connectionId: selectedConnectionId, accountId: target.account.id, locationId: target.location.id, title, content: form.content, topicType: form.topicType, media, suggestedCta: form.action || null, scheduledAt: form.planned, scheduledTimezone: 'Asia/Kolkata' };
+      const accountId = googleId(target.account);
+      const locationId = googleId(target.location);
+      const payload = { businessId: target.business.id, connectionId: selectedConnectionId, accountId, locationId, title, content: form.content, topicType: form.topicType, media, suggestedCta: form.action || null, scheduledAt: form.planned, scheduledTimezone: 'Asia/Kolkata' };
       const created = draft?._id
         ? await googlePostAutomationApi.updateDraft(draft._id, payload)
         : await googlePostAutomationApi.createDraft(payload);
