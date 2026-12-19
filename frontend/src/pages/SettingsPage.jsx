@@ -1,6 +1,7 @@
 import { AlertCircle, FlaskConical, LogOut, Save, ShieldCheck, Sparkles } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import GoogleConnection from '../components/GoogleConnection';
+import EmailNotificationSettings from '../components/EmailNotificationSettings';
 import ReviewAutomationControls from '../components/ReviewAutomationControls';
 import { Badge, PageHeading } from '../components/ui';
 import { BRANDING } from '../config/branding';
@@ -22,6 +23,7 @@ export default function SettingsPage() {
     <PageHeading title="Settings" description="Review your account details and connected services." />
     <section className="card form-card"><div className="settings-profile"><span className="avatar avatar-large">{initials(user.name)}</span><div><h2>Your profile</h2><p>Account details from {BRANDING.displayName}.</p></div></div><dl className="settings-details"><div><dt>Full name</dt><dd>{user.name}</dd></div><div><dt>Email address</dt><dd>{user.email}</dd></div><div><dt>Workspace role</dt><dd>{roleLabel[user.role] ?? user.role}</dd></div><div><dt>Account status</dt><dd><Badge tone={user.isActive ? 'success' : 'neutral'}>{user.isActive ? 'Active' : 'Inactive'}</Badge></dd></div></dl></section>
     <GoogleConnection />
+    <EmailNotificationSettings canManage={['business_owner', 'administrator', 'admin'].includes(user.role)} />
     {settings && <ReviewAutomationControls settings={settings} onSaved={setSettings} />}
     <section className="card ai-settings-card">
       <header className="ai-settings-header"><span className="tinted-icon tint-violet"><ShieldCheck size={21} /></span><div className="ai-settings-title"><div className="ai-settings-title-row"><h2>AI review replies</h2>{settings && <Badge tone={reviewReplyModeState(settings).mode === 'AUTOMATIC' ? 'success' : 'neutral'}>{reviewReplyModeState(settings).badge}</Badge>}</div><p>{settings ? reviewReplyModeState(settings).description : 'Configure AI review reply behavior.'}</p>{settings && reviewReplyModeState(settings).warning && <p role="alert" className="ai-settings-alert">{reviewReplyModeState(settings).warning}</p>}</div></header>

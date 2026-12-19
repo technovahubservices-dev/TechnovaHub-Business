@@ -81,12 +81,13 @@ function connectionService(onToken, onOptions) {
   };
 }
 
-const runPublish = (args) => publishGooglePostOperation({ ...args, notify: async () => {} });
+const runPublish = (args) => publishGooglePostOperation({ notify: async () => {}, dispatchPostPublishedEmail: async () => ({ status: 'TEST_SKIPPED' }), ...args });
 
 test('scheduled worker publication invokes the same Google Local Posts create client used by manual publishing and persists both records', async (t) => {
   const { updates, draftUpdates, scopes } = fixtures(t);
   t.mock.method(GooglePostPublicationOperation, 'findOne', () => query({ status: 'QUEUED', version: 4 }));
   const calls = [];
+  let emailInput;
   const result = await executeGooglePostPublicationJob({
     job: { data: { scheduledActionId: 'scheduled-action-1', workspace, operationVersion: 4 } },
     action: { _id: 'scheduled-action-1', workspace, resourceId: operationId, actionType: 'GOOGLE_POST_PUBLICATION', operationVersion: 4 },
@@ -94,13 +95,14 @@ test('scheduled worker publication invokes the same Google Local Posts create cl
       (user) => assert.equal(user, '507f1f77bcf86cd799439016'),
       (options) => assert.deepEqual(options, { workspace, connectionId }),
     ),
-    publish: (args) => runPublish({ ...args, now, posts: { create: async (...apiArgs) => { calls.push(apiArgs); return { name: 'accounts/account-123/locations/location-456/localPosts/post-789' }; } }, enqueueRetry: async () => assert.fail('success must not retry') }),
+    publish: (args) => runPublish({ ...args, now, dispatchPostPublishedEmail: async (input) => { emailInput = input; }, posts: { create: async (...apiArgs) => { calls.push(apiArgs); return { name: 'accounts/account-123/locations/location-456/localPosts/post-789' }; } }, enqueueRetry: async () => assert.fail('success must not retry') }),
   });
 
   assert.equal(result.status, 'PUBLISHED');
   assert.equal(calls.length, 1);
   assert.equal(calls[0][1], 'accounts/account-123/locations/location-456');
   assert.deepEqual(calls[0][2], { languageCode: 'en', topicType: 'STANDARD', summary: 'A scheduled test draft', media: [] });
+  assert.deepEqual({ workspaceId: emailInput.workspaceId, operationId: emailInput.operationId, publicationStatus: emailInput.publicationStatus, accountId: emailInput.accountId, locationId: emailInput.locationId }, { workspaceId: workspace, operationId, publicationStatus: 'PUBLISHED', accountId: 'account-123', locationId: 'location-456' });
   assert.ok(updates.some(({ update }) => update.$set?.status === 'PUBLISHED'));
   assert.ok(draftUpdates.some(({ update }) => update.$set?.status === 'PUBLISHED' && update.$set?.['publication.googlePostId']?.endsWith('/post-789')));
   assert.deepEqual(scopes.settings, { workspace, googleConnection: connectionId, accountId: 'account-123', locationId: 'location-456' });

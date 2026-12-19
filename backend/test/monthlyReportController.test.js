@@ -16,7 +16,7 @@ test('monthly report settings are workspace scoped and validate recipients/timez
     findOneAndUpdate: (_filter, update) => { saved = update.$set; return chain({ enabled: saved.enabled, recipientEmail: saved.recipientEmail, timezone: saved.timezone }); },
   };
   const controller = createMonthlyReportController({ settingsModel });
-  const getRes = response(); await controller.getSettings(req(), getRes); assert.deepEqual(getRes.body.settings, { enabled: false, recipientEmail: '', timezone: 'Asia/Kolkata' });
+  const getRes = response(); await controller.getSettings(req(), getRes); assert.deepEqual(getRes.body.settings, { enabled: false, recipientEmail: '', timezone: 'Asia/Kolkata', postPublishedEmailEnabled: false });
   const invalidRes = response(); await controller.updateSettings(req({ body: { enabled: true, recipientEmail: 'bad', timezone: 'Asia/Kolkata' } }), invalidRes); assert.equal(invalidRes.statusCode, 400); assert.equal(saved, undefined);
   const validRes = response(); await controller.updateSettings(req({ body: { enabled: true, recipientEmail: 'Owner@Example.com', timezone: 'Asia/Kolkata' } }), validRes); assert.equal(validRes.statusCode, 200); assert.equal(saved.recipientEmail, 'owner@example.com'); assert.equal(saved.enabled, true);
 });

@@ -7,10 +7,11 @@ import GoogleConnection from '../models/GoogleConnection.js';
 import ScheduledAction from '../models/ScheduledAction.js';
 import { googleLocalPostsClient } from './googleLocalPostsClient.js';
 import { classifyGooglePostFailure, retryBackoff } from './googlePostRetryPolicy.js';
-import { enqueueGooglePostPublicationRetry, enqueueGooglePostPublicationReconciliation } from './jobQueue.js';
+import { enqueueGooglePostPublicationRetry, enqueueGooglePostPublicationReconciliation, enqueuePostPublishedEmailNotification } from './jobQueue.js';
 import { notifySafely } from './notificationService.js';
 import GooglePostOneTimeSchedule from '../models/GooglePostOneTimeSchedule.js';
 import { readStoredDraftPayload } from './googlePostPayload.js';
+import { queueOrDeliverPostPublishedEmail } from './postPublishedEmailService.js';
 const parent=(a,l)=>`accounts/${a}/locations/${l}`;
 const postMedia = (sourceUrl) => ({ mediaFormat: 'PHOTO', sourceUrl });
 export function shouldReserveAutomatedMedia({ settings, draft } = {}) {
@@ -98,6 +99,8 @@ export async function publishGooglePostOperation({
   notify = notifySafely,
   allowManual = false,
   mediaService = connectionService?.mediaService,
+  dispatchPostPublishedEmail = queueOrDeliverPostPublishedEmail,
+  enqueuePostEmail = enqueuePostPublishedEmailNotification,
   now = new Date(),
 }) {
   if (!mongoose.isObjectIdOrHexString(operationId) || !mongoose.isObjectIdOrHexString(workspaceId)) return { status: 'BLOCKED', reasonCode: 'invalid_operation' };
@@ -134,6 +137,7 @@ export async function publishGooglePostOperation({
     await GooglePostPublicationOperation.updateOne({ _id: op._id, status: 'PUBLISHING', version: expectedVersion }, { $set: { status: 'PUBLISHED', googlePostId: draft.publication.googlePostId, publishedAt: draft.publication.publishedAt ?? now, completedAt: now } });
     await synchronizeScheduledAction({ operation: op, status: 'PUBLISHED', googlePostId: draft.publication.googlePostId });
     await syncOneTime(op, 'PUBLISHED', undefined, draft.publication.googlePostId);
+    void dispatchPostPublishedEmail({ workspaceId, eventKey: `operation:${op._id}`, operationId: op._id, googleConnection: op.googleConnection, accountId: op.accountId, locationId: op.locationId, googlePostId: draft.publication.googlePostId, publicationStatus: 'PUBLISHED', publishedAt: draft.publication.publishedAt ?? now, timezone: settings?.timezone, post: { title: draft.title, content: draft.content, topicType: draft.topicType } }, { enqueue: enqueuePostEmail, logger: console });
     return { status: 'PUBLISHED', reasonCode: 'already_published' };
   }
   let reservedMedia = null;
@@ -182,6 +186,7 @@ export async function publishGooglePostOperation({
     await synchronizeScheduledAction({ operation: op, status: 'PUBLISHED', googlePostId: id, providerStatus: 200 });
     await syncOneTime(op, 'PUBLISHED', undefined, id);
     void notify({ workspace: workspaceId, recipient: connection?.user, type: 'POST_PUBLISHED', title: 'Google Post published', message: 'Google confirmed a scheduled post was published.', relatedResourceType: 'google_post_operation', relatedResourceId: String(op._id) });
+    void dispatchPostPublishedEmail({ workspaceId, eventKey: `operation:${op._id}`, operationId: op._id, googleConnection: op.googleConnection, accountId: op.accountId, locationId: op.locationId, googlePostId: id, publicationStatus: 'PUBLISHED', publishedAt: now, timezone: settings?.timezone, post: { title: draft.title, content: draft.content, topicType: draft.topicType } }, { enqueue: enqueuePostEmail, logger: console });
     return { status: 'PUBLISHED', googlePostId: id };
   } catch (error) {
     if (reservedMedia && String(error?.code || '').startsWith('drive_media_source_')) {

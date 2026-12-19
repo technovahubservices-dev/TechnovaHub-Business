@@ -9,6 +9,8 @@ import { ConnectionResolutionError, resolveWorkspaceConnection } from '../servic
 import GoogleLocationLink from '../models/GoogleLocationLink.js';
 import mongoose from 'mongoose';
 import { notifySafely } from '../services/notificationService.js';
+import { enqueuePostPublishedEmailNotification } from '../services/jobQueue.js';
+import { queueOrDeliverPostPublishedEmail } from '../services/postPublishedEmailService.js';
 
 export async function listPostBusinesses(req, res) {
   const user = req.user._id;
@@ -112,6 +114,7 @@ export function createGooglePostsController(connection, profile = googleBusiness
       if (result.data?.typeMismatch) return res.status(422).json({ error: 'Keep the existing post type when editing a Google post.' });
       if (!result.data?.name) return res.status(502).json({ error: 'Google did not confirm the change. Refresh the Google posts list before trying again.', code: 'mutation_unconfirmed' });
       void notifySafely({ workspace: businessId, recipient: user, type: 'POST_PUBLISHED', title: 'Google post published', message: 'Google confirmed your post publication.', relatedResourceType: 'google_post', relatedResourceId: result.data.name });
+      if (operation === 'create' && businessId) void queueOrDeliverPostPublishedEmail({ workspaceId: businessId, eventKey: `google-post:${result.data.name}`, googleConnection: selectedConnection?.connectionId, accountId, locationId, googlePostId: result.data.name, publicationStatus: 'PUBLISHED', publishedAt: result.data.createTime || result.data.updateTime || new Date(), post: result.data }, { enqueue: enqueuePostPublishedEmailNotification, logger: console });
       return res.status(operation === 'create' ? 201 : 200).json({ post: publicPost(result.data) });
     };
   }

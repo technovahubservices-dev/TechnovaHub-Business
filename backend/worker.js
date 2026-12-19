@@ -36,6 +36,7 @@ import { createMonthlyAnalyticsReportService, MONTHLY_REPORT_JOB } from './servi
 import { googlePerformanceClient } from './services/googlePerformanceClient.js';
 import { enqueuePreviousMonthReports, startMonthlyReportScheduler } from './services/monthlyReportScheduler.js';
 import { createGoogleDriveMediaService } from './services/googleDriveMediaService.js';
+import { deliverPostPublishedEmailNotification } from './services/postPublishedEmailService.js';
 
 installProcessStreamGuards();
 
@@ -300,6 +301,9 @@ if (!redis) {
         }
       }
       if (job.name === 'AUTOMATIC_REVIEW_PUBLISH_SHADOW') return { status: 'DISABLED', reasonCode: 'shadow_not_implemented' };
+      if (job.name === 'POST_PUBLISHED_EMAIL_NOTIFICATION') {
+        return deliverPostPublishedEmailNotification(job.data);
+      }
       if (job.name === 'GOOGLE_POST_RECONCILE') return reconcileGooglePostOperation({ operationId: job.data.operationId, workspaceId: job.data.workspace, connectionService: googleConnection });
       if (job.name === 'GOOGLE_POST_ONE_TIME_GENERATION') {
         return runOneTimeGooglePostScheduleRecovery({ scheduleId: job.data.scheduleId, expectedVersion: job.data.version, generationService });

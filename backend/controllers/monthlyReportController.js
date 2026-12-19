@@ -48,7 +48,7 @@ export function createMonthlyReportController(dependencies = {}) {
   const emailSender = dependencies.emailSender ?? sendReportEmail;
   async function getSettings(req, res) {
     const settings = await settingsModel.findOne({ workspace: workspaceId(req) }).lean();
-    return res.json({ settings: { enabled: Boolean(settings?.enabled), recipientEmail: settings?.recipientEmail ?? '', timezone: settings?.timezone ?? 'Asia/Kolkata' } });
+    return res.json({ settings: { enabled: Boolean(settings?.enabled), recipientEmail: settings?.recipientEmail ?? '', timezone: settings?.timezone ?? 'Asia/Kolkata', postPublishedEmailEnabled: Boolean(settings?.postPublishedEmailEnabled) } });
   }
   async function list(req, res) {
     const reportModel = dependencies.reportModel ?? ClientReport;
@@ -67,7 +67,18 @@ export function createMonthlyReportController(dependencies = {}) {
     if (recipientEmail) update.$set.recipientEmail = recipientEmail;
     else update.$unset = { recipientEmail: 1 };
     const settings = await settingsModel.findOneAndUpdate({ workspace: workspaceId(req) }, update, { upsert: true, new: true, setDefaultsOnInsert: true }).lean();
-    return res.json({ settings: { enabled: Boolean(settings.enabled), recipientEmail: settings.recipientEmail ?? '', timezone: settings.timezone } });
+    return res.json({ settings: { enabled: Boolean(settings.enabled), recipientEmail: settings.recipientEmail ?? '', timezone: settings.timezone, postPublishedEmailEnabled: Boolean(settings.postPublishedEmailEnabled) } });
+  }
+  async function updatePostPublishedEmailSettings(req, res) {
+    if (typeof req.body?.enabled !== 'boolean') return res.status(400).json({ error: 'Choose whether post-published email notifications are enabled.', code: 'invalid_post_email_enabled' });
+    const hasRecipient = Object.prototype.hasOwnProperty.call(req.body ?? {}, 'recipientEmail');
+    const recipientEmail = hasRecipient ? normalizeRecipientEmail(req.body?.recipientEmail) : undefined;
+    if (hasRecipient && req.body?.recipientEmail && !recipientEmail) return res.status(400).json({ error: 'Provide a valid notification recipient email address.', code: 'invalid_post_email_recipient' });
+    const update = { $set: { postPublishedEmailEnabled: req.body.enabled, updatedBy: req.user._id } };
+    if (hasRecipient && recipientEmail) update.$set.recipientEmail = recipientEmail;
+    if (hasRecipient && !recipientEmail) update.$unset = { recipientEmail: 1 };
+    const settings = await settingsModel.findOneAndUpdate({ workspace: workspaceId(req) }, update, { upsert: true, new: true, setDefaultsOnInsert: true }).lean();
+    return res.json({ settings: { enabled: Boolean(settings.enabled), recipientEmail: settings.recipientEmail ?? '', timezone: settings.timezone ?? 'Asia/Kolkata', postPublishedEmailEnabled: Boolean(settings.postPublishedEmailEnabled) } });
   }
   async function generate(req, res) {
     const accountId = String(req.body?.accountId ?? '');
@@ -164,5 +175,5 @@ export function createMonthlyReportController(dependencies = {}) {
     }
     return res.status(400).json({ error: 'Choose PDF, Excel or CSV format.', code: 'invalid_report_format' });
   }
-  return { list, getSettings, updateSettings, generate, send, retry, testEmail, export: exportReport };
+  return { list, getSettings, updateSettings, updatePostPublishedEmailSettings, generate, send, retry, testEmail, export: exportReport };
 }
