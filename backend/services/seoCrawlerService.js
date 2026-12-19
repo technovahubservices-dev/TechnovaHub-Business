@@ -330,8 +330,19 @@ export function applyRenderedPage(result, rendered) {
       renderedExtraction: rendered.extraction || { visibleWords: validation.evidence.visibleWords, headings: validation.evidence.headings },
     };
   }
-  if (rendered?.status === 'RENDERED') return { ...result, renderStatus: 'FAILED', renderError: validation?.reason || 'rendered_document_has_no_extractable_content' };
-  return { ...result, renderStatus: rendered?.status || 'NOT_REQUESTED' };
+  if (rendered?.status === 'RENDERED') return {
+    ...result,
+    renderStatus: 'FAILED',
+    renderError: validation?.reason || rendered.reason || 'rendered_document_has_no_extractable_content',
+    renderErrorCategory: rendered.errorCategory || 'rendered_content_empty',
+  };
+  return {
+    ...result,
+    renderStatus: rendered?.status || 'NOT_REQUESTED',
+    renderError: rendered?.reason || null,
+    renderErrorCategory: rendered?.errorCategory || null,
+    renderDiagnostics: rendered?.diagnostics || null,
+  };
 }
 
 export async function crawlPublicSite(input, { maxPages = 20, maxDepth = 2, maxDurationMs = 60_000, maxExternalLinks = 20, renderer, onProgress } = {}) {
@@ -375,7 +386,9 @@ export async function crawlPublicSite(input, { maxPages = 20, maxDepth = 2, maxD
         result = applyRenderedPage(result, rendered);
       } catch (error) {
         result.renderStatus = 'FAILED';
-        result.renderError = String(error?.message || 'browser rendering failed').slice(0, 240);
+        result.renderError = String(error?.message || 'browser rendering failed').replace(/https?:\/\/[^\s]+/gi, '[endpoint]').replace(/bearer\s+[^\s]+/gi, 'Bearer [redacted]').slice(0, 240);
+        result.renderErrorCategory = 'renderer_exception';
+        console.error('SEO browser renderer exception', { category: 'renderer_exception', url: `${result.url.origin}${result.url.pathname}`, errorName: error?.name, errorCode: error?.code, errorMessage: result.renderError });
       }
     } else result.renderStatus = 'NOT_REQUESTED';
     pages.push({ ...result, depth: item.depth });

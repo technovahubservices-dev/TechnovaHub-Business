@@ -3,6 +3,7 @@ import test from 'node:test';
 import { applyRenderedPage } from '../services/seoCrawlerService.js';
 import { analyzeCrawl } from '../services/seoAuditAnalysisService.js';
 import { completedSeoAuditFields } from '../services/seoAuditJobService.js';
+import { classifySeoBrowserError } from '../services/seoBrowserRenderer.js';
 
 const html = ({ title, description, canonical, heading, copy }) => `<html lang="en"><head><title>${title}</title><meta name="description" content="${description}"><link rel="canonical" href="${canonical}"></head><body><nav>Common navigation</nav><main><h1>${heading}</h1><p>${copy}</p></main><footer>Common footer</footer></body></html>`;
 const page = (path, text, renderStatus = 'RENDERED', extra = {}) => ({ url: new URL(`https://example.com${path}`), status: 200, contentType: 'text/html', text, depth: 0, renderStatus, ...extra });
@@ -40,6 +41,25 @@ test('renderer output is accepted only when it contains an extractable document'
 
   const unavailable = applyRenderedPage(initial, { status: 'TIME_LIMIT', reason: 'deadline' });
   assert.equal(unavailable.renderStatus, 'TIME_LIMIT');
+});
+
+test('production renderer failures retain a safe category and diagnostic reason', () => {
+  const initial = { url: new URL('https://example.com/about'), text: '<html><body><div id="root"></div></body></html>' };
+  const unavailable = applyRenderedPage(initial, { status: 'UNAVAILABLE', reason: 'Playwright Chromium executable is missing.', errorCategory: 'chromium_executable_missing', diagnostics: { enabled: true, browserUnavailable: true } });
+  assert.equal(unavailable.renderStatus, 'UNAVAILABLE');
+  assert.equal(unavailable.renderErrorCategory, 'chromium_executable_missing');
+  assert.equal(unavailable.renderError, 'Playwright Chromium executable is missing.');
+  const result = analyzeCrawl({ pages: [{ ...initial, ...unavailable, status: 200, contentType: 'text/html', depth: 0 }], brokenLinks: [] });
+  const finding = result.pages[0].findings.find((item) => item.code === 'rendered_dom_unavailable');
+  assert.match(finding.evidence, /chromium_executable_missing/);
+  assert.match(finding.evidence, /Playwright Chromium executable is missing/);
+});
+
+test('browser runtime failures are categorized without retaining sensitive error details', () => {
+  assert.equal(classifySeoBrowserError(new Error("browserType.launch: Executable doesn't exist at /opt/render/project/src/.cache/chrome")), 'chromium_executable_missing');
+  assert.equal(classifySeoBrowserError(new Error('error while loading shared libraries: libnss3.so')), 'linux_browser_dependency_missing');
+  assert.equal(classifySeoBrowserError(new Error('page.goto: Timeout 20000ms exceeded')), 'navigation_timeout');
+  assert.equal(classifySeoBrowserError(new Error('page crashed')), 'page_crashed_or_closed');
 });
 
 test('failed, unavailable and incomplete rendered pages do not report successful rendered coverage', () => {

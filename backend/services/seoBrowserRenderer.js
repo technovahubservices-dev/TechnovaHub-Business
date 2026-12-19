@@ -1,27 +1,112 @@
+import fs from 'node:fs';
 import { sameBoundary, safePublicUrl } from './seoCrawlerService.js';
 import { validateRenderedHtml } from './seoRenderedDocumentService.js';
 
 let browserPromise;
 let browserUnavailable = false;
+let browserFailure;
 
 function enabled() {
   return String(process.env.SEO_BROWSER_ENABLED ?? 'true').toLowerCase() !== 'false';
+}
+
+function safeMessage(error, fallback = 'SEO browser renderer failed.') {
+  return String(error?.message ?? fallback)
+    .replace(/https?:\/\/[^\s]+/gi, '[endpoint]')
+    .replace(/bearer\s+[^\s]+/gi, 'Bearer [redacted]')
+    .replace(/(?:api[_-]?key|token|secret|password)[=:]?[^\s]+/gi, '[redacted]')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 240);
+}
+
+function safeLogUrl(value) {
+  try {
+    const url = new URL(String(value));
+    return `${url.origin}${url.pathname || '/'}`.slice(0, 512);
+  } catch {
+    return '[invalid-url]';
+  }
+}
+
+export function classifySeoBrowserError(error) {
+  const message = String(error?.message ?? error ?? '').toLowerCase();
+  if (error?.code === 'ERR_MODULE_NOT_FOUND' || /cannot find package ['"]playwright/.test(message)) return 'playwright_module_missing';
+  if (/executable doesn.t exist|executable.*missing|browser executable|headless-shell/.test(message)) return 'chromium_executable_missing';
+  if (/shared librar|cannot open shared object|lib(?:nss|atk|gbm|asound|x11|xkbcommon|drm)/.test(message)) return 'linux_browser_dependency_missing';
+  if (/timeout|timed out|exceeded the timeout/.test(message)) return 'navigation_timeout';
+  if (/page crashed|target page, context or browser has been closed/.test(message)) return 'page_crashed_or_closed';
+  if (/redirected outside the approved domain/.test(message)) return 'redirect_outside_boundary';
+  if (/net::err_|navigation|connection refused|dns|socket/.test(message)) return 'navigation_failed';
+  return 'browser_render_failed';
+}
+
+function browserRuntimeInfo(playwright) {
+  let executablePath = null;
+  try { executablePath = playwright?.chromium?.executablePath?.() || null; } catch { /* report a null path */ }
+  return {
+    platform: process.platform,
+    architecture: process.arch,
+    nodeVersion: process.version,
+    processId: process.pid,
+    browserPathMode: process.env.PLAYWRIGHT_BROWSERS_PATH === '0' ? 'hermetic' : (process.env.PLAYWRIGHT_BROWSERS_PATH ? 'configured' : 'default-cache'),
+    executablePath,
+    executableExists: Boolean(executablePath && fs.existsSync(executablePath)),
+  };
+}
+
+function logDiagnostic(message, { category, url, runtime, error } = {}) {
+  console.error(message, {
+    category,
+    url: url ? safeLogUrl(url) : undefined,
+    errorName: error?.name,
+    errorCode: error?.code,
+    errorMessage: error ? safeMessage(error) : undefined,
+    runtime,
+  });
+}
+
+function recordBrowserFailure(error, category, runtime) {
+  browserFailure = { category, reason: safeMessage(error), runtime };
+  logDiagnostic('SEO browser renderer unavailable', { category, runtime, error });
+  browserUnavailable = true;
+  browserPromise = null;
+  return browserFailure;
 }
 
 async function loadBrowser() {
   if (!enabled()) return null;
   if (browserUnavailable) return null;
   browserPromise ??= (async () => {
+    let playwright;
     try {
-      const playwright = await import('playwright');
-      return await playwright.chromium.launch({ headless: true });
+      playwright = await import('playwright');
+      const runtime = browserRuntimeInfo(playwright);
+      console.info('SEO browser runtime check', runtime);
+      if (!runtime.executableExists) {
+        const error = Object.assign(new Error('Playwright Chromium executable is missing.'), { code: 'seo_browser_executable_missing' });
+        recordBrowserFailure(error, 'chromium_executable_missing', runtime);
+        return null;
+      }
+      const browser = await playwright.chromium.launch({ headless: true });
+      console.info('SEO browser started', { category: 'browser_started', runtime });
+      return browser;
     } catch (error) {
-      browserPromise = null;
-      if (error?.code === 'ERR_MODULE_NOT_FOUND' || /Cannot find package ['"]playwright|Executable doesn't exist|browserType\.launch/i.test(String(error?.message))) { browserUnavailable = true; return null; }
-      throw Object.assign(new Error('The browser renderer could not start.'), { code: 'seo_browser_start_failed', cause: error });
+      const runtime = browserRuntimeInfo(playwright);
+      recordBrowserFailure(error, classifySeoBrowserError(error), runtime);
+      return null;
     }
   })();
   return browserPromise;
+}
+
+export function getSeoBrowserDiagnostics() {
+  return {
+    enabled: enabled(),
+    browserUnavailable,
+    browserStarted: Boolean(browserPromise && !browserUnavailable),
+    failure: browserFailure ? { category: browserFailure.category, reason: browserFailure.reason, runtime: browserFailure.runtime } : null,
+  };
 }
 
 /**
@@ -30,16 +115,20 @@ async function loadBrowser() {
  * rendering can still run the safe HTTP auditor and report the limitation.
  */
 export async function renderSeoPage({ url, boundary, deadline }) {
-  if (!enabled()) return { status: 'NOT_ENABLED', reason: 'SEO_BROWSER_ENABLED=false' };
+  if (!enabled()) return { status: 'NOT_ENABLED', reason: 'SEO_BROWSER_ENABLED=false', errorCategory: 'renderer_disabled' };
+  if (Date.now() >= deadline) return { status: 'TIME_LIMIT', reason: 'SEO audit deadline expired before browser launch.', errorCategory: 'audit_deadline_exceeded' };
   const browser = await loadBrowser();
-  if (!browser) return { status: 'UNAVAILABLE', reason: 'Playwright or its Chromium runtime is not installed in the worker environment.' };
-  if (Date.now() >= deadline) return { status: 'TIME_LIMIT' };
+  if (!browser) return { status: 'UNAVAILABLE', reason: browserFailure?.reason || 'Playwright Chromium is unavailable in the worker runtime.', errorCategory: browserFailure?.category || 'browser_unavailable', diagnostics: getSeoBrowserDiagnostics() };
 
-  const context = await browser.newContext({ userAgent: 'GMBOT-SEO-Audit/1.0 (rendered)' });
-  const page = await context.newPage();
   const started = Date.now();
+  let context;
+  let page;
   let response;
+  let pageCrashed = false;
   try {
+    context = await browser.newContext({ userAgent: 'GMBOT-SEO-Audit/1.0 (rendered)' });
+    page = await context.newPage();
+    page.on('crash', () => { pageCrashed = true; });
     await context.route('**/*', async (route) => {
       const requestUrl = route.request().url();
       const resourceType = route.request().resourceType();
@@ -62,20 +151,28 @@ export async function renderSeoPage({ url, boundary, deadline }) {
         const headings = container?.querySelectorAll?.('h1, h2, h3, h4, h5, h6').length || 0;
         return Boolean(container && (text.split(/\s+/).filter(Boolean).length >= 3 || headings > 0));
       }, undefined, { timeout: hydrationTimeout });
-    } catch {
+    } catch (error) {
       hydrationReady = false;
+      logDiagnostic('SEO browser hydration wait timed out', { category: 'hydration_timeout', url, error });
     }
     await page.waitForLoadState('networkidle', { timeout: 2_000 }).catch(() => {});
     const finalUrl = await safePublicUrl(page.url());
     if (!sameBoundary(finalUrl, boundary, { allowProtocolUpgrade: true })) throw Object.assign(new Error('The rendered page redirected outside the approved domain.'), { status: 422 });
     const html = await page.content();
     const validation = validateRenderedHtml(html);
-    if (!validation.valid) return { status: 'FAILED', reason: validation.reason, url: finalUrl.toString(), statusCode: response?.status?.() ?? null, renderTimeMs: Date.now() - started };
-    if (!hydrationReady && validation.evidence.visibleWords < 3 && validation.evidence.headings === 0) return { status: 'FAILED', reason: 'rendered_hydration_timeout', url: finalUrl.toString(), statusCode: response?.status?.() ?? null, renderTimeMs: Date.now() - started };
-    return { status: 'RENDERED', html, url: finalUrl.toString(), statusCode: response?.status?.() ?? null, renderTimeMs: Date.now() - started, extraction: { visibleWords: validation.evidence.visibleWords, headings: validation.evidence.headings } };
+    if (!validation.valid) {
+      const error = Object.assign(new Error(validation.reason), { code: 'rendered_content_empty' });
+      logDiagnostic('SEO browser DOM extraction failed', { category: 'rendered_content_empty', url, runtime: { visibleWords: validation.evidence.visibleWords, headings: validation.evidence.headings }, error });
+      return { status: 'FAILED', reason: validation.reason, errorCategory: 'rendered_content_empty', url: finalUrl.toString(), statusCode: response?.status?.() ?? null, renderTimeMs: Date.now() - started };
+    }
+    return { status: 'RENDERED', html, url: finalUrl.toString(), statusCode: response?.status?.() ?? null, renderTimeMs: Date.now() - started, extraction: { visibleWords: validation.evidence.visibleWords, headings: validation.evidence.headings, hydrationReady } };
+  } catch (error) {
+    const category = pageCrashed ? 'page_crashed_or_closed' : classifySeoBrowserError(error);
+    logDiagnostic('SEO browser page render failed', { category, url, error });
+    return { status: 'FAILED', reason: safeMessage(error), errorCategory: category, url: page?.url?.() || String(url), statusCode: response?.status?.() ?? null, renderTimeMs: Date.now() - started };
   } finally {
-    await page.close().catch(() => {});
-    await context.close().catch(() => {});
+    await page?.close?.().catch?.(() => {});
+    await context?.close?.().catch?.(() => {});
   }
 }
 
@@ -83,6 +180,6 @@ export async function closeSeoBrowser() {
   const browser = await browserPromise?.catch?.(() => null);
   browserPromise = null;
   browserUnavailable = false;
+  browserFailure = undefined;
   await browser?.close?.().catch?.(() => {});
 }
-

@@ -20,7 +20,7 @@ Google Drive post-media rotation stores authenticated Drive file IDs and deletes
 
 - Root directory: `backend`
 - Runtime: Node
-- Build command: `npm ci`
+- Build command: `npm ci && npx playwright install --with-deps chromium && npm run verify:seo-browser`
 - Start command: `npm run worker`
 
 The web and worker services must use the same `MONGODB_URI`, `REDIS_URL`, `JOB_QUEUE_NAME`, Google OAuth configuration, encryption key and Gemini configuration. They must point at the same Redis queue name.
@@ -32,6 +32,8 @@ When a separate Render Background Worker is not available, the web service can t
 ```text
 npm run start:combined
 ```
+
+For this combined service, use the browser-enabled build command above and set `PLAYWRIGHT_BROWSERS_PATH=0`; the worker child is the process that performs SEO rendering.
 
 This starts exactly one `server.js` process and one `worker.js` process under `scripts/combinedRunner.js`. The worker is the only process that registers the BullMQ scheduler, so no duplicate scheduler is introduced. If either child exits unexpectedly, the supervisor terminates the sibling and exits so Render can restart the service. SIGTERM/SIGINT are forwarded to both children, with a bounded shutdown timeout.
 
@@ -96,7 +98,7 @@ GOOGLE_REVIEW_RETENTION_EXECUTION_ENABLED=false
 
 ## SEO audit providers and browser rendering
 
-SEO audits are safe HTTP measurements by default. Set `SEO_BROWSER_ENABLED=true` and install the Playwright package plus its Chromium runtime in the worker image to audit the final rendered DOM of JavaScript applications. `SEO_BROWSER_HYDRATION_TIMEOUT_MS` controls the bounded wait for a usable application DOM (default 8 seconds, capped at 15 seconds). If Playwright is absent, audits remain valid but store `renderStatus=UNAVAILABLE` and do not treat initial HTML as rendered content. Keep the browser worker isolated from internal networks; the renderer re-validates every navigation URL against the public same-host boundary.
+SEO audits are safe HTTP measurements by default. Set `SEO_BROWSER_ENABLED=true`, `PLAYWRIGHT_BROWSERS_PATH=0`, and install the Playwright package plus its Chromium runtime in the worker image to audit the final rendered DOM of JavaScript applications. The worker build must run `npm ci && npx playwright install --with-deps chromium && npm run verify:seo-browser`; the verification launches Chromium without navigating to a website and fails the build if the executable or Linux dependencies are unavailable. `SEO_BROWSER_HYDRATION_TIMEOUT_MS` controls the bounded wait for a usable application DOM (default 8 seconds, capped at 15 seconds). If Playwright is absent, audits remain valid but store `renderStatus=UNAVAILABLE` and do not treat initial HTML as rendered content. Keep the browser worker isolated from internal networks; the renderer re-validates every navigation URL against the public same-host boundary.
 
 For the reviewed backend image, install the browser during image build with `npx playwright install --with-deps chromium` (or the Windows/Linux equivalent supported by the image). Do not download browsers at request time.
 

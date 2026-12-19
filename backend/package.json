@@ -9,6 +9,7 @@
     "start": "node --import ./scripts/processStreamPreload.js server.js",
     "worker": "node --import ./scripts/processStreamPreload.js worker.js",
     "start:combined": "node scripts/combinedRunner.js",
+    "verify:seo-browser": "node scripts/verifySeoBrowser.js",
     "migrate:workspace": "node scripts/migrateWorkspaceFoundation.js",
     "migrate:client-report-indexes": "node scripts/migrateClientReportIndexes.js",
     "migrate:google-review-indexes": "node scripts/migrateGoogleReviewIndexes.js",
