@@ -4,8 +4,7 @@ import { BRANDING } from '../config/branding';
 
 export function Brand() {
   return <Link className="brand" to="/" aria-label={`${BRANDING.displayName} home`}>
-    <span className="brand-mark"><img src={BRANDING.logoPath} alt="" /></span>
-    <span className="brand-name">{BRANDING.displayName}<small>BUSINESS</small></span>
+    <span className="brand-mark"><img src={BRANDING.logoPath} alt={BRANDING.displayName} /></span>
   </Link>;
 }
 

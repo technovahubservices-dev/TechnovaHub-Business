@@ -12,6 +12,8 @@ const brandComponent = readFileSync(new URL('../src/components/ui.jsx', import.m
 const authPage = readFileSync(new URL('../src/pages/AuthPage.jsx', import.meta.url), 'utf8');
 const indexHtml = readFileSync(new URL('../index.html', import.meta.url), 'utf8');
 const favicon = readFileSync(new URL('../public/gmbot-favicon.svg', import.meta.url), 'utf8');
+const appCss = readFileSync(new URL('../src/App.css', import.meta.url), 'utf8');
+const indexCss = readFileSync(new URL('../src/index.css', import.meta.url), 'utf8');
 
 test('Overview invokes the existing scoped analytics API with the selected target and connection', () => {
   assert.match(dashboard, /PostTargetFields target=\{selectedTarget\} onChange=\{updateTarget\}/);
@@ -102,16 +104,27 @@ test('Overview does not label an incomplete target as UTC and refreshes the conf
 
 test('GMBOT branding is centralized and loaded by the document and shared brand component', () => {
   assert.match(branding, /displayName: 'GMBOT'/);
-  assert.match(branding, /logoPath: '\/gmbot-logo\.png'/);
+  assert.match(branding, /logoPath: '\/gmbot-mark\.png'/);
   assert.doesNotMatch(branding, /gmbot-logo\.jpeg/);
   assert.match(brandComponent, /BRANDING\.logoPath/);
   assert.match(brandComponent, /BRANDING\.displayName/);
+  assert.doesNotMatch(brandComponent, /brand-name/);
   assert.match(authPage, /BRANDING\.displayName/);
   assert.match(indexHtml, /<title>GMBOT<\/title>/);
   assert.match(indexHtml, /href="\/gmbot-favicon\.svg"/);
-  assert.match(favicon, /gmbot-logo\.png/);
+  assert.match(favicon, /gmbot-mark\.png/);
   assert.doesNotMatch(favicon, /gmbot-logo\.jpeg/);
-  const logo = new URL('../public/gmbot-logo.png', import.meta.url);
+  const logo = new URL('../public/gmbot-mark.png', import.meta.url);
   assert.equal(existsSync(logo), true);
   assert.ok(statSync(logo).size > 0);
+});
+
+test('shared UI refresh provides one responsive shell and reusable visual tokens', () => {
+  assert.match(indexCss, /--shadow-card/);
+  assert.match(indexCss, /--purple: #635bdb/);
+  assert.match(appCss, /\.sidebar \{[\s\S]*width: 256px/);
+  assert.match(appCss, /\.connection-selector \{/);
+  assert.match(appCss, /\.notification-popover \{/);
+  assert.match(appCss, /@media \(max-width: 480px\)/);
+  assert.match(appCss, /@media \(prefers-reduced-motion: reduce\)/);
 });
