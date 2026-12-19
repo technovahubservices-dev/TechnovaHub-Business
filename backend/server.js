@@ -6,6 +6,7 @@ import dotenv from 'dotenv';
 import express from 'express';
 import { rateLimit } from 'express-rate-limit';
 import helmet from 'helmet';
+import { BRANDING } from './config/branding.js';
 import { connectDatabase, disconnectDatabase } from './config/db.js';
 import { readGoogleConfig } from './config/google.js';
 import { readAiConfig } from './config/ai.js';
@@ -176,7 +177,7 @@ async function start() {
   });
   server.listen(port);
   await once(server, 'listening');
-  console.info(`TechnovaHub Business API listening on port ${port}`);
+  console.info(`${BRANDING.displayName} API listening on port ${port}`);
 }
 
 async function shutdown(reason, exitCode = 0) {

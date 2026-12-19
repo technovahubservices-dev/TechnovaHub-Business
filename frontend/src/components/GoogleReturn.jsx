@@ -1,6 +1,7 @@
 import { X } from 'lucide-react';
 import { useSearchParams } from 'react-router-dom';
 import { useGoogle } from '../hooks/contexts';
+import { BRANDING } from '../config/branding';
 import { Notice } from './ui';
 
 const outcomes = {
@@ -8,7 +9,7 @@ const outcomes = {
   cancelled: ['info', 'Google authorization was cancelled.'],
   invalid_state: ['error', 'This Google authorization link expired or could not be verified. Start again from Business Profiles.'],
   authorization_failed: ['error', 'Google authorization did not finish. Please try again.'],
-  account_unavailable: ['error', 'The TechnovaHub account that started this request is unavailable.'],
+  account_unavailable: ['error', `The ${BRANDING.displayName} account that started this request is unavailable.`],
   exchange_failed: ['error', 'Google authorization could not be completed. Please try again.'],
   missing_refresh_token: ['error', 'Google did not grant offline access. Start a new connection and confirm the consent request.'],
   permission_required: ['error', 'Allow Business Profile access on the Google consent screen to connect.'],

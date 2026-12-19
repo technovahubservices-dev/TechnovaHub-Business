@@ -5,9 +5,10 @@ import MediaAsset from '../models/MediaAsset.js';
 import GoogleConnection from '../models/GoogleConnection.js';
 import GoogleLocationLink from '../models/GoogleLocationLink.js';
 import { mediaProxyTtlSeconds } from './mediaProxyPolicy.js';
+import { BRANDING } from '../config/branding.js';
 
 const DRIVE_SCOPE = 'https://www.googleapis.com/auth/drive.file';
-const FOLDER_NAME = 'TechnovaHub Business Post Media';
+const FOLDER_NAME = BRANDING.mediaFolderName;
 const MAX_BYTES = 5 * 1024 * 1024;
 const scopeId = (value) => String(value || '').split('/').filter(Boolean).at(-1) || '';
 

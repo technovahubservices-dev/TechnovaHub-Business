@@ -10,7 +10,7 @@ Use a trusted operator host. Supply these values to the process through an appro
 | --- | --- |
 | `MONGODB_URI` | Existing MongoDB URI, supplied through the local PowerShell environment. Use a read-only database credential. The database name is read from the URI path, or from optional `MONGODB_DB_NAME` if the URI has no database path. |
 | `MONGODB_DB_NAME` | Optional database name used only when `MONGODB_URI` does not contain one. |
-| `GOOGLE_REVIEWS_DIAGNOSTIC_SESSION` | Current TechnovaHub access-session JWT for the owner of the affected workspace and linked Google connection. The existing `GOOGLE_REVIEWS_DIAGNOSTIC_AFFECTED_SESSION` name is accepted as a compatibility fallback. |
+| `GOOGLE_REVIEWS_DIAGNOSTIC_SESSION` | Current GMBOT access-session JWT for the owner of the affected workspace and linked Google connection. The existing `GOOGLE_REVIEWS_DIAGNOSTIC_AFFECTED_SESSION` name is accepted as a compatibility fallback. |
 | `JWT_SECRET` | Existing application JWT verification secret. |
 | `GOOGLE_TOKEN_ENCRYPTION_KEY` | Existing base64 application key used to encrypt the stored Google credentials. |
 

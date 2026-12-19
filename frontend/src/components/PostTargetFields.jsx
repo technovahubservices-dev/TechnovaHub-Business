@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useGoogle } from '../hooks/contexts';
 import { useGoogleDirectory } from '../hooks/useGoogleDirectory';
+import { BRANDING } from '../config/branding';
 import { apiMessage } from '../services/api';
 import { googleId, googlePosts } from '../services/googlePosts';
 import { Field, Notice } from './ui';
@@ -26,8 +27,9 @@ export default function PostTargetFields({ target, onChange }) {
   const google = useGoogle();
   const [version, setVersion] = useState(0);
   const [businesses, setBusinesses] = useState(null);
-  const accounts = useGoogleDirectory('accounts', { active: Boolean(target.business) });
-  const locations = useGoogleDirectory('locations', { accountId: googleId(target.account), active: Boolean(target.account) });
+  const hasSelectedConnection = Boolean(google.selectedConnectionId);
+  const accounts = useGoogleDirectory('accounts', { active: Boolean(target.business) && hasSelectedConnection });
+  const locations = useGoogleDirectory('locations', { accountId: googleId(target.account), active: Boolean(target.account) && hasSelectedConnection });
 
   useEffect(() => {
     const controller = new AbortController();
@@ -42,12 +44,13 @@ export default function PostTargetFields({ target, onChange }) {
   return <div className="stack-form post-target-fields">
     <Picker id="post-business" label="Business" items={businesses?.items ?? []} selected={target.business} choose={(business) => onChange({ business, account: null, location: null })}
       directory={{ loading: businesses?.version !== version, error: businesses?.error, retry: () => setVersion((value) => value + 1) }} />
-    {businesses?.items?.length === 0 && <p className="detail-text">Your account has no TechnovaHub business memberships.</p>}
+    {businesses?.items?.length === 0 && <p className="detail-text">Your account has no {BRANDING.displayName} business memberships.</p>}
     {google.loading && <p className="detail-text">Checking your Google connection…</p>}
-    {!google.loading && !google.connection?.connected && <p className="detail-text">{google.error || 'Connect Google to select a location.'} <Link className="text-link" to="/business-profiles">Manage Google connection</Link></p>}
-    {target.business && google.connection?.connected && <Picker id="post-account" label="Google account" items={accounts.data?.accounts ?? []} selected={target.account} choose={(account) => onChange({ ...target, account, location: null })} directory={accounts} />}
-    {target.business && accounts.data?.accounts.length === 0 && <p className="detail-text">Google returned no accounts on this page.</p>}
-    {target.account && google.connection?.connected && <Picker id="post-location" label="Google location" items={locations.data?.locations ?? []} selected={target.location} choose={(location) => onChange({ ...target, location })} directory={locations} />}
-    {target.account && locations.data?.locations.length === 0 && <p className="detail-text">Google returned no locations on this page.</p>}
+    {!google.loading && !hasSelectedConnection && (google.connections?.length ?? 0) > 1 && <p className="detail-text">Select a Google connection above to choose a Google account.</p>}
+    {!google.loading && !hasSelectedConnection && (google.connections?.length ?? 0) <= 1 && !google.connection?.connected && <p className="detail-text">{google.error || 'Connect Google to select a location.'} <Link className="text-link" to="/business-profiles">Manage Google connection</Link></p>}
+    {target.business && hasSelectedConnection && google.connection?.connected && <Picker id="post-account" label="Google account" items={accounts.data?.accounts ?? []} selected={target.account} choose={(account) => onChange({ ...target, account, location: null })} directory={accounts} />}
+    {target.business && hasSelectedConnection && accounts.data?.accounts.length === 0 && <p className="detail-text">Google returned no accounts on this page.</p>}
+    {target.account && hasSelectedConnection && google.connection?.connected && <Picker id="post-location" label="Google location" items={locations.data?.locations ?? []} selected={target.location} choose={(location) => onChange({ ...target, location })} directory={locations} />}
+    {target.account && hasSelectedConnection && locations.data?.locations.length === 0 && <p className="detail-text">Google returned no locations on this page.</p>}
   </div>;
 }

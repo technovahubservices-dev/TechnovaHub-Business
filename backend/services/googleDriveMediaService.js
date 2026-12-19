@@ -4,8 +4,9 @@ import { google } from 'googleapis';
 import GoogleDriveMedia from '../models/GoogleDriveMedia.js';
 import GoogleConnection from '../models/GoogleConnection.js';
 import { mediaProxyExpirySeconds } from './mediaProxyPolicy.js';
+import { BRANDING } from '../config/branding.js';
 
-export const DRIVE_FOLDER_NAME = 'TechnovaHub Business Post Media';
+export const DRIVE_FOLDER_NAME = BRANDING.mediaFolderName;
 export const IMAGE_BATCH_SIZE = 10;
 export const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
 export const SUPPORTED_IMAGE_TYPES = new Set(['image/jpeg', 'image/png', 'image/webp']);

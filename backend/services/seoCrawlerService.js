@@ -2,7 +2,7 @@ import dns from 'node:dns/promises';
 import net from 'node:net';
 import https from 'node:https';
 
-const USER_AGENT = 'TechnovaHub-SEO-Audit/1.0';
+const USER_AGENT = 'GMBOT-SEO-Audit/1.0';
 
 function hostValue(host) {
   return String(host || '').toLowerCase().replace(/^\[|\]$/g, '').split('%')[0];

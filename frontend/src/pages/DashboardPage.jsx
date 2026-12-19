@@ -4,6 +4,7 @@ import { Link } from 'react-router-dom';
 import { Area, AreaChart, CartesianGrid, Legend, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
 import PostTargetFields from '../components/PostTargetFields';
 import { EmptyState, Notice, PageHeading } from '../components/ui';
+import { BRANDING } from '../config/branding';
 import { useAuth, useDrafts, useGoogle } from '../hooks/contexts';
 import { useGoogleDirectory } from '../hooks/useGoogleDirectory';
 import { googleAnalytics } from '../services/googleAnalytics';
@@ -19,6 +20,15 @@ const quickActions = [
 ];
 
 const chartDate = (value) => new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric', timeZone: 'UTC' }).format(new Date(`${value}T00:00:00Z`));
+const validTimeZone = (value) => {
+  if (typeof value !== 'string' || !value.trim()) return null;
+  try {
+    new Intl.DateTimeFormat('en-US', { timeZone: value }).format();
+    return value;
+  } catch {
+    return null;
+  }
+};
 
 function targetPrompt(target, activeWorkspace, connection, selectedConnectionId) {
   if (!connection?.connected) return 'Connect Google to select a reporting location.';
@@ -34,16 +44,17 @@ function targetPrompt(target, activeWorkspace, connection, selectedConnectionId)
 function PerformanceChart({ target, activeWorkspace, connection, selectedConnectionId }) {
   const [preset, setPreset] = useState(7);
   const [analyticsState, setAnalyticsState] = useState({ key: '', status: 'idle', result: null });
-  const [rangeState, setRangeState] = useState({ key: '', timezone: 'UTC', range: analyticsRange(7) });
+  const [rangeState, setRangeState] = useState({ key: '', status: 'idle', timezone: null, range: null });
+  const [timezoneAttempt, setTimezoneAttempt] = useState(0);
   const targetReady = targetComplete(target) && connection?.connected === true && Boolean(selectedConnectionId) &&
     Boolean(activeWorkspace?.id) && String(target.business.id) === String(activeWorkspace.id);
-  const requestKey = [activeWorkspace?.id, selectedConnectionId, target.business?.id, target.account?.id, target.location?.id, preset].map((value) => value ?? '').join('|');
-  const visibleAnalytics = analyticsState.key === requestKey
+  const requestKey = [activeWorkspace?.id, selectedConnectionId, connection?.status, connection?.connectedAt, target.business?.id, target.account?.id, target.location?.id, preset, timezoneAttempt].map((value) => value ?? '').join('|');
+  const visibleAnalytics = targetReady && analyticsState.key === requestKey
     ? analyticsState
     : { status: targetReady ? 'loading' : 'idle', result: null };
-  const visibleRange = rangeState.key === requestKey
+  const visibleRange = targetReady && rangeState.key === requestKey
     ? rangeState
-    : { timezone: 'UTC', range: analyticsRange(preset) };
+    : { status: targetReady ? 'loading' : 'idle', timezone: null, range: null };
 
   useEffect(() => {
     if (!targetReady) return undefined;
@@ -52,7 +63,6 @@ function PerformanceChart({ target, activeWorkspace, connection, selectedConnect
     let active = true;
 
     async function load() {
-      let nextTimezone = 'UTC';
       try {
         const response = await googlePostAutomationApi.settings({
           businessId: target.business.id,
@@ -60,23 +70,26 @@ function PerformanceChart({ target, activeWorkspace, connection, selectedConnect
           accountId: target.account.id,
           locationId: target.location.id,
         }, controller.signal);
-        nextTimezone = response.settings?.timezone || 'UTC';
+        const nextTimezone = validTimeZone(response.settings?.timezone);
+        if (!nextTimezone) {
+          if (!controller.signal.aborted && active) setRangeState({ key: requestKey, status: 'unavailable', timezone: null, range: null });
+          return;
+        }
+        if (controller.signal.aborted || !active) return;
+        const nextRange = analyticsRange(preset, nextTimezone);
+        setRangeState({ key: requestKey, status: 'ready', timezone: nextTimezone, range: nextRange });
+        try {
+          const analyticsResponse = await googleAnalytics.overview(target, { ...nextRange, timezone: nextTimezone }, controller.signal, selectedConnectionId);
+          if (!controller.signal.aborted && active) {
+            setAnalyticsState({ key: requestKey, result: analyticsResponse, status: 'ready' });
+          }
+        } catch (error) {
+          if (!controller.signal.aborted && active) {
+            setAnalyticsState({ key: requestKey, result: { error: analyticsErrorMessage(error), code: error.response?.data?.code }, status: 'error' });
+          }
+        }
       } catch {
-        // Keep the same UTC fallback used by Analytics when settings are unavailable.
-      }
-      if (controller.signal.aborted || !active) return;
-
-      const nextRange = analyticsRange(preset, nextTimezone);
-      setRangeState({ key: requestKey, timezone: nextTimezone, range: nextRange });
-      try {
-        const response = await googleAnalytics.overview(target, { ...nextRange, timezone: nextTimezone }, controller.signal, selectedConnectionId);
-        if (!controller.signal.aborted && active) {
-          setAnalyticsState({ key: requestKey, result: response, status: 'ready' });
-        }
-      } catch (error) {
-        if (!controller.signal.aborted && active) {
-          setAnalyticsState({ key: requestKey, result: { error: analyticsErrorMessage(error), code: error.response?.data?.code }, status: 'error' });
-        }
+        if (!controller.signal.aborted && active) setRangeState({ key: requestKey, status: 'unavailable', timezone: null, range: null });
       }
     }
 
@@ -85,21 +98,24 @@ function PerformanceChart({ target, activeWorkspace, connection, selectedConnect
       active = false;
       controller.abort();
     };
-  }, [activeWorkspace?.id, preset, requestKey, selectedConnectionId, target, targetReady]);
+  }, [activeWorkspace?.id, preset, requestKey, selectedConnectionId, target, targetReady, timezoneAttempt]);
 
   const result = visibleAnalytics.result;
-  const status = visibleAnalytics.status;
+  const status = visibleRange.status === 'unavailable' ? 'timezone-unavailable' : visibleAnalytics.status;
   const { range, timezone } = visibleRange;
   const series = useMemo(() => normalizeAnalyticsSeries(result?.series || []), [result?.series]);
   const rows = useMemo(() => analyticsChartRows(series), [series]);
   const hasValues = rows.some((row) => Number.isFinite(row.search) || Number.isFinite(row.maps));
   return <section className="card dashboard-card performance-card">
     <div className="card-heading"><div><h2>Performance overview</h2><p>Google Business Profile analytics</p></div><select aria-label="Analytics time period" className="range-select" value={preset} onChange={(event) => setPreset(Number(event.target.value))}><option value={7}>Last 7 days</option><option value={30}>Last 30 days</option></select></div>
-    <p className="detail-text">{range.startDate} to {range.endDate} ({timezone})</p>
+    {range && timezone
+      ? <p className="detail-text">{range.startDate} to {range.endDate} ({timezone})</p>
+      : <p className="detail-text" role={targetReady ? 'status' : undefined}>{status === 'timezone-unavailable' ? 'Business timezone is unavailable. Reporting is waiting for timezone settings.' : targetReady ? 'Loading business timezone…' : 'Select a Google location to determine the business timezone.'}</p>}
     {result?.coverage?.complete === false && <Notice tone="warning">Google returned incomplete daily coverage. Missing values are shown as unavailable.</Notice>}
     <div className="chart-wrap">
       {status === 'idle' && <EmptyState icon={BarChart3} title="Choose a Google location" description={targetPrompt(target, activeWorkspace, connection, selectedConnectionId)} />}
       {status === 'loading' && <section className="analytics-loading" role="status">Loading Google analytics…</section>}
+      {status === 'timezone-unavailable' && <EmptyState icon={BarChart3} title="Business timezone unavailable" description="Set or restore the business timezone before loading reporting data."><button type="button" className="button button-secondary" onClick={() => setTimezoneAttempt((value) => value + 1)}>Retry</button></EmptyState>}
       {status === 'error' && <Notice tone="error">{result.error}</Notice>}
       {status === 'ready' && !hasValues && <EmptyState icon={BarChart3} title="No reporting data" description="Google returned no daily values for this range." />}
       {status === 'ready' && hasValues && <div className="chart-canvas" aria-label="Google Business Profile performance chart"><ResponsiveContainer width="100%" height="100%">
@@ -122,18 +138,20 @@ export default function DashboardPage() {
   const { connection, selectedConnectionId, loading, error } = useGoogle();
   const { drafts } = useDrafts();
   const locations = useGoogleDirectory('locationCount');
-  const [target, setTarget] = useState({ business: null, account: null, location: null });
+  const [targetState, setTargetState] = useState({ workspaceId: '', connectionId: '', target: { business: null, account: null, location: null } });
   const [googleLabel] = connectionLabel(connection, loading, error);
   const connected = connection?.connected === true;
+  const target = targetState.workspaceId === activeWorkspace?.id && targetState.connectionId === selectedConnectionId
+    ? targetState.target
+    : { business: null, account: null, location: null };
   const selectedTarget = activeWorkspace?.id && target.business && String(target.business.id) === String(activeWorkspace.id)
     ? target
     : { business: activeWorkspace ? { id: activeWorkspace.id, name: activeWorkspace.name } : null, account: null, location: null };
   const updateTarget = (next) => {
-    if (!activeWorkspace?.id || String(next.business?.id) !== String(activeWorkspace.id)) {
-      setTarget({ business: selectedTarget.business, account: null, location: null });
-      return;
-    }
-    setTarget(next);
+    const scopedTarget = !activeWorkspace?.id || String(next.business?.id) !== String(activeWorkspace.id)
+      ? { business: selectedTarget.business, account: null, location: null }
+      : next;
+    setTargetState({ workspaceId: activeWorkspace?.id ?? '', connectionId: selectedConnectionId, target: scopedTarget });
   };
 
   const metrics = [
@@ -146,7 +164,7 @@ export default function DashboardPage() {
   activity.sort((a, b) => new Date(b.at) - new Date(a.at));
 
   return <>
-    <PageHeading title="Overview" description={`Welcome back, ${user.name.split(' ')[0]}. Here’s what’s happening in your workspace.`}>
+    <PageHeading title="Overview" description={`Welcome back, ${user.name.split(' ')[0]}. Here’s what’s happening in your ${BRANDING.displayName} workspace.`}>
       <Link className="button button-primary" to="/posts?compose=1"><Plus size={18} /> Create post</Link>
     </PageHeading>
     <section className="dashboard-hero">

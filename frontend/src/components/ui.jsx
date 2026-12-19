@@ -1,10 +1,11 @@
-import { AlertCircle, Layers3 } from 'lucide-react';
+import { AlertCircle } from 'lucide-react';
 import { Link } from 'react-router-dom';
+import { BRANDING } from '../config/branding';
 
 export function Brand() {
-  return <Link className="brand" to="/" aria-label="TechnovaHub Business home">
-    <span className="brand-mark"><Layers3 size={22} /></span>
-    <span className="brand-name">Technova<span>Hub</span><small>BUSINESS</small></span>
+  return <Link className="brand" to="/" aria-label={`${BRANDING.displayName} home`}>
+    <span className="brand-mark"><img src={BRANDING.logoPath} alt="" /></span>
+    <span className="brand-name">{BRANDING.displayName}<small>BUSINESS</small></span>
   </Link>;
 }
 

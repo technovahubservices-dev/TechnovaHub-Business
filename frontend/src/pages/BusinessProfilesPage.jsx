@@ -3,6 +3,7 @@ import { Link } from 'react-router-dom';
 import GoogleConnection from '../components/GoogleConnection';
 import GoogleDirectoryState from '../components/GoogleDirectoryState';
 import { PageHeading } from '../components/ui';
+import { BRANDING } from '../config/branding';
 import { useGoogleDirectory } from '../hooks/useGoogleDirectory';
 import { useGoogle } from '../hooks/contexts';
 import { apiMessage } from '../services/api';
@@ -44,7 +45,7 @@ function ConnectExistingProfile() {
 
   if (!connection?.connected) return null;
   return <section className="card form-card" aria-label="Connect an existing Google Business Profile">
-    <div className="section-intro"><h2>Connect an existing profile</h2><p>Select a Google account and an accessible location. TechnovaHub verifies access with Google before saving the workspace link.</p></div>
+    <div className="section-intro"><h2>Connect an existing profile</h2><p>Select a Google account and an accessible location. {BRANDING.displayName} verifies access with Google before saving the workspace link.</p></div>
     {status && <p className={`detail-text ${status.tone === 'error' ? 'text-error' : status.tone === 'success' ? 'text-success' : ''}`} role="status">{status.text}</p>}
     <div className="form-grid">
       {businesses.length > 1 && <label className="field"><span>Workspace</span><select value={businessId} onChange={(event) => setBusinessId(event.target.value)}><option value="">Choose workspace</option>{businesses.map((item) => <option key={item.id} value={item.id}>{item.name || item.id}</option>)}</select></label>}

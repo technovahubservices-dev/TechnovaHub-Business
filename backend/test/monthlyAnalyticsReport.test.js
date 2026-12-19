@@ -57,7 +57,7 @@ test('recipient validation is normalized and fail-closed', () => {
 test('Resend email sends a PDF with idempotency and never returns provider content', async () => {
   let request;
   const result = await sendReportEmail({
-    config: { apiKey: 'secret-test-key', fromEmail: 'reports@example.com', fromName: 'TechnovaHub' },
+    config: { apiKey: 'secret-test-key', fromEmail: 'reports@example.com', fromName: 'GMBOT' },
     recipientEmail: 'owner@example.com', businessName: 'Demo Business', locationName: 'Main',
     report: { month: '2026-11' }, pdf: Buffer.from('%PDF-demo'), idempotencyKey: 'monthly-report:test',
     fetchImpl: async (...args) => { request = args; return { ok: true, status: 200, json: async () => ({ id: 're_123' }) }; },
@@ -68,11 +68,11 @@ test('Resend email sends a PDF with idempotency and never returns provider conte
   assert.equal(request[1].headers['Idempotency-Key'], resendIdempotencyKey('monthly-report:test', request[1].body));
   const body = JSON.parse(request[1].body);
   assert.equal(body.to[0], 'owner@example.com');
-  assert.equal(body.attachments[0].filename, 'technovahub-report-2026-11.pdf');
+  assert.equal(body.attachments[0].filename, 'gmbot-report-2026-11.pdf');
   assert.equal(body.attachments[0].content, Buffer.from('%PDF-demo').toString('base64'));
 
   let escapedBody;
-  await sendReportEmail({ config: { apiKey: 'secret-test-key', fromEmail: 'reports@example.com', fromName: 'TechnovaHub' }, recipientEmail: 'owner@example.com', businessName: '<Demo>', locationName: 'Main & Branch', report: { month: '2026-11' }, pdf: Buffer.from('pdf'), fetchImpl: async (_url, options) => { escapedBody = JSON.parse(options.body); return { ok: true, status: 200, json: async () => ({ id: 're_escaped' }) }; } });
+  await sendReportEmail({ config: { apiKey: 'secret-test-key', fromEmail: 'reports@example.com', fromName: 'GMBOT' }, recipientEmail: 'owner@example.com', businessName: '<Demo>', locationName: 'Main & Branch', report: { month: '2026-11' }, pdf: Buffer.from('pdf'), fetchImpl: async (_url, options) => { escapedBody = JSON.parse(options.body); return { ok: true, status: 200, json: async () => ({ id: 're_escaped' }) }; } });
   assert.match(escapedBody.html, /&lt;Demo&gt;/);
   assert.match(escapedBody.html, /Main &amp; Branch/);
 });
@@ -80,7 +80,7 @@ test('Resend email sends a PDF with idempotency and never returns provider conte
 test('Resend reuses a key for an identical payload but separates changed report content', async () => {
   const keys = [];
   const fetchImpl = async (_url, options) => { keys.push(options.headers['Idempotency-Key']); return { ok: true, status: 200, json: async () => ({ id: `re_${keys.length}` }) }; };
-  const input = { config: { apiKey: 'x', fromEmail: 'reports@example.com', fromName: 'TechnovaHub' }, recipientEmail: 'owner@example.com', businessName: 'Demo', locationName: 'Main', report: { month: '2026-11' }, idempotencyKey: 'monthly-report:operation-1', fetchImpl };
+  const input = { config: { apiKey: 'x', fromEmail: 'reports@example.com', fromName: 'GMBOT' }, recipientEmail: 'owner@example.com', businessName: 'Demo', locationName: 'Main', report: { month: '2026-11' }, idempotencyKey: 'monthly-report:operation-1', fetchImpl };
   await sendReportEmail({ ...input, pdf: Buffer.from('same') });
   await sendReportEmail({ ...input, pdf: Buffer.from('same') });
   await sendReportEmail({ ...input, pdf: Buffer.from('changed') });
@@ -89,16 +89,16 @@ test('Resend reuses a key for an identical payload but separates changed report 
 });
 
 test('Resend rate limits are retryable and missing configuration is permanent', async () => {
-  await assert.rejects(() => sendReportEmail({ config: { apiKey: 'x', fromEmail: 'reports@example.com', fromName: 'TechnovaHub' }, recipientEmail: 'owner@example.com', report: { month: '2026-11' }, pdf: Buffer.from('pdf'), fetchImpl: async () => ({ ok: false, status: 429, json: async () => ({ message: 'slow down' }) }) }), (error) => error.code === 'resend_rate_limited' && error.retryable === true);
+  await assert.rejects(() => sendReportEmail({ config: { apiKey: 'x', fromEmail: 'reports@example.com', fromName: 'GMBOT' }, recipientEmail: 'owner@example.com', report: { month: '2026-11' }, pdf: Buffer.from('pdf'), fetchImpl: async () => ({ ok: false, status: 429, json: async () => ({ message: 'slow down' }) }) }), (error) => error.code === 'resend_rate_limited' && error.retryable === true);
   await assert.rejects(() => sendReportEmail({ config: null, recipientEmail: 'owner@example.com', report: { month: '2026-11' }, pdf: Buffer.from('pdf'), fetchImpl: async () => ({}) }), (error) => error.code === 'resend_not_configured' && error.retryable === false);
 });
 
 test('Resend idempotency conflicts are surfaced as permanent delivery errors', async () => {
-  await assert.rejects(() => sendReportEmail({ config: { apiKey: 'x', fromEmail: 'reports@example.com', fromName: 'TechnovaHub' }, recipientEmail: 'owner@example.com', report: { month: '2026-11' }, pdf: Buffer.from('pdf'), idempotencyKey: 'monthly-report:conflict', fetchImpl: async () => ({ ok: false, status: 409, json: async () => ({ message: 'idempotency conflict' }) }) }), (error) => error.code === 'resend_rejected' && error.status === 409 && error.retryable === false);
+  await assert.rejects(() => sendReportEmail({ config: { apiKey: 'x', fromEmail: 'reports@example.com', fromName: 'GMBOT' }, recipientEmail: 'owner@example.com', report: { month: '2026-11' }, pdf: Buffer.from('pdf'), idempotencyKey: 'monthly-report:conflict', fetchImpl: async () => ({ ok: false, status: 409, json: async () => ({ message: 'idempotency conflict' }) }) }), (error) => error.code === 'resend_rejected' && error.status === 409 && error.retryable === false);
 });
 
 test('Resend transport failures are marked uncertain for idempotent recovery', async () => {
-  await assert.rejects(() => sendReportEmail({ config: { apiKey: 'x', fromEmail: 'reports@example.com', fromName: 'TechnovaHub' }, recipientEmail: 'owner@example.com', report: { month: '2026-11' }, pdf: Buffer.from('pdf'), idempotencyKey: 'monthly-report:transport', fetchImpl: async () => { throw new Error('socket closed'); } }), (error) => error.code === 'resend_transport_error' && error.retryable === true);
+  await assert.rejects(() => sendReportEmail({ config: { apiKey: 'x', fromEmail: 'reports@example.com', fromName: 'GMBOT' }, recipientEmail: 'owner@example.com', report: { month: '2026-11' }, pdf: Buffer.from('pdf'), idempotencyKey: 'monthly-report:transport', fetchImpl: async () => { throw new Error('socket closed'); } }), (error) => error.code === 'resend_transport_error' && error.retryable === true);
 });
 
 test('monthly PDF includes honest unavailable values, coverage and stored activity', async () => {
@@ -116,7 +116,7 @@ test('monthly PDF includes honest unavailable values, coverage and stored activi
 
 test('monthly PDF keeps sections on deliberate pages and excludes keyword data', async () => {
   const pdf = await buildMonthlyReportPdf({
-    businessName: 'Technovahub', locationName: 'Lawspet Main Road',
+    businessName: 'Demo Business', locationName: 'Lawspet Main Road',
     report: {
       month: '2026-11', coverageStart: '2026-11-01', coverageEnd: '2026-11-30', timezone: 'Asia/Kolkata',
       metrics: { impressions: 1200, mapsImpressions: 900, websiteClicks: 42, calls: 0, directionRequests: null, messagingClicks: 7, newReviews: 3, newEnquiries: 2 },
@@ -128,7 +128,7 @@ test('monthly PDF keeps sections on deliberate pages and excludes keyword data',
   });
   const text = pdfText(pdf);
   assert.equal(pdfPageCount(pdf), 3);
-  assert.match(text, /Technovahub/);
+  assert.match(text, /GMBOT/);
   assert.match(text, /Daily Search and Maps performance/);
   assert.match(text, /Search impressionsMaps impressions/);
   assert.doesNotMatch(text, /secret-term|Keyword coverage|Search keywords|Search term|Search volume/);
@@ -160,7 +160,7 @@ test('monthly PDF preserves provider keyword provenance and reports sparse daily
     },
   });
   const text = pdfText(pdf);
-  assert.doesNotMatch(text, /technovahub|long tail term|Search keywords|Search term/);
+  assert.doesNotMatch(text, /long tail term|Search keywords|Search term/);
   assert.match(text, /Daily metric coverage: Incomplete; missing days remain unavailable\./);
   assert.doesNotMatch(text, /unavailable\.\./);
   assert.match(text, /1 numeric metric\./);
@@ -257,7 +257,7 @@ test('monthly report service fetches metrics, keywords, stores a PDF and sends o
       keywords: async () => { throw new Error('keyword fetch must not run for monthly reports'); },
     },
     fetchImpl: async (_url, options) => { sentRequest = options; return { ok: true, status: 200, json: async () => ({ id: 're_456' }) }; },
-    resendConfig: { apiKey: 'test-key', fromEmail: 'reports@example.com', fromName: 'TechnovaHub' },
+    resendConfig: { apiKey: 'test-key', fromEmail: 'reports@example.com', fromName: 'GMBOT' },
   });
   const result = await service.generateAndDeliver({ ...target, userId: 'u1', month: '2026-11', now: new Date('2026-12-02T01:00:00Z') });
   assert.equal(result.status, 'SENT');
@@ -304,7 +304,7 @@ test('development manual force-send bypasses a prior SENT record with a fresh id
     linkModel: { findOne: () => ({ lean: async () => ({ linkedBy: 'owner', displayName: 'Main' }) }) },
     reviewModel: { countDocuments: async () => 0 }, enquiryModel: { countDocuments: async () => 0 }, operationModel: { aggregate: async () => [] },
     businessModel: { findById: () => ({ select: () => ({ lean: async () => ({ businessName: 'Demo' }) }) }) },
-    resendConfig: { apiKey: 'test-key', fromEmail: 'reports@example.com', fromName: 'TechnovaHub' },
+    resendConfig: { apiKey: 'test-key', fromEmail: 'reports@example.com', fromName: 'GMBOT' },
     fetchImpl: async (_url, options) => { providerCalls += 1; requestBody = JSON.parse(options.body); return { ok: true, status: 200, json: async () => ({ id: 're_new' }) }; },
   });
   try {
@@ -355,7 +355,7 @@ test('monthly report preserves unavailable performance data and counts Google cr
     reportModel, settingsModel, linkModel, reviewModel, enquiryModel: { countDocuments: async () => 0 }, operationModel: { aggregate: async () => [] },
     businessModel: { findById: () => ({ select: () => ({ lean: async () => ({ businessName: 'Demo' }) }) }) },
     connectionService: { withAccessToken: async () => ({ providerError: { response: { status: 401 }, message: 'token expired' } }) },
-    resendConfig: { apiKey: 'test-key', fromEmail: 'reports@example.com', fromName: 'TechnovaHub' },
+    resendConfig: { apiKey: 'test-key', fromEmail: 'reports@example.com', fromName: 'GMBOT' },
     fetchImpl: async () => ({ ok: true, status: 200, json: async () => ({ id: 're_2' }) }),
   });
   const result = await service.generateAndDeliver({ ...target, userId: 'u1', month: '2026-11', now: new Date('2026-12-02T01:00:00Z') });
@@ -378,7 +378,7 @@ test('monthly report generation uses the shared keyword-aware service without se
     connectionService: { withAccessToken: async (_user, callback) => ({ data: await callback('token') }) },
     performanceClient: { multi: async () => ({ multiDailyMetricTimeSeries: [] }), keywords: async () => { throw new Error('keyword fetch must not run for monthly reports'); } },
     fetchImpl: async () => { sent = true; return { ok: true, status: 200, json: async () => ({ id: 'unexpected' }) }; },
-    resendConfig: { apiKey: 'test-key', fromEmail: 'reports@example.com', fromName: 'TechnovaHub' },
+    resendConfig: { apiKey: 'test-key', fromEmail: 'reports@example.com', fromName: 'GMBOT' },
   });
   const result = await service.generateReport({ ...target, userId: 'u1', month: '2026-11', now: new Date('2026-12-01T01:00:00Z') });
   assert.equal(result.status, 'GENERATED');

@@ -5,9 +5,13 @@ import { useGoogle } from './contexts';
 const loaders = { accounts: googleApi.accounts, locations: googleApi.locations, locationCount: countGoogleLocations };
 
 export function useGoogleDirectory(resource, { accountId, active = true } = {}) {
-  const { connection, loading, error: connectionError, retry: retryConnection } = useGoogle();
-  const enabled = active && connection?.connected === true && !loading;
-  const connectionId = connection?.connectionId;
+  const { connection, selectedConnectionId, loading, error: connectionError, retry: retryConnection } = useGoogle();
+  const enabled = active && Boolean(selectedConnectionId) && connection?.connected === true && !loading;
+  // The selected connection is the authoritative scope. The status response
+  // can arrive later than the connection list, especially during startup or
+  // after switching connections, so relying only on connection.connectionId
+  // can issue an unscoped directory request.
+  const connectionId = selectedConnectionId;
   const scope = JSON.stringify([connection?.connectedAt, connectionId, accountId]);
   const [page, setPage] = useState({ connectionDate: null, tokens: [undefined] });
   const tokens = page.connectionDate === scope ? page.tokens : [undefined];

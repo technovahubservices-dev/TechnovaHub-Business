@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { ArrowRight, CalendarDays, Eye, EyeOff, MapPin, Store } from 'lucide-react';
 import { Link, useLocation } from 'react-router-dom';
 import { Brand, Field, Notice } from '../components/ui';
+import { BRANDING } from '../config/branding';
 import { useAuth } from '../hooks/contexts';
 import { apiMessage } from '../services/api';
 
@@ -38,7 +39,7 @@ export default function AuthPage({ registration = false }) {
   return <main className="auth-page">
     <div className="auth-main"><Brand /><div className="auth-form-wrap">
       <h1>{registration ? 'Create your workspace' : 'Welcome back'}</h1>
-      <p className="auth-subtitle">{registration ? 'Set up your TechnovaHub Business account.' : 'Sign in to your TechnovaHub Business workspace.'}</p>
+      <p className="auth-subtitle">{registration ? `Set up your ${BRANDING.displayName} account.` : `Sign in to your ${BRANDING.displayName} workspace.`}</p>
       {notice && !registration && <Notice>{notice}</Notice>}
       {error && <Notice tone="error">{error}</Notice>}
       <form className="stack-form" onSubmit={submit}>
@@ -53,9 +54,9 @@ export default function AuthPage({ registration = false }) {
         </Field>
         <button className="button button-primary auth-submit" disabled={busy}>{busy ? (registration ? 'Creating account…' : 'Signing in…') : (registration ? 'Create account' : 'Sign in')}<ArrowRight size={18} /></button>
       </form>
-      <p className="auth-switch">{registration ? 'Already have an account?' : 'New to TechnovaHub?'} <Link to={registration ? '/login' : '/register'} state={state}>{registration ? 'Sign in' : 'Create an account'}</Link></p>
-    </div><span className="auth-footer">TechnovaHub Business</span></div>
-    <aside className="auth-feature" aria-label="TechnovaHub workspace">
+      <p className="auth-switch">{registration ? 'Already have an account?' : `New to ${BRANDING.displayName}?`} <Link to={registration ? '/login' : '/register'} state={state}>{registration ? 'Sign in' : 'Create an account'}</Link></p>
+    </div><span className="auth-footer">{BRANDING.displayName}</span></div>
+    <aside className="auth-feature" aria-label={`${BRANDING.displayName} workspace`}>
       <div className="auth-feature-copy"><span className="auth-kicker"><Store size={17} /> Google Business workspace</span><h2>Manage how your<br />business shows up.</h2><p>Connect your Google account, draft updates, and organize your content in one workspace.</p></div>
       <div className="auth-art" aria-hidden="true"><div className="auth-ring" /><span className="art-float art-pin"><MapPin size={32} /></span><span className="art-float art-calendar"><CalendarDays size={29} /></span><div className="art-board"><div className="art-window"><i /><i /><i /></div><div className="art-board-body"><div><Store size={42} /></div><span /><span /><span /></div></div></div>
     </aside>

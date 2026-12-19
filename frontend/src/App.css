@@ -21,9 +21,9 @@
 .icon-button { width: 36px; height: 36px; flex: none; padding: 0; }
 .button-row { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
 .brand { display: inline-flex; align-items: center; gap: 11px; width: fit-content; }
-.brand-mark { display: grid; width: 41px; height: 41px; place-items: center; color: #fff; background: linear-gradient(145deg, #896afb, #623ed8 72%); border-radius: 12px; box-shadow: 0 4px 10px #6345dc38; }
+.brand-mark { display: grid; width: 78px; height: 39px; place-items: center; flex: none; overflow: visible; background: transparent; }
+.brand-mark img { display: block; width: 100%; height: 100%; object-fit: contain; object-position: center; }
 .brand-name { display: block; color: var(--ink); font-size: 17px; font-weight: 800; letter-spacing: -.55px; line-height: 1; }
-.brand-name > span { color: var(--purple-dark); }
 .brand-name small { display: block; margin-top: 6px; color: #68738b; font-size: 9px; letter-spacing: 2.1px; }
 .card { min-width: 0; background: #fff; border: 1px solid var(--line); border-radius: var(--radius); box-shadow: 0 2px 5px #28365905; }
 .badge { display: inline-flex; width: fit-content; align-items: center; min-height: 23px; padding: 3px 8px; border-radius: 6px; white-space: nowrap; font-size: 11px; font-weight: 700; line-height: 1.2; }

@@ -1,10 +1,17 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync, statSync } from 'node:fs';
 import test from 'node:test';
 import { analyticsChartRows, analyticsRange, normalizeAnalyticsSeries } from '../src/services/googleAnalyticsUtils.js';
 
 const dashboard = readFileSync(new URL('../src/pages/DashboardPage.jsx', import.meta.url), 'utf8');
 const analyticsService = readFileSync(new URL('../src/services/googleAnalytics.js', import.meta.url), 'utf8');
+const directoryHook = readFileSync(new URL('../src/hooks/useGoogleDirectory.js', import.meta.url), 'utf8');
+const targetFields = readFileSync(new URL('../src/components/PostTargetFields.jsx', import.meta.url), 'utf8');
+const branding = readFileSync(new URL('../src/config/branding.js', import.meta.url), 'utf8');
+const brandComponent = readFileSync(new URL('../src/components/ui.jsx', import.meta.url), 'utf8');
+const authPage = readFileSync(new URL('../src/pages/AuthPage.jsx', import.meta.url), 'utf8');
+const indexHtml = readFileSync(new URL('../index.html', import.meta.url), 'utf8');
+const favicon = readFileSync(new URL('../public/gmbot-favicon.svg', import.meta.url), 'utf8');
 
 test('Overview invokes the existing scoped analytics API with the selected target and connection', () => {
   assert.match(dashboard, /PostTargetFields target=\{selectedTarget\} onChange=\{updateTarget\}/);
@@ -62,4 +69,49 @@ test('Overview prevents stale analytics responses after target changes or unmoun
   assert.match(dashboard, /!controller\.signal\.aborted && active/);
   assert.match(dashboard, /const requestKey = \[/);
   assert.match(dashboard, /analyticsState\.key === requestKey/);
+});
+
+test('Overview target selectors use the selected connection and cascade account to location', () => {
+  assert.match(directoryHook, /selectedConnectionId/);
+  assert.match(directoryHook, /const enabled = active && Boolean\(selectedConnectionId\)/);
+  assert.match(directoryHook, /const connectionId = selectedConnectionId;/);
+  assert.doesNotMatch(directoryHook, /selectedConnectionId \|\| connection\?\.connectionId/);
+  assert.match(directoryHook, /loaders\[resource\]\(\{ pageToken, accountId, connectionId \}/);
+  assert.match(targetFields, /useGoogleDirectory\('accounts'/);
+  assert.match(targetFields, /useGoogleDirectory\('locations', \{ accountId: googleId\(target\.account\)/);
+  assert.match(targetFields, /active: Boolean\(target\.business\) && hasSelectedConnection/);
+  assert.match(targetFields, /active: Boolean\(target\.account\) && hasSelectedConnection/);
+  assert.match(targetFields, /Select a Google connection above to choose a Google account/);
+  assert.match(targetFields, /choose=\{\(account\) => onChange\(\{ \.\.\.target, account, location: null \}\)\}/);
+  assert.match(targetFields, /choose=\{\(location\) => onChange\(\{ \.\.\.target, location \}\)\}/);
+  assert.doesNotMatch(targetFields, /options\[0\]/);
+  assert.match(dashboard, /const \[targetState, setTargetState\] = useState/);
+  assert.match(dashboard, /targetState\.connectionId === selectedConnectionId/);
+  assert.match(dashboard, /targetState\.workspaceId === activeWorkspace\?\.id/);
+  assert.match(dashboard, /account: null,\s+location: null/);
+});
+
+test('Overview does not label an incomplete target as UTC and refreshes the configured timezone', () => {
+  assert.match(dashboard, /Loading business timezone/);
+  assert.match(dashboard, /Select a Google location to determine the business timezone/);
+  assert.match(dashboard, /validTimeZone/);
+  assert.match(dashboard, /status: 'unavailable'/);
+  assert.match(dashboard, /Business timezone is unavailable/);
+  assert.doesNotMatch(dashboard, /response\.settings\?\.timezone \|\| 'UTC'/);
+});
+
+test('GMBOT branding is centralized and loaded by the document and shared brand component', () => {
+  assert.match(branding, /displayName: 'GMBOT'/);
+  assert.match(branding, /logoPath: '\/gmbot-logo\.png'/);
+  assert.doesNotMatch(branding, /gmbot-logo\.jpeg/);
+  assert.match(brandComponent, /BRANDING\.logoPath/);
+  assert.match(brandComponent, /BRANDING\.displayName/);
+  assert.match(authPage, /BRANDING\.displayName/);
+  assert.match(indexHtml, /<title>GMBOT<\/title>/);
+  assert.match(indexHtml, /href="\/gmbot-favicon\.svg"/);
+  assert.match(favicon, /gmbot-logo\.png/);
+  assert.doesNotMatch(favicon, /gmbot-logo\.jpeg/);
+  const logo = new URL('../public/gmbot-logo.png', import.meta.url);
+  assert.equal(existsSync(logo), true);
+  assert.ok(statSync(logo).size > 0);
 });

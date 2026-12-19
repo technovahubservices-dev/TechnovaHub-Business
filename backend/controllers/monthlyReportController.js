@@ -1,5 +1,6 @@
 import mongoose from 'mongoose';
 import { randomUUID } from 'node:crypto';
+import { BRANDING } from '../config/branding.js';
 import ExcelJS from 'exceljs';
 import MonthlyReportSettings from '../models/MonthlyReportSettings.js';
 import ClientReport from '../models/ClientReport.js';
@@ -99,7 +100,7 @@ export function createMonthlyReportController(dependencies = {}) {
     catch (error) { return res.status(error?.retryable ? 503 : 502).json({ error: 'Report retry failed.', code: error?.code ?? 'report_retry_failed' }); }
   }
   async function testEmail(req, res) {
-    const startedAt = Date.now(); const requestId = typeof req.id === 'string' && req.id ? req.id : (typeof req.requestId === 'string' && req.requestId ? req.requestId : randomUUID()); const currentWorkspace = workspaceId(req); const logger = req.logger ?? console; const diagnosticBase = { requestId, workspaceId: String(currentWorkspace), recipientConfigured: false, resendApiKeyPresent: Boolean(String(process.env.RESEND_API_KEY ?? '').trim()), senderConfigured: Boolean(normalizeRecipientEmail(process.env.RESEND_FROM_EMAIL) && String(process.env.RESEND_FROM_NAME ?? 'TechnovaHub').trim()) }; let diagnosticState = diagnosticBase; let stage = 'settings_lookup';
+    const startedAt = Date.now(); const requestId = typeof req.id === 'string' && req.id ? req.id : (typeof req.requestId === 'string' && req.requestId ? req.requestId : randomUUID()); const currentWorkspace = workspaceId(req); const logger = req.logger ?? console; const diagnosticBase = { requestId, workspaceId: String(currentWorkspace), recipientConfigured: false, resendApiKeyPresent: Boolean(String(process.env.RESEND_API_KEY ?? '').trim()), senderConfigured: Boolean(normalizeRecipientEmail(process.env.RESEND_FROM_EMAIL) && String(process.env.RESEND_FROM_NAME ?? BRANDING.displayName).trim()) }; let diagnosticState = diagnosticBase; let stage = 'settings_lookup';
     logger.info?.('Monthly report test email started', { ...diagnosticBase, stage });
     try {
       const settings = await settingsModel.findOne({ workspace: currentWorkspace }).lean(); const recipientEmail = normalizeRecipientEmail(settings?.recipientEmail); const configured = { ...diagnosticBase, recipientConfigured: Boolean(recipientEmail) }; diagnosticState = configured;

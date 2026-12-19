@@ -16,7 +16,8 @@ test('review reply instructions produce natural rating-only and feedback-aware s
   const ratingOnly = buildReviewReplyPrompt({ review: { ...review, reviewText: '' }, settings: settings() });
   assert.match(ratingOnly, /rating only and no written feedback/i);
   assert.match(ratingOnly, /without mentioning stars, the rating value/i);
-  assert.match(ratingOnly, /Thank you for choosing TechnovaHub/);
+  assert.match(ratingOnly, /Thank you for choosing the business/);
+  assert.doesNotMatch(ratingOnly, /on behalf of GMBOT|choosing GMBOT/i);
   assert.doesNotMatch(ratingOnly, /5-star rating|five-star rating/i);
 
   const positive = buildReviewReplyPrompt({ review: { ...review, reviewText: 'The team resolved my account issue quickly.' }, settings: settings() });
@@ -71,7 +72,7 @@ test('future rating-only suggestions use a neutral support reply without modifyi
     reviewId: reviewObjectId, workspaceId: workspace, userId: 'owner', draftOnly: true,
     ai: { model: 'gemini-test', generate: async (prompt) => {
       generatedPrompt = prompt;
-      return JSON.stringify({ content: 'Thank you for choosing TechnovaHub. We truly appreciate your support.' });
+      return JSON.stringify({ content: 'Thank you for choosing our business. We truly appreciate your support.' });
     } },
     notify: async () => null,
   });

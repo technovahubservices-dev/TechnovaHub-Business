@@ -8,6 +8,7 @@ import GoogleLocationLink from '../models/GoogleLocationLink.js';
 import GooglePostPublicationOperation from '../models/GooglePostPublicationOperation.js';
 import GoogleReview from '../models/GoogleReview.js';
 import MonthlyReportSettings from '../models/MonthlyReportSettings.js';
+import { BRANDING } from '../config/branding.js';
 import { analyticsCoverage, normalizeSeries } from '../controllers/googleAnalyticsController.js';
 import { googlePerformanceClient } from './googlePerformanceClient.js';
 import { assertTimezone, localWallTimeToUtc } from './postTimezone.js';
@@ -219,7 +220,7 @@ function reportKpi(document, x, y, width, height, label, value, status) {
 function reportHeader(document, report, businessName, locationName, compact = false) {
   const width = REPORT_PAGE_LAYOUT.width - REPORT_PAGE_LAYOUT.margin * 2;
   const top = compact ? 32 : 42;
-  document.fillColor(REPORT_THEME.purple).fontSize(compact ? 14 : 24).font('Helvetica-Bold').text('TechnovaHub Business', REPORT_PAGE_LAYOUT.margin, top, { width, lineBreak: false });
+  document.fillColor(REPORT_THEME.purple).fontSize(compact ? 14 : 24).font('Helvetica-Bold').text(BRANDING.displayName, REPORT_PAGE_LAYOUT.margin, top, { width, lineBreak: false });
   document.fillColor(REPORT_THEME.ink).fontSize(compact ? 10 : 17).font('Helvetica-Bold').text('Monthly Google Business Profile Report', REPORT_PAGE_LAYOUT.margin, top + (compact ? 20 : 32), { width, lineBreak: false });
   document.fillColor(REPORT_THEME.muted).fontSize(9).font('Helvetica').text(`${reportDisplayValue(businessName, 'Business name unavailable')}  |  ${reportDisplayValue(locationName, 'Location unavailable')}`, REPORT_PAGE_LAYOUT.margin, top + (compact ? 37 : 58), { width, lineBreak: false });
   document.fillColor(REPORT_THEME.muted).fontSize(9).text(`${reportDisplayValue(report.month)}  |  ${reportDisplayValue(report.coverageStart)} to ${reportDisplayValue(report.coverageEnd)}  |  ${reportDisplayValue(report.timezone)}`, REPORT_PAGE_LAYOUT.margin, top + (compact ? 51 : 75), { width, lineBreak: false });
@@ -237,7 +238,7 @@ function reportFooters(document, report) {
   for (let page = range.start; page < range.start + range.count; page += 1) {
     document.switchToPage(page);
     document.strokeColor(REPORT_THEME.border).lineWidth(0.7).moveTo(REPORT_PAGE_LAYOUT.margin, REPORT_PAGE_LAYOUT.footerY - 8).lineTo(REPORT_PAGE_LAYOUT.width - REPORT_PAGE_LAYOUT.margin, REPORT_PAGE_LAYOUT.footerY - 8).stroke();
-    document.fillColor(REPORT_THEME.muted).fontSize(8).font('Helvetica').text(`TechnovaHub Business  |  ${reportDisplayValue(report.month)}`, REPORT_PAGE_LAYOUT.margin, REPORT_PAGE_LAYOUT.footerY, { width: 300, lineBreak: false });
+    document.fillColor(REPORT_THEME.muted).fontSize(8).font('Helvetica').text(`${BRANDING.displayName}  |  ${reportDisplayValue(report.month)}`, REPORT_PAGE_LAYOUT.margin, REPORT_PAGE_LAYOUT.footerY, { width: 300, lineBreak: false });
     document.text(`Page ${page - range.start + 1} of ${range.count}`, REPORT_PAGE_LAYOUT.width - REPORT_PAGE_LAYOUT.margin - 110, REPORT_PAGE_LAYOUT.footerY, { width: 110, align: 'right', lineBreak: false });
   }
 }
@@ -305,7 +306,7 @@ export function buildMonthlyReportPdf({ report = {}, businessName = '', location
 }
 
 export function readResendConfig(env = process.env) {
-  const apiKey = String(env.RESEND_API_KEY ?? '').trim(); const fromEmail = normalizeRecipientEmail(env.RESEND_FROM_EMAIL); const fromName = String(env.RESEND_FROM_NAME ?? 'TechnovaHub').trim().slice(0, 120);
+  const apiKey = String(env.RESEND_API_KEY ?? '').trim(); const fromEmail = normalizeRecipientEmail(env.RESEND_FROM_EMAIL); const fromName = String(env.RESEND_FROM_NAME ?? BRANDING.displayName).trim().slice(0, 120);
   if (!apiKey || !fromEmail || !fromName) return null;
   return { apiKey, fromEmail, fromName };
 }
@@ -332,7 +333,7 @@ export async function sendReportEmail({ config = readResendConfig(), recipientEm
     catch { throw Object.assign(new Error('The email provider request outcome is uncertain.'), { code: 'resend_transport_error', retryable: true }); }
     finally { if (timeout) clearTimeout(timeout); }
   };
-  const safeBusinessName = escapeHtml(businessName || 'Business'); const safeLocationName = escapeHtml(locationName); const requestBody = JSON.stringify({ from: `${config.fromName} <${config.fromEmail}>`, to: [to], subject: `${businessName || 'Business'} — ${report.month} Google Business Profile report`, html: `<p>Hello,</p><p>Your monthly Google Business Profile report for <strong>${safeBusinessName}</strong>${safeLocationName ? ` (${safeLocationName})` : ''} is attached.</p><p>Unavailable metrics are labelled as unavailable and are not treated as zero.</p>`, attachments: [{ filename: `technovahub-report-${report.month}.pdf`, content: pdf.toString('base64') }] }); const providerIdempotencyKey = resendIdempotencyKey(idempotencyKey, requestBody); const response = await fetchImpl('https://api.resend.com/emails', { method: 'POST', headers: { Authorization: `Bearer ${config.apiKey}`, 'Content-Type': 'application/json', ...(providerIdempotencyKey ? { 'Idempotency-Key': providerIdempotencyKey } : {}) }, body: requestBody });
+  const safeBusinessName = escapeHtml(businessName || 'Business'); const safeLocationName = escapeHtml(locationName); const requestBody = JSON.stringify({ from: `${config.fromName} <${config.fromEmail}>`, to: [to], subject: `${businessName || 'Business'} — ${report.month} Google Business Profile report`, html: `<p>Hello,</p><p>Your monthly Google Business Profile report for <strong>${safeBusinessName}</strong>${safeLocationName ? ` (${safeLocationName})` : ''} is attached.</p><p>Unavailable metrics are labelled as unavailable and are not treated as zero.</p>`, attachments: [{ filename: `${BRANDING.reportFilePrefix}-${report.month}.pdf`, content: pdf.toString('base64') }] }); const providerIdempotencyKey = resendIdempotencyKey(idempotencyKey, requestBody); const response = await fetchImpl('https://api.resend.com/emails', { method: 'POST', headers: { Authorization: `Bearer ${config.apiKey}`, 'Content-Type': 'application/json', ...(providerIdempotencyKey ? { 'Idempotency-Key': providerIdempotencyKey } : {}) }, body: requestBody });
   const body = await response.json().catch(() => ({}));
   if (!response.ok || !body.id) { const error = Object.assign(new Error(String(body.message ?? 'Resend rejected the report email.').slice(0, 240)), { code: response.status === 429 ? 'resend_rate_limited' : 'resend_rejected', status: response.status, retryable: response.status >= 500 || response.status === 429 }); throw error; }
   return { messageId: body.id };
