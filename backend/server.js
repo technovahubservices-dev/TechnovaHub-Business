@@ -7,7 +7,7 @@ import express from 'express';
 import { rateLimit } from 'express-rate-limit';
 import helmet from 'helmet';
 import { BRANDING } from './config/branding.js';
-import { connectDatabase, disconnectDatabase } from './config/db.js';
+import { connectDatabase, disconnectDatabase, waitForDatabase } from './config/db.js';
 import { readGoogleConfig } from './config/google.js';
 import { readAiConfig } from './config/ai.js';
 import { createGeminiService } from './services/geminiService.js';
@@ -76,6 +76,14 @@ const app = express();
 const server = createServer(app);
 let shuttingDown = false;
 
+async function requireDatabaseReadiness(_req, res, next) {
+  if (await waitForDatabase()) return next();
+  return res.status(503).json({
+    error: 'Authentication service is warming up. Please try again.',
+    code: 'database_not_ready',
+  });
+}
+
 async function start() {
   const { mongoUri, port, clientOrigin, jwtConfig, googleConfig, aiConfig } = readConfig();
 
@@ -105,7 +113,7 @@ async function start() {
   }));
   app.use(express.json({ limit: '100kb' }));
   app.use('/api', healthRoutes);
-  app.use('/api/auth', createAuthRoutes(jwtConfig));
+  app.use('/api/auth', requireDatabaseReadiness, createAuthRoutes(jwtConfig));
   app.use('/api/workspaces', createWorkspaceRoutes(jwtConfig));
   app.use('/api/content', createContentRoutes(jwtConfig));
   app.use('/api/catalog', createBusinessCatalogRoutes(jwtConfig, googleConfig));
@@ -152,6 +160,17 @@ async function start() {
     return res.status(500).json({ error: 'Internal server error.' });
   });
 
+  // Start accepting health/readiness requests before MongoDB initialization.
+  // This lets Render wake the service and lets the frontend distinguish a
+  // warming service from a failed authentication request.
+  server.on('error', (error) => {
+    console.error('HTTP server error', { code: error.code, name: error.name, stackLocation: typeof error.stack === 'string' ? error.stack.split('\n')[1]?.trim() : undefined });
+    if (server.listening) void shutdown('HTTP server error', 1);
+  });
+  server.listen(port);
+  await once(server, 'listening');
+  console.info(`${BRANDING.displayName} API listening on port ${port}`);
+
   await connectDatabase(mongoUri);
   await ensureGooglePostGenerationIndexes();
   try {
@@ -171,13 +190,6 @@ async function start() {
     return;
   }
 
-  server.on('error', (error) => {
-    console.error('HTTP server error', { code: error.code, name: error.name, stackLocation: typeof error.stack === 'string' ? error.stack.split('\n')[1]?.trim() : undefined });
-    if (server.listening) void shutdown('HTTP server error', 1);
-  });
-  server.listen(port);
-  await once(server, 'listening');
-  console.info(`${BRANDING.displayName} API listening on port ${port}`);
 }
 
 async function shutdown(reason, exitCode = 0) {

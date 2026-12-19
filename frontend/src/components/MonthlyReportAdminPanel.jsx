@@ -32,7 +32,7 @@ export default function MonthlyReportAdminPanel({ onChanged }) {
         setMonth(previousMonthInput(nextSettings.timezone));
         const nextLocations = locationResult.locations ?? [];
         setLocations(nextLocations);
-        setLocation(nextLocations[0] ?? null);
+        setLocation(null);
         setReports(reportResult.reports ?? []);
       })
       .catch((error) => {

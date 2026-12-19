@@ -1,5 +1,6 @@
 import axios from 'axios';
 import { googleProfileLocationPath } from './googleProfilePath.js';
+import { waitForApiReady } from './authReliability.js';
 
 const sessionKey = 'technovahub.session';
 let token = readSession();
@@ -70,15 +71,19 @@ api.interceptors.response.use(undefined, (error) => {
 });
 
 export function apiMessage(error, fallback) {
+  if (error?.isAuthReadinessTimeout || error?.code === 'auth_readiness_timeout') return 'The authentication service is still starting. Please wait a few seconds and try again.';
   if (!error.response) return error.code === 'ECONNABORTED'
-    ? 'The API took too long to respond. Please try again.'
+    ? (/\/auth\/(login|register)$/.test(error.config?.url || '')
+      ? 'The sign-in request timed out before the API confirmed a result. Please wait for the service and try again.'
+      : 'The API took too long to respond. Please try again.')
     : 'Unable to reach the API. Check your connection and try again.';
   return typeof error.response.data?.error === 'string' ? error.response.data.error : fallback;
 }
 
 export const authApi = {
-  login: async (input) => (await api.post('/auth/login', input, { publicRequest: true })).data,
-  register: async (input) => (await api.post('/auth/register', input, { publicRequest: true })).data,
+  waitForReady: async (signal) => waitForApiReady(({ signal: readinessSignal, timeout }) => api.get('/health', { signal: readinessSignal, timeout, publicRequest: true }), { signal }),
+  login: async (input) => (await api.post('/auth/login', input, { publicRequest: true, timeout: 45_000 })).data,
+  register: async (input) => (await api.post('/auth/register', input, { publicRequest: true, timeout: 45_000 })).data,
   me: async (signal) => (await api.get('/auth/me', { signal })).data.user,
 };
 export const workspaceApi = {
@@ -154,7 +159,7 @@ export const managementApi = {
   createTask: async (input) => (await api.post('/management/tasks', input)).data,
   updateTask: async (id, status) => (await api.patch(`/management/tasks/${id}`, { status })).data,
 };
-export const seoApi = { list: async (signal) => (await api.get('/seo/audits', { signal })).data, get: async (id, signal) => (await api.get(`/seo/audits/${id}`, { signal })).data, compare: async (leftId, rightId, signal) => (await api.get('/seo/audits/compare', { params: { leftId, rightId }, signal })).data, run: async (url, locationId, idempotencyKey) => (await api.post('/seo/audits', { url, ...(locationId ? { locationId } : {}) }, idempotencyKey ? { headers: { 'Idempotency-Key': idempotencyKey } } : undefined)).data };
+export const seoApi = { list: async (signal) => (await api.get('/seo/audits', { signal })).data, get: async (id, signal) => (await api.get(`/seo/audits/${id}`, { signal })).data, compare: async (leftId, rightId, signal) => (await api.get('/seo/audits/compare', { params: { leftId, rightId }, signal })).data, updateFindingStatus: async (id, input) => (await api.patch(`/seo/audits/${id}/findings/status`, input)).data, export: async (id, format = 'pdf') => api.get(`/seo/audits/${id}/export`, { params: { format }, responseType: 'blob' }), run: async (url, locationId, idempotencyKey) => (await api.post('/seo/audits', { url, ...(locationId ? { locationId } : {}) }, idempotencyKey ? { headers: { 'Idempotency-Key': idempotencyKey } } : undefined)).data };
 export const reportsApi = { list: async (signal) => (await api.get('/reports', { signal })).data, settings: async (signal) => (await api.get('/reports/settings', { signal })).data, updateSettings: async (settings) => (await api.patch('/reports/settings', settings)).data, updatePostPublishedEmailSettings: async (settings) => (await api.patch('/reports/settings/post-published-email', settings)).data, generate: async (month, target) => (await api.post('/reports', { month, ...target })).data, send: async (month, target) => (await api.post('/reports/send', { month, ...target })).data, retry: async (id) => (await api.post(`/reports/${id}/retry`)).data, testEmail: async () => (await api.post('/reports/test-email')).data, export: async (month, format, target = {}) => api.get('/reports/export', { params: { month, format, ...target }, responseType: 'blob' }) };
 export const attributesApi = { get: async (locationId, signal) => (await api.get('/attributes', { params: { locationId }, signal })).data, update: async (locationId, values) => (await api.patch('/attributes', { locationId, values })).data, googleLocations: async (signal) => (await api.get('/attributes/google-locations', { signal })).data, google: async (locationId, signal) => (await api.get('/attributes/google', { params: { locationId }, signal })).data, syncGoogle: async (values, locations) => (await api.post('/attributes/sync-google', { values, locations })).data };
 export const googleProfileOnboardingApi = { accounts: async (connectionId) => (await api.get('/google-profile-onboarding/accounts', { params: { connectionId } })).data, categories: async (connectionId, regionCode) => (await api.get('/google-profile-onboarding/categories', { params: { connectionId, regionCode } })).data, diagnose: async (input) => (await api.post('/google-profile-onboarding/matching-diagnostic', input)).data, create: async (input) => (await api.post('/google-profile-onboarding', input)).data, get: async (id) => (await api.get(`/google-profile-onboarding/${id}`)).data, verification: async (id) => (await api.post(`/google-profile-onboarding/${id}/verification`)).data, options: async (id, languageCode) => (await api.post(`/google-profile-onboarding/${id}/verification/options`, { languageCode })).data, startVerification: async (id, method) => (await api.post(`/google-profile-onboarding/${id}/verification/start`, { method })).data, completeVerification: async (id) => (await api.post(`/google-profile-onboarding/${id}/verification/complete`)).data };

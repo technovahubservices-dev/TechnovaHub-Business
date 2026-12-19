@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { apiMessage, authApi, getSession, listenForExpiry, setSession, watchTokenExpiry, workspaceApi } from '../services/api';
 import { AuthContext } from './contexts';
 
@@ -11,6 +11,7 @@ export default function AuthProvider({ children }) {
   const [workspaceReady, setWorkspaceReady] = useState(false);
   const [workspaces, setWorkspaces] = useState([]);
   const [activeWorkspace, setActiveWorkspace] = useState(null);
+  const authInFlight = useRef(null);
 
   useEffect(() => listenForExpiry(() => {
     setToken(null);
@@ -42,14 +43,35 @@ export default function AuthProvider({ children }) {
   }, [token, attempt]);
 
   async function authenticate(mode, input) {
-    const session = await authApi[mode](input);
-    setSession(session.token);
-    setError('');
-    setNotice('');
-    setUser(null);
-    setWorkspaceReady(false); setActiveWorkspace(null); setWorkspaces([]);
-    setWorkspaceReady(false); setActiveWorkspace(null); setWorkspaces([]);
-    setToken(session.token);
+    if (authInFlight.current) return authInFlight.current;
+
+    const request = (async () => {
+      await authApi.waitForReady();
+      let session;
+      try {
+        session = await authApi[mode](input);
+      } catch (failure) {
+        // The readiness middleware rejected the request before authentication
+        // ran. It is safe to wait for health and submit once more; unknown
+        // login outcomes are never retried automatically.
+        if (failure.response?.status !== 503 || failure.response?.data?.code !== 'database_not_ready') throw failure;
+        await authApi.waitForReady();
+        session = await authApi[mode](input);
+      }
+
+      setSession(session.token);
+      setError('');
+      setNotice('');
+      setUser(null);
+      setWorkspaceReady(false); setActiveWorkspace(null); setWorkspaces([]);
+      setToken(session.token);
+    })();
+
+    const tracked = request.finally(() => {
+      if (authInFlight.current === tracked) authInFlight.current = null;
+    });
+    authInFlight.current = tracked;
+    return tracked;
   }
 
   function logout() {

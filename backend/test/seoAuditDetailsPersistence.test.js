@@ -12,21 +12,22 @@ test('SEO analysis detects headings in fetched HTML and labels dynamic-only limi
   assert.equal(withoutHeading.findings.some((finding) => finding.code === 'missing_headings'), false);
 });
 
-test('SEO analysis reports genuinely missing headings and applies the warning penalty', () => {
+test('SEO analysis reports missing headings and other measurable metadata issues', () => {
   const result = inspectSeoPage('<html><head><title>Home</title><meta name="description" content="A useful page."><link rel="canonical" href="https://example.com/"><script type="application/ld+json">{"@type":"WebSite"}</script></head><body><p>Content</p></body></html>', 'https://example.com/');
   assert.equal(result.jsLikely, false);
   assert.equal(result.findings.find((finding) => finding.code === 'missing_headings').severity, 'WARNING');
-  assert.equal(result.score, 88);
+  assert.equal(result.score, 47);
+  assert.equal(result.findings.some((finding) => finding.code === 'invalid_structured_data'), true);
 });
 
-test('SEO analysis keeps JavaScript-rendered heading uncertainty visible without reducing the score', () => {
+test('SEO analysis keeps JavaScript-rendered heading uncertainty visible while scoring measurable issues', () => {
   const result = inspectSeoPage('<html><head><title>Home</title><meta name="description" content="A useful page."><link rel="canonical" href="https://example.com/"><script type="application/ld+json">{"@type":"WebSite"}</script><script src="/assets/app.js"></script></head><body><div id="root"></div></body></html>', 'https://example.com/');
   const finding = result.findings.find((item) => item.code === 'headings_not_evaluated');
   assert.equal(finding.message, 'JavaScript-rendered headings could not be evaluated from the initial HTML.');
   assert.equal(finding.severity, 'WARNING');
-  assert.equal(result.score, 100);
+  assert.equal(result.score, 59);
   const crawl = analyzeCrawl({ pages: [{ url: new URL('https://example.com/'), status: 200, contentType: 'text/html', text: '<div id="root"></div><script src="/assets/app.js"></script><title>Home</title><meta name="description" content="A useful page."><link rel="canonical" href="https://example.com/"><script type="application/ld+json">{"@type":"WebSite"}</script>', depth: 0 }], brokenLinks: [] });
-  assert.equal(crawl.score, 100);
+  assert.equal(crawl.score, 59);
   assert.equal(crawl.findings[0].message, 'JavaScript-rendered headings could not be evaluated from the initial HTML.');
 });
 
@@ -47,7 +48,7 @@ test('SEO controller persists crawl metadata and page-level findings', async () 
   assert.deepEqual(created.limits, { maxPages: 20, maxDepth: 2 });
   assert.equal(created.pagesCrawled, 1);
   assert.equal(created.pageFindings[0].url, 'https://example.com/');
-  assert.equal(created.pageFindings[0].findings.length, 3);
+  assert.equal(created.pageFindings[0].findings.length, 5);
   assert.equal(created.findings.some((finding) => finding.code === 'missing_headings'), false);
 });
 
@@ -114,7 +115,7 @@ test('active historical comparison keeps one issue stable when severity and word
 test('SEO scoring applies global broken-link penalties and deduplicates findings', () => {
   const result = analyzeCrawl({ pages: [{ url: new URL('https://example.com/'), status: 200, contentType: 'text/html', text: '<title>x</title><h1>x</h1>', depth: 0 }], brokenLinks: [{ url: 'https://example.com/missing', status: 404 }] });
   assert.equal(result.findings.filter((finding) => finding.code === 'broken_links').length, 1);
-  assert.equal(result.score, 55);
+  assert.equal(result.score, 39);
   assert.equal(new Set(result.recommendations).size, result.recommendations.length);
 });
 

@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { ArrowRight, CalendarDays, Eye, EyeOff, MapPin, Store } from 'lucide-react';
 import { Link, useLocation } from 'react-router-dom';
 import { Brand, Field, Notice } from '../components/ui';
@@ -12,14 +12,18 @@ export default function AuthPage({ registration = false }) {
   const [passwordVisible, setPasswordVisible] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const submissionInFlight = useRef(false);
 
   async function submit(event) {
     event.preventDefault();
+    if (submissionInFlight.current) return;
+    submissionInFlight.current = true;
     setError('');
     const data = new FormData(event.currentTarget);
     const password = data.get('password');
     if (registration && ([...password].length < 12 || new TextEncoder().encode(password).length > 72)) {
       setError('Use at least 12 characters and at most 72 UTF-8 bytes for your password.');
+      submissionInFlight.current = false;
       return;
     }
     const input = { email: data.get('email').trim(), password };
@@ -33,7 +37,10 @@ export default function AuthPage({ registration = false }) {
       await authenticate(registration ? 'register' : 'login', input);
     } catch (failure) {
       setError(apiMessage(failure, registration ? 'Unable to create your account.' : 'Unable to sign in.'));
-    } finally { setBusy(false); }
+    } finally {
+      submissionInFlight.current = false;
+      setBusy(false);
+    }
   }
 
   return <main className="auth-page">

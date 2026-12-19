@@ -1,5 +1,7 @@
-import { randomBytes } from 'node:crypto';
+import { performance } from 'node:perf_hooks';
+import { randomBytes, randomUUID } from 'node:crypto';
 import bcrypt from 'bcryptjs';
+import { isDatabaseConnected } from '../config/db.js';
 import { signAccessToken } from '../config/jwt.js';
 import Business, { MAX_BUSINESS_NAME_LENGTH } from '../models/Business.js';
 import User, {
@@ -9,6 +11,15 @@ import WorkspaceMembership from '../models/WorkspaceMembership.js';
 
 function publicUser({ _id, name, email, role, isActive, activeWorkspace }) {
   return { id: _id, name, email, role, isActive, ...(activeWorkspace ? { activeWorkspace } : {}) };
+}
+
+function logLogin(requestId, startedAt, outcome, fields = {}) {
+  console.info('Authentication login completed', {
+    requestId,
+    outcome,
+    durationMs: Math.round(performance.now() - startedAt),
+    ...fields,
+  });
 }
 
 export function createAuthController(jwtConfig) {
@@ -66,18 +77,45 @@ export function createAuthController(jwtConfig) {
   }
 
   async function login(req, res) {
+    const startedAt = performance.now();
+    const requestId = randomUUID();
     const { email, password } = req.body ?? {};
     const normalizedEmail = normalizeEmail(email);
     if (!isValidEmail(normalizedEmail) || typeof password !== 'string' || !password || bcrypt.truncates(password)) {
+      logLogin(requestId, startedAt, 'invalid_input', { status: 400 });
       return res.status(400).json({ error: 'A valid email and password are required.' });
     }
 
-    const user = await User.findOne({ email: normalizedEmail }).select('+password');
+    const lookupStartedAt = performance.now();
+    let user;
+    try {
+      user = await User.findOne({ email: normalizedEmail }).select('+password').lean();
+    } catch (error) {
+      logLogin(requestId, startedAt, 'database_unavailable', {
+        status: 503,
+        databaseReady: isDatabaseConnected(),
+        databaseLookupMs: Math.round(performance.now() - lookupStartedAt),
+        errorName: error?.name ?? 'DatabaseError',
+      });
+      return res.status(503).json({ error: 'Authentication service is temporarily unavailable. Please try again.', code: 'database_not_ready' });
+    }
+
+    const passwordStartedAt = performance.now();
     const matches = await bcrypt.compare(password, user?.password ?? dummyHash);
     if (!matches || !user?.isActive) {
+      logLogin(requestId, startedAt, 'invalid_credentials', {
+        status: 401,
+        databaseLookupMs: Math.round(passwordStartedAt - lookupStartedAt),
+        passwordVerifyMs: Math.round(performance.now() - passwordStartedAt),
+      });
       return res.status(401).json({ error: 'Invalid email or password.' });
     }
 
+    logLogin(requestId, startedAt, 'success', {
+      status: 200,
+      databaseLookupMs: Math.round(passwordStartedAt - lookupStartedAt),
+      passwordVerifyMs: Math.round(performance.now() - passwordStartedAt),
+    });
     return res.json({ user: publicUser(user), token: signAccessToken(user._id, jwtConfig) });
   }
 
