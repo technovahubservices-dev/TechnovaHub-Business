@@ -1,5 +1,5 @@
 export const BRANDING = Object.freeze({
   displayName: 'GMBOT',
-  logoPath: '/gmbot-mark.png',
-  faviconPath: '/gmbot-favicon.svg',
+  logoPath: '/gmbot-logo.png',
+  faviconPath: '/gmbot-logo.png',
 });

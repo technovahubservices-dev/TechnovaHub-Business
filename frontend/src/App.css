@@ -619,15 +619,15 @@ td:first-child a:hover { text-decoration: underline; }
 }
 .sidebar-brand {
   justify-content: center;
-  min-height: 74px;
-  margin: 0 4px 23px;
+  min-height: 90px;
+  margin: 0 4px 17px;
   padding: 0;
 }
 .brand { width: 100%; justify-content: center; gap: 0; }
 .brand-mark {
   display: grid;
-  width: 70px;
-  height: 70px;
+  width: 178px;
+  height: 89px;
   place-items: center;
   flex: none;
   overflow: visible;
@@ -827,8 +827,8 @@ td:first-child a:hover { text-decoration: underline; }
   .sidebar { width: min(300px, 88vw); }
   .workspace-main { margin-left: 0; }
   .skip-link { left: 10px; }
-  .sidebar-brand { min-height: 68px; }
-  .brand-mark { width: 66px; height: 66px; }
+  .sidebar-brand { min-height: 90px; }
+  .brand-mark { width: 178px; height: 89px; }
   .topbar { min-height: 64px; }
   .connection-selector { max-width: 230px; }
 }
