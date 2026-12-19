@@ -26,6 +26,7 @@ export default function SeoReportsPage() {
   const [audits, setAudits] = useState([]);
   const [reports, setReports] = useState([]);
   const [locations, setLocations] = useState([]);
+  const [schedules, setSchedules] = useState([]);
   const [selectedLocation, setSelectedLocation] = useState(null);
   const [selected, setSelected] = useState(null);
   const [comparison, setComparison] = useState(null);
@@ -33,20 +34,25 @@ export default function SeoReportsPage() {
   const [message, setMessage] = useState(null);
   const [busy, setBusy] = useState(false);
   const [updatingFinding, setUpdatingFinding] = useState('');
+  const [scheduleFrequency, setScheduleFrequency] = useState('WEEKLY');
+  const [scheduleTimezone, setScheduleTimezone] = useState('Asia/Kolkata');
+  const [scheduleBusy, setScheduleBusy] = useState(false);
   const monthInitialized = useRef(false);
   const auditSubmission = useRef(false);
   const [month, setMonth] = useState(previousMonthInput);
 
   const load = useCallback(async () => {
     try {
-      const [auditResult, reportResult, locationResult, settingsResult] = await Promise.all([seoApi.list(), reportsApi.list(), catalogApi.googleLocations(), reportsApi.settings()]);
+      const [auditResult, reportResult, locationResult, settingsResult, scheduleResult] = await Promise.all([seoApi.list(), reportsApi.list(), catalogApi.googleLocations(), reportsApi.settings(), seoApi.listSchedules()]);
       const nextLocations = locationResult.locations || [];
       setAudits(auditResult.audits || []);
       setReports(reportResult.reports || []);
       setLocations(nextLocations);
+      setSchedules(scheduleResult.schedules || []);
       setSelectedLocation((current) => current && nextLocations.some((item) => locationKey(item) === locationKey(current)) ? current : null);
       if (!monthInitialized.current) {
         setMonth(previousMonthInput(settingsResult.settings?.timezone || 'Asia/Kolkata'));
+        setScheduleTimezone(settingsResult.settings?.timezone || 'Asia/Kolkata');
         monthInitialized.current = true;
       }
     } catch (error) {
@@ -65,7 +71,7 @@ export default function SeoReportsPage() {
       const result = await seoApi.get(auditId);
       setSelected(result.audit);
       if (result.audit.status === 'COMPLETED') return result.audit;
-      if (result.audit.status === 'FAILED') throw new Error(result.audit.error || 'The SEO audit failed.');
+      if (['FAILED', 'CANCELLED'].includes(result.audit.status)) throw new Error(result.audit.error || `The SEO audit was ${result.audit.status.toLowerCase()}.`);
     }
     throw new Error('The SEO audit is still running. Refresh the audit history to check its status.');
   }
@@ -104,6 +110,29 @@ export default function SeoReportsPage() {
     try { setSelected((await seoApi.get(id)).audit); }
     catch (error) { setMessage({ tone: 'error', text: apiMessage(error, 'Unable to load audit details. Try again.') }); }
     finally { setBusy(false); }
+  }
+
+  async function cancelAudit() {
+    if (!selected?._id) return;
+    setBusy(true);
+    try { setSelected((await seoApi.cancel(selected._id)).audit); setMessage({ tone: 'info', text: 'Cancellation requested. The worker will stop at the next safe crawl boundary.' }); }
+    catch (error) { setMessage({ tone: 'error', text: apiMessage(error, 'Unable to cancel the SEO audit.') }); }
+    finally { setBusy(false); }
+  }
+
+  async function createSchedule() {
+    if (!selectedLocation || !url.trim()) { setMessage({ tone: 'error', text: 'Choose a linked location and enter a website URL before scheduling recurring audits.' }); return; }
+    setScheduleBusy(true);
+    try { await seoApi.createSchedule({ url: url.trim(), locationId: selectedLocation.locationId, frequency: scheduleFrequency, timezone: scheduleTimezone }); await load(); setMessage({ tone: 'success', text: `Recurring ${scheduleFrequency.toLowerCase()} SEO audit enabled.` }); }
+    catch (error) { setMessage({ tone: 'error', text: apiMessage(error, 'The recurring SEO audit could not be scheduled.') }); }
+    finally { setScheduleBusy(false); }
+  }
+
+  async function disableSchedule(id) {
+    setScheduleBusy(true);
+    try { await seoApi.removeSchedule(id); await load(); setMessage({ tone: 'info', text: 'Recurring SEO audit disabled.' }); }
+    catch (error) { setMessage({ tone: 'error', text: apiMessage(error, 'The recurring SEO audit could not be disabled.') }); }
+    finally { setScheduleBusy(false); }
   }
 
   async function compareAudits() {
@@ -179,6 +208,8 @@ export default function SeoReportsPage() {
     <PageHeading title="SEO & performance reports" description="Measure technical SEO and on-page quality from real website responses. External ranking, Search Console, backlink and Core Web Vitals metrics remain unavailable until their providers are configured." />
     {message && <Notice tone={message.tone}>{message.text}</Notice>}
 
+    <section className="card form-card seo-schedule-panel"><div className="card-heading"><div><h2>Recurring audits</h2><p>Opt in to workspace-scoped audits at 03:00 in the selected business timezone.</p></div><Badge tone="neutral">Administrator controlled</Badge></div><div className="form-grid"><label className="field"><span>Frequency</span><select value={scheduleFrequency} onChange={(event) => setScheduleFrequency(event.target.value)}><option value="WEEKLY">Weekly</option><option value="MONTHLY">Monthly</option></select></label><label className="field"><span>Timezone</span><input value={scheduleTimezone} onChange={(event) => setScheduleTimezone(event.target.value)} placeholder="Asia/Kolkata" /></label><button type="button" className="button button-secondary" onClick={createSchedule} disabled={scheduleBusy || busy || !selectedLocation || !url.trim()}>Enable recurring audit</button></div>{schedules.length ? <div className="stack-form" aria-label="Recurring SEO audits">{schedules.map((schedule) => <div className="audit-history-row" key={String(schedule._id)}><div><strong>{schedule.url}</strong><span>{schedule.frequency} · {schedule.timezone} · {schedule.enabled ? `Next ${new Date(schedule.nextRunAt).toLocaleString()}` : 'Disabled'}</span></div>{schedule.enabled && <button type="button" className="button button-secondary" onClick={() => disableSchedule(schedule._id)} disabled={scheduleBusy}>Disable</button>}</div>)}</div> : <p className="detail-text">No recurring SEO audits are enabled.</p>}</section>
+
     <section className="card form-card seo-audit-launcher">
       <div className="card-heading"><div><h2><Search size={18} /> Website SEO audit</h2><p>Choose the authorized location, then crawl the public website with safe page, robots and sitemap limits.</p></div><Badge tone="purple">Measured crawl</Badge></div>
       <form className="form-grid" onSubmit={run}>
@@ -191,10 +222,10 @@ export default function SeoReportsPage() {
 
     <section className="card form-card"><div className="card-heading"><div><h2><Activity size={18} /> Audit history</h2><p>Every audit is workspace-scoped and retained as a dated measurement snapshot.</p></div></div>{audits.length ? <div className="stack-form" aria-label="SEO audit history">{audits.map((audit) => <div className="audit-history-row" key={String(audit._id)}><div><strong>{audit.url}</strong><span>{audit.status || 'COMPLETED'} · {audit.score === null || audit.score === undefined ? 'Score unavailable' : `${audit.score}/100`} · {audit.findings?.length || 0} findings · {audit.createdAt ? new Date(audit.createdAt).toLocaleDateString() : 'Date unavailable'}</span></div><button type="button" className="button button-secondary" onClick={() => openAudit(audit._id)} disabled={busy}>View details</button></div>)}</div> : <EmptyState icon={BarChart3} title="No audits yet" description="Run a measured crawl to create the first SEO snapshot." />}</section>
 
-    {selected && <section className="card form-card seo-audit-details" aria-live="polite"><div className="card-heading"><div><h2>SEO health snapshot</h2><p>{selected.url} · {selected.createdAt ? new Date(selected.createdAt).toLocaleString() : 'Date unavailable'}</p></div><div className="button-row"><Badge tone={selected.status === 'COMPLETED' ? 'success' : selected.status === 'FAILED' ? 'error' : 'warning'}>{selected.status || 'UNKNOWN'}</Badge>{selected.status === 'COMPLETED' && <button type="button" className="button button-secondary" onClick={downloadAuditPdf} disabled={busy}>Download PDF</button>}<button type="button" className="button button-secondary" onClick={() => setSelected(null)}>Close</button></div></div>
-      <div className="seo-score-grid"><ScoreCard label="Overall health" value={breakdown.overall ?? selected.score} note="Calculated from measured findings" /><ScoreCard label="Technical SEO" value={breakdown.technical} note="Crawl, status, indexability and delivery" /><ScoreCard label="On-page SEO" value={breakdown.onPage} note="Titles, headings, links and images" /><ScoreCard label="Structured data" value={breakdown.structuredData} note="Parsed JSON-LD only" /><ScoreCard label="Performance" value={breakdown.performance} note="HTML payload measurements only" /><ScoreCard label="Local SEO" value={breakdown.local} note="Requires verified local data" /></div>
-      <div className="metrics-grid seo-audit-metrics"><div><strong>{selected.pagesCrawled ?? 'Not available'}</strong><span>Pages crawled</span></div><div><strong>{openFindings.length}</strong><span>Open findings</span></div><div><strong>{selected.brokenLinks?.length ?? 0}</strong><span>Broken links</span></div><div><strong>{selected.robotsStatus || 'Not checked'}</strong><span>robots.txt</span></div><div><strong>{selected.sitemapStatus || 'Not checked'}</strong><span>XML sitemap</span></div><div><strong>{selected.httpsStatus || 'Not measured'}</strong><span>HTTPS</span></div></div>
-          <div className="seo-provider-boundary"><CircleAlert size={16} /><span>Not measured by this audit. Missing Google metrics remain unavailable: this audit does not measure Google Search Console rankings, search volume, keyword difficulty, backlinks, competitor visibility, PageSpeed/Lighthouse Core Web Vitals or verified local ranking positions.</span></div>
+    {selected && <section className="card form-card seo-audit-details" aria-live="polite"><div className="card-heading"><div><h2>SEO health snapshot</h2><p>{selected.url} · {selected.createdAt ? new Date(selected.createdAt).toLocaleString() : 'Date unavailable'}</p></div><div className="button-row"><Badge tone={selected.status === 'COMPLETED' ? 'success' : ['FAILED', 'CANCELLED'].includes(selected.status) ? 'error' : 'warning'}>{selected.status || 'UNKNOWN'}</Badge>{['QUEUED', 'RUNNING'].includes(selected.status) && <button type="button" className="button button-secondary" onClick={cancelAudit} disabled={busy}>Cancel</button>}{selected.status === 'COMPLETED' && <button type="button" className="button button-secondary" onClick={downloadAuditPdf} disabled={busy}>Download PDF</button>}<button type="button" className="button button-secondary" onClick={() => setSelected(null)}>Close</button></div></div>
+      <div className="seo-score-grid"><ScoreCard label="Overall health" value={breakdown.overall ?? selected.score} note={`Scoring ${selected.scoreVersion || breakdown.scoringVersion || 'version unavailable'}`} /><ScoreCard label="Technical SEO" value={breakdown.technical} note="Crawl, status, indexability and delivery" /><ScoreCard label="On-page SEO" value={breakdown.onPage} note="Titles, headings, links and images" /><ScoreCard label="Indexability" value={breakdown.indexability} note="Robots, canonical and crawl signals" /><ScoreCard label="Content quality" value={breakdown.contentQuality} note="Measured page content signals" /><ScoreCard label="Structured data" value={breakdown.structuredData} note="Syntax and semantic JSON-LD review" /><ScoreCard label="Performance" value={breakdown.performance} note="Measured HTML delivery only" /><ScoreCard label="Local SEO" value={breakdown.local} note="Requires verified local data" /></div>
+      <div className="metrics-grid seo-audit-metrics"><div><strong>{selected.pagesCrawled ?? 'Not available'}</strong><span>Pages crawled</span></div><div><strong>{openFindings.length}</strong><span>Open findings</span></div><div><strong>{selected.brokenLinks?.length ?? 0}</strong><span>Broken internal links</span></div><div><strong>{selected.brokenExternalLinks?.length ?? 0}</strong><span>Broken external links</span></div><div><strong>{selected.coverage?.percentage ?? breakdown.coverage?.percentage ?? 'Not measured'}{selected.coverage ? '%' : ''}</strong><span>Audit coverage</span></div><div><strong>{selected.renderStatus || 'Not measured'}</strong><span>Rendered DOM</span></div><div><strong>{selected.robotsStatus || 'Not checked'}</strong><span>robots.txt</span></div><div><strong>{selected.sitemapStatus || 'Not checked'}</strong><span>XML sitemap</span></div><div><strong>{selected.httpsStatus || 'Not measured'}</strong><span>HTTPS</span></div></div>
+          <div className="seo-provider-boundary"><CircleAlert size={16} /><span>Provider boundary: {selected.performanceMeasurements?.status === 'AVAILABLE' ? 'PageSpeed metrics are measured and timestamped.' : 'Not measured by this audit. Missing Google metrics remain unavailable: PageSpeed/Core Web Vitals, Search Console rankings, search volume, keyword difficulty, backlinks, competitor visibility and verified local ranking positions remain unavailable until configured providers return real data.'}</span></div>
       <h3>Actionable findings</h3>{findingList.length ? <div className="seo-finding-list">{findingList.map((finding, index) => { const key = `${finding.code}:${finding.url || ''}`; return <article className="seo-finding" key={`${key}-${index}`}><div className="seo-finding-heading"><div><Badge tone={issueTone(finding.severity)}>{finding.severity || 'INFO'}</Badge><Badge tone="neutral">{finding.category || 'TECHNICAL'}</Badge><h4>{finding.title || finding.message || finding.code}</h4></div><select aria-label={`Status for ${finding.title || finding.code}`} value={finding.status || 'OPEN'} onChange={(event) => updateFinding(finding, event.target.value)} disabled={updatingFinding === key}><option>OPEN</option><option>IN_PROGRESS</option><option>FIXED</option><option>IGNORED</option></select></div><p>{finding.message}</p>{finding.url && <a className="text-link" href={finding.url} target="_blank" rel="noreferrer">{finding.url}</a>}<dl className="seo-finding-evidence"><div><dt>Evidence</dt><dd>{finding.evidence || 'Not available'}</dd></div><div><dt>Why it matters</dt><dd>{finding.whyItMatters || 'Not available'}</dd></div><div><dt>Recommended fix</dt><dd>{finding.recommendation || 'Not available'}</dd></div><div><dt>Implementation guidance</dt><dd>{finding.implementationGuidance || 'Not available'}</dd></div></dl></article>; })}</div> : <p className="detail-text">No saved findings.</p>}
     </section>}
 

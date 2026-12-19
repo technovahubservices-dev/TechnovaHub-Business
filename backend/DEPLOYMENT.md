@@ -94,6 +94,14 @@ GOOGLE_REVIEW_RETENTION_EXECUTION_ENABLED=false
 
 `REDIS_URL` supports `redis://` and `rediss://`, including username/password, TLS, and an optional numeric database path. Use the same Redis instance and database for both processes. The worker fails startup when it cannot connect. Job payloads carry identifiers only. A Redis lease and cooldown coordinate Gemini calls across review workers using the same credential.
 
+## SEO audit providers and browser rendering
+
+SEO audits are safe HTTP measurements by default. Set `SEO_BROWSER_ENABLED=true` and install the Playwright package plus its Chromium runtime in the worker image to audit the final rendered DOM of JavaScript applications. If Playwright is absent, audits remain valid but store `renderStatus=UNAVAILABLE` and do not treat initial HTML as rendered content. Keep the browser worker isolated from internal networks; the renderer re-validates every navigation URL against the public same-host boundary.
+
+For the reviewed backend image, install the browser during image build with `npx playwright install --with-deps chromium` (or the Windows/Linux equivalent supported by the image). Do not download browsers at request time.
+
+`SEO_PAGESPEED_ENABLED` defaults to `false`. Set it to `true` and provide `PAGESPEED_API_KEY` only when measured PageSpeed Insights metrics are required. The audit stores the provider status, strategy and measurement timestamp. Missing keys, quota failures and provider errors remain unavailable and are never converted into scores or zeros. Google Search Console, backlink and verified ranking data are not enabled by the existing Business Profile OAuth scope and are not fabricated by the SEO module.
+
 The previous queue configuration ignored the URL's database path. If the current URL specifies a nonzero database, verify where `technovahub-actions` is stored before deployment and point both new processes to that same database so existing jobs remain visible.
 
 ## Deployment order

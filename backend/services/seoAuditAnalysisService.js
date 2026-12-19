@@ -1,5 +1,7 @@
+import { createHash } from 'node:crypto';
+
 const findingWeight = { ERROR: 25, WARNING: 12, INFO: 4 };
-const nonScoringFindings = new Set(['headings_not_evaluated']);
+const nonScoringFindings = new Set(['headings_not_evaluated', 'structured_data_semantic_issue', 'canonical_mismatch']);
 
 function findingPenalty(finding = {}) {
   return nonScoringFindings.has(finding.code) ? 0 : (findingWeight[finding.severity] || 0);
@@ -9,16 +11,31 @@ function textContent(value) {
   return String(value || '').replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim();
 }
 
+function normalizedText(value) {
+  return textContent(value).toLocaleLowerCase().replace(/\s+/g, ' ').trim();
+}
+
+function fingerprint(value) {
+  return createHash('sha256').update(normalizedText(value)).digest('hex');
+}
+
 function attribute(tag, name) {
   const match = String(tag || '').match(new RegExp(`\\b${name}\\s*=\\s*["']([^"']*)["']`, 'i'));
   return match?.[1]?.trim() || '';
 }
 
-function normalizedUrl(value) {
+export function normalizedSeoUrl(value, base) {
   try {
-    const url = new URL(String(value));
+    const url = new URL(String(value), base);
     url.hash = '';
-    return url.toString().replace(/\/$/, '');
+    url.hostname = url.hostname.toLowerCase();
+    if ((url.protocol === 'https:' && url.port === '443') || (url.protocol === 'http:' && url.port === '80')) url.port = '';
+    const tracking = [...url.searchParams.keys()].filter((key) => /^(utm_[^=]+|fbclid|gclid|dclid|msclkid)$/i.test(key));
+    for (const key of tracking) url.searchParams.delete(key);
+    const params = [...url.searchParams.entries()].sort(([a, av], [b, bv]) => a.localeCompare(b) || av.localeCompare(bv));
+    url.search = new URLSearchParams(params).toString();
+    if (url.pathname.length > 1) url.pathname = url.pathname.replace(/\/+$/, '');
+    return url.toString();
   } catch {
     return String(value || '').trim().replace(/\/$/, '');
   }
@@ -48,13 +65,25 @@ function inspectStructuredData(source, url) {
     .filter(Boolean);
   const types = [];
   const invalid = [];
+  const semantic = [];
+  const ids = new Map();
+  const required = { Article: ['headline'], Product: ['name'], BreadcrumbList: ['itemListElement'], LocalBusiness: ['name'], Organization: ['name'], WebSite: ['name'], WebPage: ['name'], Service: ['name'] };
   for (const script of scripts) {
     try {
       const parsed = JSON.parse(script);
-      const nodes = Array.isArray(parsed) ? parsed : [parsed];
+      const nodes = Array.isArray(parsed) ? parsed : (Array.isArray(parsed?.['@graph']) ? parsed['@graph'] : [parsed]);
       for (const node of nodes) {
         if (node?.['@type']) types.push(...(Array.isArray(node['@type']) ? node['@type'] : [node['@type']]));
         if (!node || typeof node !== 'object' || !node['@context'] || !node['@type']) invalid.push('JSON-LD is missing @context or @type.');
+        if (node?.['@context'] && !String(node['@context']).includes('schema.org')) semantic.push('JSON-LD @context is not schema.org.');
+        if (node?.['@id']) {
+          const id = String(node['@id']);
+          const type = JSON.stringify(node['@type']);
+          if (ids.has(id)) semantic.push(`JSON-LD entity @id is duplicated (${id}).`);
+          ids.set(id, type);
+        }
+        const nodeTypes = Array.isArray(node?.['@type']) ? node['@type'] : [node?.['@type']];
+        for (const type of nodeTypes) for (const property of required[type] || []) if (node[property] === undefined || node[property] === null || node[property] === '') semantic.push(`${type} is missing the ${property} property.`);
       }
     } catch {
       invalid.push('JSON-LD could not be parsed as valid JSON.');
@@ -63,7 +92,8 @@ function inspectStructuredData(source, url) {
   const findings = [];
   if (!scripts.length) findings.push(makeFinding({ code: 'missing_structured_data', severity: 'INFO', category: 'STRUCTURED_DATA', title: 'No JSON-LD structured data found', message: 'No JSON-LD structured data was found in the initial HTML.', url, evidence: 'JSON-LD script count: 0', whyItMatters: 'Relevant structured data can help search engines understand eligible page entities.', recommendation: 'Add only schema types that accurately describe the page and business.', implementationGuidance: 'Generate valid JSON-LD server-side and validate it before publishing.' }));
   for (const message of invalid) findings.push(makeFinding({ code: 'invalid_structured_data', severity: 'ERROR', category: 'STRUCTURED_DATA', title: 'Structured data is invalid', message, url, evidence: message, whyItMatters: 'Invalid structured data cannot reliably be interpreted by search engines.', recommendation: 'Fix JSON syntax and required @context/@type properties.', implementationGuidance: 'Validate each JSON-LD block as JSON and verify its schema properties against the page content.' }));
-  return { scripts: scripts.length, types: [...new Set(types.map(String))], findings };
+  for (const message of semantic) findings.push(makeFinding({ code: 'structured_data_semantic_issue', severity: 'INFO', category: 'STRUCTURED_DATA', title: 'Structured data needs semantic review', message, url, evidence: message, whyItMatters: 'Valid JSON syntax does not guarantee that a schema describes the page accurately or is eligible for a Google rich result.', recommendation: 'Review the schema properties and entity relationships against the visible page content.', implementationGuidance: 'Treat this as a schema.org validation signal; Google rich-result eligibility must be checked separately against Google documentation.' }));
+  return { scripts: scripts.length, types: [...new Set(types.map(String))], findings, status: !scripts.length ? 'NOT_FOUND' : (invalid.length ? 'SYNTAX_INVALID' : (semantic.length ? 'SEMANTIC_ISSUES' : 'SYNTAX_VALID')) };
 }
 
 export function inspectSeoPage(html, url, metadata = {}) {
@@ -94,12 +124,15 @@ export function inspectSeoPage(html, url, metadata = {}) {
       if (/\bnofollow\b/i.test(attribute(match[1], 'rel'))) nofollowLinks += 1;
     } catch { /* malformed links are handled by the crawler's boundary checks */ }
   }
-  const canonicalTag = [...source.matchAll(/<link\b[^>]*>/gi)].map((match) => match[0]).find((tag) => attribute(tag, 'rel').toLowerCase().split(/\s+/).includes('canonical'));
-  const canonical = attribute(canonicalTag, 'href');
+  const canonicalTags = [...source.matchAll(/<link\b[^>]*>/gi)].map((match) => match[0]).filter((tag) => attribute(tag, 'rel').toLowerCase().split(/\s+/).includes('canonical'));
+  const canonical = attribute(canonicalTags[0], 'href');
+  const canonicalUrl = canonical && pageUrl ? normalizedSeoUrl(canonical, pageUrl) : null;
+  const canonicalValid = Boolean(canonicalUrl && /^https?:\/\//i.test(canonicalUrl));
   const structured = inspectStructuredData(source, url);
   const robotsTokens = robotsMeta.toLowerCase().split(',').map((item) => item.trim()).filter(Boolean);
   const textWords = textContent(source.replace(/<script\b[\s\S]*?<\/script>/gi, '').replace(/<style\b[\s\S]*?<\/style>/gi, '')).split(/\s+/).filter(Boolean).length;
   const jsLikely = /<div\b[^>]*(?:id|class)=["'][^"']*(?:app|root|__next|gatsby)[^"']*["'][^>]*>\s*<\/div>/i.test(source) || (/<script\b[^>]+src=/i.test(source) && headings === 0);
+  const bodyText = source.replace(/<script\b[\s\S]*?<\/script>/gi, '').replace(/<style\b[\s\S]*?<\/style>/gi, '');
   const findings = [];
 
   if (!title) findings.push(makeFinding({ code: 'missing_title', severity: 'ERROR', category: 'ON_PAGE', title: 'Page title is missing', message: 'Page title is missing.', url, evidence: 'Title length: 0 characters', whyItMatters: 'The title is a primary search result and browser context signal.', recommendation: 'Add a unique, descriptive title for this page.', implementationGuidance: 'Render one <title> element in the document head and keep it specific to the page.' }));
@@ -119,20 +152,25 @@ export function inspectSeoPage(html, url, metadata = {}) {
   if (!viewport) findings.push(makeFinding({ code: 'missing_viewport', severity: 'WARNING', category: 'TECHNICAL', title: 'Viewport configuration is missing', message: 'A responsive viewport meta tag was not found.', url, evidence: 'Viewport meta tag: missing', whyItMatters: 'Without viewport configuration, mobile browsers may render the page at an impractical layout width.', recommendation: 'Add a responsive viewport meta tag.', implementationGuidance: 'Render <meta name="viewport" content="width=device-width, initial-scale=1">.' }));
   if (!language) findings.push(makeFinding({ code: 'missing_html_language', severity: 'INFO', category: 'ON_PAGE', title: 'Document language is not declared', message: 'The HTML element does not declare a language.', url, evidence: 'html[lang]: missing', recommendation: 'Declare the primary document language on the HTML element.' }));
   if (!canonical) findings.push(makeFinding({ code: 'missing_canonical', severity: 'INFO', category: 'TECHNICAL', title: 'Canonical URL is missing', message: 'Canonical URL was not found.', url, evidence: 'Canonical link: missing', recommendation: 'Add a canonical URL when the page has a preferred indexable URL.', implementationGuidance: 'Render one rel="canonical" link using the preferred absolute URL.' }));
-  else if (pageUrl && normalizedUrl(canonical) !== normalizedUrl(pageUrl.toString())) findings.push(makeFinding({ code: 'canonical_mismatch', severity: 'WARNING', category: 'TECHNICAL', title: 'Canonical URL differs from the audited page', message: 'The canonical URL points to a different URL.', url, evidence: `Canonical: ${canonical}`, recommendation: 'Confirm that the canonical target is intentional and accessible.' }));
+  else if (!canonicalValid) findings.push(makeFinding({ code: 'invalid_canonical', severity: 'ERROR', category: 'TECHNICAL', title: 'Canonical URL is invalid', message: 'The canonical link is not a valid HTTP or HTTPS URL resolved against the audited page.', url, evidence: `Canonical: ${canonical}`, recommendation: 'Use one absolute or valid relative HTTP(S) canonical URL.' }));
+  else if (canonicalTags.length > 1) findings.push(makeFinding({ code: 'multiple_canonical', severity: 'WARNING', category: 'TECHNICAL', title: 'Multiple canonical URLs found', message: 'More than one rel="canonical" link was found.', url, evidence: `Canonical links: ${canonicalTags.length}`, recommendation: 'Render exactly one canonical URL and remove conflicting declarations.' }));
+  else if (pageUrl && canonicalUrl !== normalizedSeoUrl(pageUrl)) findings.push(makeFinding({ code: 'canonical_mismatch', severity: 'INFO', category: 'TECHNICAL', title: 'Canonical URL points to an alternate URL', message: 'The canonical URL differs from the audited URL; this is not inherently an error and should be verified against the page content.', url, evidence: `Audited: ${normalizedSeoUrl(pageUrl)}; canonical: ${canonicalUrl}`, recommendation: 'Keep the alternate canonical only when this page is an intentional duplicate or alias; otherwise make the canonical self-referencing.' }));
+  if (pageUrl && canonicalUrl && new URL(canonicalUrl).hostname !== pageUrl.hostname) findings.push(makeFinding({ code: 'canonical_cross_domain', severity: 'WARNING', category: 'TECHNICAL', title: 'Canonical points to another hostname', message: 'The canonical URL points outside the audited hostname.', url, evidence: `Canonical: ${canonicalUrl}`, recommendation: 'Verify cross-domain canonical ownership and use it only for an intentional syndicated or duplicate page.' }));
   if (robotsTokens.some((token) => token === 'noindex' || token.startsWith('noindex '))) findings.push(makeFinding({ code: 'page_noindex', severity: 'ERROR', category: 'TECHNICAL', title: 'Page is marked noindex', message: 'The page has a noindex robots directive.', url, evidence: `Robots meta: ${robotsMeta}`, whyItMatters: 'A noindex directive tells compliant crawlers not to include the page in search results.', recommendation: 'Remove noindex only if this page is intended to be discoverable.' }));
   if (robotsTokens.some((token) => token === 'nofollow' || token.startsWith('nofollow '))) findings.push(makeFinding({ code: 'page_nofollow', severity: 'INFO', category: 'TECHNICAL', title: 'Page is marked nofollow', message: 'The page has a nofollow robots directive.', url, evidence: `Robots meta: ${robotsMeta}`, recommendation: 'Confirm that search engines should not follow links from this page.' }));
-  if (metadata.responseSize > 1_000_000) findings.push(makeFinding({ code: 'large_html_document', severity: 'WARNING', category: 'PERFORMANCE', title: 'HTML document is large', message: 'The initial HTML document is larger than 1 MB.', url, evidence: `HTML response size: ${metadata.responseSize} bytes`, recommendation: 'Reduce initial HTML payload size and defer non-critical content.' }));
+  if (metadata.responseSize > 1_000_000) findings.push(makeFinding({ code: 'large_html_document', severity: 'WARNING', category: 'PERFORMANCE', title: 'HTML document is large', message: 'The HTML document is larger than 1 MB.', url, evidence: `HTML response size: ${metadata.responseSize} bytes`, recommendation: 'Reduce initial HTML payload size and defer non-critical content.' }));
+  if (Number(metadata.responseTimeMs) > 2_000) findings.push(makeFinding({ code: 'slow_html_response', severity: 'WARNING', category: 'PERFORMANCE', title: 'HTML response is slow', message: 'The measured HTML response took more than two seconds.', url, evidence: `Response time: ${metadata.responseTimeMs} ms`, recommendation: 'Measure server-side latency and reduce time to first byte for this page.' }));
   findings.push(...structured.findings);
 
   const score = Math.max(0, 100 - findings.reduce((total, item) => total + findingPenalty(item), 0));
-  return { title, description, titleLength: title.length, descriptionLength: description.length, headings, headingLevels, h1Count, images: images.length, missingAlt, emptyAlt, internalLinks, externalLinks, nofollowLinks, wordCount: textWords, canonical: canonical || null, robotsMeta, viewport, language, jsLikely, structured: structured.scripts > 0, structuredDataScripts: structured.scripts, structuredDataTypes: structured.types, score, findings, recommendations: [...new Set(findings.filter((item) => !nonScoringFindings.has(item.code)).map((item) => item.recommendation))], url };
+  return { title, description, titleLength: title.length, descriptionLength: description.length, headings, headingLevels, h1Count, images: images.length, missingAlt, emptyAlt, internalLinks, externalLinks, nofollowLinks, wordCount: textWords, contentFingerprint: fingerprint(bodyText), canonical: canonical || null, canonicalUrl, canonicalCount: canonicalTags.length, canonicalValid, robotsMeta, indexable: !robotsTokens.some((token) => token === 'noindex' || token.startsWith('noindex ')), viewport, language, jsLikely, renderStatus: metadata.renderStatus || 'INITIAL_HTML', openGraph: metaTags.some((tag) => /^og:/i.test(attribute(tag, 'property'))), twitterCard: metaTags.some((tag) => /^twitter:/i.test(attribute(tag, 'name'))), structured: structured.scripts > 0, structuredDataScripts: structured.scripts, structuredDataTypes: structured.types, structuredStatus: structured.status, responseTimeMs: metadata.responseTimeMs ?? null, cacheControl: metadata.cacheControl ?? null, compression: metadata.contentEncoding ?? null, score, findings, recommendations: [...new Set(findings.filter((item) => !nonScoringFindings.has(item.code)).map((item) => item.recommendation))], url };
 }
 
 function duplicateFindings(pages, field, code, label) {
   const groups = new Map();
   for (const page of pages) {
-    const value = String(page[field] || '').trim().toLowerCase();
+    if (page.indexable === false) continue;
+    const value = normalizedText(page[field]);
     if (value) groups.set(value, [...(groups.get(value) || []), page]);
   }
   for (const group of groups.values()) if (group.length > 1) for (const page of group) page.findings.push(makeFinding({ code, severity: 'WARNING', category: 'ON_PAGE', title: `Duplicate ${label} found`, message: `This page shares its ${label} with ${group.length - 1} other page(s).`, url: page.url, evidence: `${label}: ${page[field]}`, whyItMatters: 'Duplicate metadata makes it harder for search engines to distinguish page intent.', recommendation: `Write a unique ${label} for each page.`, implementationGuidance: 'Generate metadata from the page’s own primary topic rather than reusing one site-wide value.' }));
@@ -144,19 +182,40 @@ function categoryScore(findings, category, denominator) {
   return Math.max(0, Math.min(100, Math.round(100 - items.reduce((total, item) => total + findingPenalty(item), 0) / Math.max(1, denominator))));
 }
 
+function measuredCategoryScore(findings, category, denominator, measured) {
+  const score = categoryScore(findings, category, denominator);
+  return score === null && measured ? 100 : score;
+}
+
+function duplicateContentFindings(pages) {
+  const groups = new Map();
+  for (const page of pages) {
+    if (page.indexable === false || !page.contentFingerprint) continue;
+    groups.set(page.contentFingerprint, [...(groups.get(page.contentFingerprint) || []), page]);
+  }
+  for (const group of groups.values()) if (group.length > 1) for (const page of group) page.findings.push(makeFinding({
+    code: 'duplicate_content', severity: 'WARNING', category: 'ON_PAGE', title: 'Duplicate page content found',
+    message: `This page has the same normalized visible content as ${group.length - 1} other page(s).`, url: page.url,
+    evidence: `Matching URLs: ${group.map((item) => item.url).slice(0, 20).join(', ')}`,
+    whyItMatters: 'Duplicate content makes page intent ambiguous and can dilute crawl and indexing signals.',
+    recommendation: 'Consolidate duplicate pages, add genuinely unique content, or use a verified canonical relationship.',
+  }));
+}
+
 export function analyzeCrawl(crawl) {
   const pages = (crawl?.pages || []).map((page) => {
     const url = page.url.toString();
-    const base = { url, status: page.status, depth: page.depth, contentType: page.contentType, responseSize: page.responseSize ?? null, redirectCount: page.redirects?.length ?? 0, redirects: page.redirects || [] };
+    const base = { url, status: page.status, depth: page.depth, contentType: page.contentType, responseSize: page.responseSize ?? null, responseTimeMs: page.responseTimeMs ?? null, tls: page.tls ?? null, renderStatus: page.renderStatus || 'NOT_REQUESTED', redirectCount: page.redirects?.length ?? 0, redirects: page.redirects || [] };
     if (!page.contentType?.includes('text/html') || page.status < 200 || page.status >= 400) {
-      const findings = page.status < 200 || page.status >= 400 ? [makeFinding({ code: 'http_status_error', severity: 'ERROR', category: 'TECHNICAL', title: 'Page returned an error status', message: `The page returned HTTP ${page.status}.`, url, evidence: `HTTP status: ${page.status}`, whyItMatters: 'Error responses cannot reliably serve indexable page content.', recommendation: 'Fix the response or remove the URL from internal navigation and sitemaps.' })] : [];
+      const findings = page.status < 200 || page.status >= 400 ? [makeFinding({ code: page.crawlError === 'redirect_loop' ? 'redirect_loop' : 'http_status_error', severity: 'ERROR', category: 'TECHNICAL', title: page.crawlError === 'redirect_loop' ? 'Redirect loop detected' : 'Page returned an error status', message: page.crawlError === 'redirect_loop' ? 'The URL exceeded the safe redirect limit.' : `The page returned HTTP ${page.status}.`, url, evidence: page.error || `HTTP status: ${page.status}`, whyItMatters: 'Error responses and redirect loops cannot reliably serve indexable page content.', recommendation: 'Fix the redirect chain or response and point internal links directly to the final URL.' })] : [];
       return { ...base, title: '', description: '', headings: null, score: null, findings, recommendations: findings.map((item) => item.recommendation) };
     }
-    return { ...base, ...inspectSeoPage(page.text, url, { responseSize: page.responseSize }) };
+    return { ...base, ...inspectSeoPage(page.text, url, { responseSize: page.responseSize, responseTimeMs: page.responseTimeMs, cacheControl: page.headers?.cacheControl, contentEncoding: page.headers?.contentEncoding, renderStatus: page.renderStatus }) };
   });
   const htmlPages = pages.filter((page) => page.score !== null);
   duplicateFindings(htmlPages, 'title', 'duplicate_title', 'title');
   duplicateFindings(htmlPages, 'description', 'duplicate_description', 'meta description');
+  duplicateContentFindings(htmlPages);
   const globalFindings = [];
   if ((crawl?.brokenLinks || []).length) globalFindings.push(makeFinding({ code: 'broken_links', severity: 'ERROR', category: 'TECHNICAL', title: 'Broken internal links found', message: `${crawl.brokenLinks.length} internal link(s) returned an error.`, evidence: crawl.brokenLinks.slice(0, 10).map((item) => `${item.status} ${item.url}`).join('; '), whyItMatters: 'Broken links harm navigation and waste crawl resources.', recommendation: 'Update or remove broken internal links and verify the destination status.' }));
   if ((crawl?.pages || []).some((page) => (page.redirects || []).length > 1)) globalFindings.push(makeFinding({ code: 'redirect_chain', severity: 'WARNING', category: 'TECHNICAL', title: 'Redirect chain detected', message: 'One or more crawled URLs required multiple redirects.', evidence: `${crawl.pages.filter((page) => (page.redirects || []).length > 1).length} URL(s) used more than one redirect`, recommendation: 'Point links and sitemap entries directly to the final canonical URL.' }));
@@ -166,19 +225,28 @@ export function analyzeCrawl(crawl) {
   if (crawl?.sitemapStatus === 'INVALID') globalFindings.push(makeFinding({ code: 'sitemap_invalid', severity: 'ERROR', category: 'TECHNICAL', title: 'XML sitemap is invalid', message: 'A sitemap was found but its XML structure could not be validated.', evidence: crawl.sitemapError || 'Missing urlset or sitemapindex root', recommendation: 'Fix the sitemap XML and ensure every loc is a safe canonical URL.' }));
   if (crawl?.sitemapStatus === 'UNAVAILABLE') globalFindings.push(makeFinding({ code: 'sitemap_unavailable', severity: 'WARNING', category: 'TECHNICAL', title: 'XML sitemap could not be verified', message: 'A sitemap candidate could not be fetched during this audit.', evidence: crawl.sitemapError || 'Sitemap request failed', recommendation: 'Make the sitemap consistently reachable to crawlers.' }));
   if (crawl?.httpsStatus === 'UNAVAILABLE') globalFindings.push(makeFinding({ code: 'https_unavailable', severity: 'ERROR', category: 'TECHNICAL', title: 'HTTPS could not be verified', message: 'The HTTPS version of the audited domain could not be verified.', evidence: crawl.httpsError || 'HTTPS request failed', recommendation: 'Serve the site over valid HTTPS and redirect HTTP to HTTPS.' }));
+  if ((crawl?.brokenExternalLinks || []).length) globalFindings.push(makeFinding({ code: 'broken_external_links', severity: 'WARNING', category: 'TECHNICAL', title: 'Broken external links found', message: `${crawl.brokenExternalLinks.length} external link(s) could not be verified or returned an error.`, evidence: crawl.brokenExternalLinks.slice(0, 10).map((item) => `${item.status ?? 'unreachable'} ${item.url}`).join('; '), recommendation: 'Review external links and remove or update destinations that are no longer reachable.' }));
   const findings = [...pages.flatMap((page) => page.findings), ...globalFindings];
   const uniqueFindings = [...new Map(findings.map((finding) => [`${finding.code}|${finding.url || ''}`, finding])).values()];
   const pageScore = htmlPages.length ? htmlPages.reduce((sum, page) => sum + page.score, 0) / htmlPages.length : null;
   const globalPenalty = globalFindings.reduce((total, finding) => total + findingPenalty(finding), 0);
   const score = pageScore === null ? null : Math.max(0, Math.min(100, Math.round(pageScore - globalPenalty)));
+  const measuredChecks = htmlPages.length * 8 + (crawl?.robotsStatus ? 1 : 0) + (crawl?.sitemapStatus ? 1 : 0) + (crawl?.httpsStatus ? 1 : 0);
+  const unavailableChecks = htmlPages.reduce((total, page) => total + (['UNAVAILABLE', 'NOT_ENABLED', 'FAILED'].includes(page.renderStatus) ? 1 : 0), 0);
+  const coverage = { measuredChecks, unavailableChecks, totalChecks: measuredChecks + unavailableChecks, percentage: measuredChecks + unavailableChecks ? Math.round((measuredChecks / (measuredChecks + unavailableChecks)) * 100) : 0, renderedPages: htmlPages.filter((page) => page.renderStatus === 'RENDERED').length, initialHtmlPages: htmlPages.filter((page) => page.renderStatus !== 'RENDERED').length };
+  const reportedScore = unavailableChecks ? null : score;
   const scoreBreakdown = {
-    overall: score,
+    overall: reportedScore,
     technical: categoryScore(uniqueFindings, 'TECHNICAL', Math.max(1, htmlPages.length)),
     onPage: categoryScore(uniqueFindings, 'ON_PAGE', Math.max(1, htmlPages.length)),
     structuredData: categoryScore(uniqueFindings, 'STRUCTURED_DATA', Math.max(1, htmlPages.length)),
-    performance: categoryScore(uniqueFindings, 'PERFORMANCE', Math.max(1, htmlPages.length)),
+    performance: measuredCategoryScore(uniqueFindings, 'PERFORMANCE', Math.max(1, htmlPages.length), htmlPages.some((page) => page.responseSize !== null || page.responseTimeMs !== null)),
     local: null,
+    indexability: measuredCategoryScore(uniqueFindings, 'TECHNICAL', Math.max(1, htmlPages.length), htmlPages.some((page) => page.canonicalCount !== undefined || page.robotsMeta !== undefined)),
+    contentQuality: measuredCategoryScore(uniqueFindings, 'ON_PAGE', Math.max(1, htmlPages.length), htmlPages.some((page) => page.wordCount !== undefined)),
+    scoringVersion: '3.0.0',
+    coverage,
     measuredCategories: ['TECHNICAL', 'ON_PAGE', 'STRUCTURED_DATA', ...(uniqueFindings.some((item) => item.category === 'PERFORMANCE') ? ['PERFORMANCE'] : [])],
   };
-  return { pages, findings: uniqueFindings, recommendations: [...new Set(uniqueFindings.filter((item) => !nonScoringFindings.has(item.code)).map((item) => item.recommendation))], score, scoreBreakdown, crawlStatus: pages.some((page) => page.status < 200 || page.status >= 400 || !page.contentType?.includes('text/html')) ? (htmlPages.length ? 'PARTIAL' : 'FAILED') : 'COMPLETED' };
+  return { pages, findings: uniqueFindings, recommendations: [...new Set(uniqueFindings.filter((item) => !nonScoringFindings.has(item.code)).map((item) => item.recommendation))], score: reportedScore, rawScore: score, scoreBreakdown, coverage, scoreVersion: '3.0.0', crawlStatus: pages.some((page) => page.status < 200 || page.status >= 400 || !page.contentType?.includes('text/html')) ? (htmlPages.length ? 'PARTIAL' : 'FAILED') : 'COMPLETED' };
 }

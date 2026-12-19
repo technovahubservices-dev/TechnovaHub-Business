@@ -13,6 +13,7 @@ import { readAiConfig } from './config/ai.js';
 import { createGeminiService } from './services/geminiService.js';
 import { readJwtConfig } from './config/jwt.js';
 import Business from './models/Business.js';
+import SeoAuditSchedule from './models/SeoAuditSchedule.js';
 import GoogleConnection from './models/GoogleConnection.js';
 import User from './models/User.js';
 import createAuthRoutes from './routes/authRoutes.js';
@@ -24,6 +25,7 @@ import createContentRoutes from './routes/contentRoutes.js';
 import createBusinessCatalogRoutes from './routes/businessCatalogRoutes.js';
 import createManagementRoutes from './routes/managementRoutes.js';
 import createSeoRoutes from './routes/seoRoutes.js';
+import createSeoScheduleRoutes from './routes/seoScheduleRoutes.js';
 import createReportRoutes from './routes/reportRoutes.js';
 import createAttributesRoutes from './routes/attributesRoutes.js';
 import createGoogleProfileOnboardingRoutes from './routes/googleProfileOnboardingRoutes.js';
@@ -119,6 +121,7 @@ async function start() {
   app.use('/api/catalog', createBusinessCatalogRoutes(jwtConfig, googleConfig));
   app.use('/api/management', createManagementRoutes(jwtConfig));
   app.use('/api/seo', createSeoRoutes(jwtConfig));
+  app.use('/api/seo/schedules', createSeoScheduleRoutes(jwtConfig));
   app.use('/api/reports', createReportRoutes(jwtConfig, googleConfig));
   app.use('/api/attributes', createAttributesRoutes(jwtConfig, googleConfig));
   app.use('/api/google-profile-onboarding', createGoogleProfileOnboardingRoutes(jwtConfig, googleConfig));
@@ -174,7 +177,7 @@ async function start() {
   await connectDatabase(mongoUri);
   await ensureGooglePostGenerationIndexes();
   try {
-    await Promise.all([User.init(), Business.init()]);
+    await Promise.all([User.init(), Business.init(), SeoAuditSchedule.init()]);
   } catch (error) {
     throw new Error('Unable to initialize authentication collections and indexes.', { cause: error });
   }

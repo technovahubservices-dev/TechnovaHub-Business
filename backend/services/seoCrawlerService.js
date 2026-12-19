@@ -2,6 +2,7 @@ import dns from 'node:dns/promises';
 import net from 'node:net';
 import http from 'node:http';
 import https from 'node:https';
+import zlib from 'node:zlib';
 
 const USER_AGENT = 'GMBOT-SEO-Audit/1.0';
 
@@ -116,6 +117,7 @@ function responseHeaders(headers) {
 }
 
 export async function publicRequest(url, { timeoutMs = 8_000, maxBytes = 2_000_000 } = {}) {
+  const started = Date.now();
   const [destination] = await resolvePublicAddresses(url);
   const transport = url.protocol === 'https:' ? https : http;
   return new Promise((resolve, reject) => {
@@ -138,8 +140,22 @@ export async function publicRequest(url, { timeoutMs = 8_000, maxBytes = 2_000_0
       response.on('end', () => {
         if (settled) return;
         settled = true;
-        const body = Buffer.concat(chunks);
-        resolve({ status: response.statusCode || 0, headers: responseHeaders(response.headers), ok: (response.statusCode || 0) >= 200 && (response.statusCode || 0) < 300, size: total, body, text: async () => body.toString('utf8') });
+        const compressedBody = Buffer.concat(chunks);
+        let body = compressedBody;
+        const encoding = String(response.headers['content-encoding'] || '').toLowerCase();
+        try {
+          if (encoding.includes('br')) body = zlib.brotliDecompressSync(compressedBody);
+          else if (encoding.includes('gzip')) body = zlib.gunzipSync(compressedBody);
+          else if (encoding.includes('deflate')) body = zlib.inflateSync(compressedBody);
+        } catch (error) {
+          reject(Object.assign(new Error('The response content could not be decompressed.'), { code: 'seo_response_decode_failed', cause: error }));
+          return;
+        }
+        const tls = url.protocol === 'https:' ? {
+          authorized: response.socket?.authorized ?? null,
+          protocol: response.socket?.getProtocol?.() ?? null,
+        } : null;
+        resolve({ status: response.statusCode || 0, headers: responseHeaders(response.headers), ok: (response.statusCode || 0) >= 200 && (response.statusCode || 0) < 300, size: total, body, responseTimeMs: Date.now() - started, tls, text: async () => body.toString('utf8') });
       });
       response.on('error', (error) => { if (!settled) { settled = true; reject(error); } });
     });
@@ -149,12 +165,13 @@ export async function publicRequest(url, { timeoutMs = 8_000, maxBytes = 2_000_0
   });
 }
 
-function sameBoundary(url, boundary) {
-  if (url.hostname !== boundary.hostname) return false;
+export function sameBoundary(url, boundary, { allowProtocolUpgrade = false } = {}) {
+  if (url.hostname.toLowerCase() !== boundary.hostname.toLowerCase()) return false;
   const defaultPort = (protocol) => protocol === 'https:' ? '443' : '80';
   const currentPort = url.port || defaultPort(url.protocol);
   const boundaryPort = boundary.port || defaultPort(boundary.protocol);
-  return currentPort === boundaryPort || (!url.port && !boundary.port);
+  if (currentPort === boundaryPort) return true;
+  return allowProtocolUpgrade && !url.port && !boundary.port && new Set([url.protocol, boundary.protocol]).size === 2 && new Set([url.protocol, boundary.protocol]).has('http:') && new Set([url.protocol, boundary.protocol]).has('https:');
 }
 
 function blockedByRobots(robots, pathname) {
@@ -187,7 +204,7 @@ async function readRobots(origin) {
       const location = response.headers.get('location');
       if (!location) throw Object.assign(new Error('robots.txt returned an invalid redirect.'), { status: 422 });
       const next = await safePublicUrl(new URL(location, url).toString());
-      if (!sameBoundary(next, new URL(origin))) throw Object.assign(new Error('robots.txt redirected outside the approved domain.'), { status: 422 });
+      if (!sameBoundary(next, new URL(origin), { allowProtocolUpgrade: true })) throw Object.assign(new Error('robots.txt redirected outside the approved domain.'), { status: 422 });
       url = next;
       continue;
     }
@@ -208,7 +225,7 @@ async function discoverSitemap(origin, rules) {
   while (queue.length && seen.size < 10 && urls.size < 1_000) {
     let url;
     try { url = await safePublicUrl(new URL(queue.shift(), `${origin}/`).toString()); } catch (cause) { error = cause.message; continue; }
-    if (!sameBoundary(url, new URL(origin)) || seen.has(url.toString())) continue;
+    if (!sameBoundary(url, new URL(origin), { allowProtocolUpgrade: true }) || seen.has(url.toString())) continue;
     seen.add(url.toString());
     let response;
     try { response = await publicRequest(url, { timeoutMs: 4_000, maxBytes: 2_000_000 }); }
@@ -226,7 +243,7 @@ async function discoverSitemap(origin, rules) {
     for (const item of locations) {
       try {
         const safe = await safePublicUrl(item);
-        if (sameBoundary(safe, new URL(origin))) urls.add(safe.toString());
+        if (sameBoundary(safe, new URL(origin), { allowProtocolUpgrade: true })) urls.add(safe.toString());
       } catch { /* ignore unsafe sitemap entries */ }
       if (urls.size >= 1_000) break;
     }
@@ -238,33 +255,68 @@ async function page(input, boundary, robots) {
   let current = await safePublicUrl(input);
   const redirects = [];
   for (let i = 0; i < 4; i += 1) {
-    if (!sameBoundary(current, boundary) || blockedByRobots(robots, current.pathname || '/')) throw Object.assign(new Error('The page is outside the approved crawl boundary.'), { status: 422 });
+    if (!sameBoundary(current, boundary, { allowProtocolUpgrade: true }) || blockedByRobots(robots, current.pathname || '/')) throw Object.assign(new Error('The page is outside the approved crawl boundary.'), { status: 422 });
     const response = await publicRequest(current, { timeoutMs: 8_000, maxBytes: 2_000_000 });
     if (response.status >= 300 && response.status < 400) {
       const location = response.headers.get('location');
       if (!location) throw Object.assign(new Error('The website returned an invalid redirect.'), { status: 422 });
       const next = await safePublicUrl(new URL(location, current).toString());
-      if (!sameBoundary(next, boundary)) throw Object.assign(new Error('The website redirected outside the approved domain.'), { status: 422 });
+      if (!sameBoundary(next, boundary, { allowProtocolUpgrade: true })) throw Object.assign(new Error('The website redirected outside the approved domain.'), { status: 422 });
       redirects.push({ from: current.toString(), to: next.toString(), status: response.status });
       current = next;
       continue;
     }
     const contentType = response.headers.get('content-type') || '';
-    return { url: current, status: response.status, contentType, text: contentType.includes('text/html') ? await response.text() : '', responseSize: response.size, redirects, headers: { cacheControl: response.headers.get('cache-control'), contentEncoding: response.headers.get('content-encoding'), contentLength: response.headers.get('content-length') } };
+    return { url: current, status: response.status, contentType, text: contentType.includes('text/html') ? await response.text() : '', responseSize: response.size, responseTimeMs: response.responseTimeMs, tls: response.tls, redirects, headers: { cacheControl: response.headers.get('cache-control'), contentEncoding: response.headers.get('content-encoding'), contentLength: response.headers.get('content-length'), contentType } };
   }
-  throw Object.assign(new Error('Too many redirects.'), { status: 422 });
+  throw Object.assign(new Error('Too many redirects.'), { status: 422, code: 'redirect_loop' });
+}
+
+export function normalizeCrawlUrl(input) {
+  const url = input instanceof URL ? new URL(input.toString()) : new URL(String(input));
+  url.hash = '';
+  const removable = [];
+  for (const [key] of url.searchParams) if (/^(utm_[^=]+|fbclid|gclid|dclid|msclkid)$/i.test(key)) removable.push(key);
+  for (const key of removable) url.searchParams.delete(key);
+  const params = [...url.searchParams.entries()].sort(([a, av], [b, bv]) => a.localeCompare(b) || av.localeCompare(bv));
+  url.search = new URLSearchParams(params).toString();
+  if (url.pathname.length > 1) url.pathname = url.pathname.replace(/\/+$/, '');
+  return url.toString();
 }
 
 export const extractSameOriginLinks = (html, base) => [...new Set([...String(html || '').matchAll(/<a\b[^>]*href\s*=\s*["']([^"']+)["']/gi)].flatMap((match) => {
   try {
     const url = new URL(match[1], base);
-    if (!['http:', 'https:'].includes(url.protocol) || url.protocol !== base.protocol || url.hostname !== base.hostname) return [];
-    url.hash = '';
-    return [url.toString()];
+    if (!['http:', 'https:'].includes(url.protocol) || url.protocol !== base.protocol || url.hostname.toLowerCase() !== base.hostname.toLowerCase() || !sameBoundary(url, base)) return [];
+    return [normalizeCrawlUrl(url)];
   } catch { return []; }
 }))];
 
-export async function crawlPublicSite(input, { maxPages = 20, maxDepth = 2, maxDurationMs = 60_000 } = {}) {
+async function checkExternalLinks(pages, maxExternalLinks, boundary, deadline) {
+  const requestedLimit = Number(maxExternalLinks);
+  const externalLimit = Number.isFinite(requestedLimit) ? Math.max(0, Math.min(requestedLimit, 100)) : 20;
+  const candidates = [...new Set(pages.flatMap((item) => extractAllLinks(item.text, item.url)).filter((url) => url.protocol && ['http:', 'https:'].includes(url.protocol) && url.hostname.toLowerCase() !== boundary.hostname.toLowerCase()).map((url) => normalizeCrawlUrl(url)))].slice(0, externalLimit);
+  const results = [];
+  for (const value of candidates) {
+    if (Date.now() >= deadline) break;
+    try {
+      const url = new URL(value);
+      const response = await publicRequest(url, { timeoutMs: 4_000, maxBytes: 64_000 });
+      results.push({ url: value, status: response.status, responseTimeMs: response.responseTimeMs });
+    } catch (error) {
+      results.push({ url: value, status: null, error: String(error?.message || 'external link request failed').slice(0, 240) });
+    }
+  }
+  return results;
+}
+
+function extractAllLinks(html, base) {
+  return [...String(html || '').matchAll(/<a\b[^>]*href\s*=\s*["']([^"']+)["']/gi)].flatMap((match) => {
+    try { return [new URL(match[1], base)]; } catch { return []; }
+  });
+}
+
+export async function crawlPublicSite(input, { maxPages = 20, maxDepth = 2, maxDurationMs = 60_000, maxExternalLinks = 20, renderer, onProgress } = {}) {
   const started = Date.now();
   const deadline = started + Math.min(Math.max(Number(maxDurationMs) || 60_000, 5_000), 120_000);
   const start = await safePublicUrl(input);
@@ -283,7 +335,7 @@ export async function crawlPublicSite(input, { maxPages = 20, maxDepth = 2, maxD
   }
   const pageLimit = Math.min(Math.max(Number(maxPages) || 20, 1), 50);
   const depthLimit = Math.min(Math.max(Number(maxDepth) || 2, 0), 4);
-  const queue = [{ url: start.toString(), depth: 0 }, ...sitemap.urls.map((url) => ({ url, depth: 1 }))];
+  const queue = [{ url: normalizeCrawlUrl(start), depth: 0 }, ...sitemap.urls.map((url) => ({ url: normalizeCrawlUrl(url), depth: 1 }))];
   const visited = new Set();
   const pages = [];
   const brokenLinks = [];
@@ -292,11 +344,35 @@ export async function crawlPublicSite(input, { maxPages = 20, maxDepth = 2, maxD
     const item = queue.shift();
     if (item.depth > depthLimit || visited.has(item.url)) continue;
     visited.add(item.url);
-    const result = await page(item.url, start, robots.rules);
+    let result;
+    try {
+      result = await page(item.url, start, robots.rules);
+    } catch (error) {
+      if (!pages.length && item.depth === 0) throw error;
+      result = { url: new URL(item.url), status: error?.code === 'redirect_loop' ? 508 : 0, contentType: 'text/html', text: '', responseSize: 0, responseTimeMs: null, redirects: [], crawlError: error?.code || 'page_request_failed', error: String(error?.message || 'page request failed').slice(0, 240) };
+    }
+    if (result.contentType.includes('text/html') && typeof renderer === 'function') {
+      try {
+        const rendered = await renderer({ url: result.url, boundary: start, html: result.text, deadline });
+        if (rendered?.status === 'RENDERED' && rendered.html) {
+          result.initialHtml = result.text;
+          result.text = rendered.html;
+          result.renderStatus = 'RENDERED';
+          result.renderedUrl = rendered.url || result.url.toString();
+          result.renderTimeMs = rendered.renderTimeMs ?? null;
+        } else result.renderStatus = rendered?.status || 'NOT_REQUESTED';
+      } catch (error) {
+        result.renderStatus = 'FAILED';
+        result.renderError = String(error?.message || 'browser rendering failed').slice(0, 240);
+      }
+    } else result.renderStatus = 'NOT_REQUESTED';
     pages.push({ ...result, depth: item.depth });
+    await onProgress?.({ pagesCrawled: pages.length, pagesDiscovered: queue.length + pages.length, currentUrl: result.url.toString(), renderStatus: result.renderStatus });
     if (result.status < 200 || result.status >= 400 || !result.contentType.includes('text/html') || item.depth >= depthLimit) continue;
     for (const url of extractSameOriginLinks(result.text, result.url)) if (!visited.has(url) && !queue.some((queued) => queued.url === url)) queue.push({ url, depth: item.depth + 1 });
   }
   for (const item of pages) if (item.status < 200 || item.status >= 400) brokenLinks.push({ url: item.url.toString(), status: item.status, redirects: item.redirects || [] });
-  return { startUrl: start.toString(), robotsChecked: robots.status !== 'UNAVAILABLE', robotsStatus: robots.status, robotsError: robots.error, sitemapStatus: sitemap.status, sitemapError: sitemap.error, sitemapUrlsDiscovered: sitemap.urls.length, httpsStatus, httpsError, pages, brokenLinks, limits: { maxPages: pageLimit, maxDepth: depthLimit, maxDurationMs: Math.min(Number(maxDurationMs) || 60_000, 120_000), concurrency: 1 }, completedInMs: Date.now() - started };
+  const externalLinks = await checkExternalLinks(pages.filter((item) => item.contentType.includes('text/html')), maxExternalLinks, start, deadline);
+  const externalLimit = Number.isFinite(Number(maxExternalLinks)) ? Math.max(0, Math.min(Number(maxExternalLinks), 100)) : 20;
+  return { startUrl: start.toString(), robotsChecked: robots.status !== 'UNAVAILABLE', robotsStatus: robots.status, robotsError: robots.error, sitemapStatus: sitemap.status, sitemapError: sitemap.error, sitemapUrlsDiscovered: sitemap.urls.length, httpsStatus, httpsError, pages, brokenLinks, externalLinks, brokenExternalLinks: externalLinks.filter((item) => item.status === null || item.status >= 400), limits: { maxPages: pageLimit, maxDepth: depthLimit, maxDurationMs: Math.min(Number(maxDurationMs) || 60_000, 120_000), maxExternalLinks: externalLimit, concurrency: 1 }, completedInMs: Date.now() - started };
 }

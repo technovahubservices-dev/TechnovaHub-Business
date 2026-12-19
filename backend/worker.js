@@ -20,6 +20,7 @@ import GoogleReview from './models/GoogleReview.js';
 import WorkspaceAISettings from './models/WorkspaceAISettings.js';
 import AutomaticReviewReplyProcessing from './models/AutomaticReviewReplyProcessing.js';
 import AutomaticReviewPublishingOperation from './models/AutomaticReviewPublishingOperation.js';
+import SeoAuditSchedule from './models/SeoAuditSchedule.js';
 import { publishAutomaticReviewReply, reconcileUncertainAutomaticReviewReply } from './services/automaticReviewPublishingService.js';
 import { reserveAutomaticPublishingOperation } from './services/automaticReviewReplyEligibilityService.js';
 import { enqueueAutomaticPublishingExecution } from './services/jobQueue.js';
@@ -38,6 +39,8 @@ import { enqueuePreviousMonthReports, startMonthlyReportScheduler } from './serv
 import { createGoogleDriveMediaService } from './services/googleDriveMediaService.js';
 import { deliverPostPublishedEmailNotification } from './services/postPublishedEmailService.js';
 import { executeSeoAudit } from './services/seoAuditJobService.js';
+import { closeSeoBrowser } from './services/seoBrowserRenderer.js';
+import { enqueueDueSeoAudits } from './services/seoAuditScheduleService.js';
 
 installProcessStreamGuards();
 
@@ -143,8 +146,11 @@ if (!redis) {
     console.info('Worker starting', { queue: queueName, redisConfigured: true });
     await connectDatabase(process.env.MONGODB_URI);
     await ensureGooglePostGenerationIndexes();
+     await SeoAuditSchedule.init();
     await Promise.all([ReviewProcessingClaim.init(), ReviewReplyDraft.init()]);
     const queue = await getJobQueue();
+     const seoAuditScheduler = setInterval(() => { enqueueDueSeoAudits({ queue }).catch((error) => console.warn('SEO audit scheduler failed', { errorName: error?.name, code: error?.code ?? 'seo_schedule_failed' })); }, 60_000);
+     seoAuditScheduler.unref?.();
     try {
       await recoverAutomaticReviewPublishingOperations({ queue });
     } catch (error) {
@@ -341,7 +347,7 @@ if (!redis) {
     worker.on('error', (error) => console.error('BullMQ worker error', { name: error.name, code: error.code ?? 'worker_error' }));
     await worker.waitUntilReady();
     console.info('BullMQ worker ready', { queue: queueName });
-    const shutdown = async () => { clearInterval(automaticPublishingRecovery); postRecoveryScheduler?.stop(); postGenerationScheduler?.stop(); oneTimePostScheduler?.stop(); managementTaskScheduler?.stop(); monthlyReportScheduler?.stop(); await worker.close(); await closeJobQueue(); await disconnectDatabase(); };
+     const shutdown = async () => { clearInterval(automaticPublishingRecovery); clearInterval(seoAuditScheduler); postRecoveryScheduler?.stop(); postGenerationScheduler?.stop(); oneTimePostScheduler?.stop(); managementTaskScheduler?.stop(); monthlyReportScheduler?.stop(); await worker.close(); await closeSeoBrowser(); await closeJobQueue(); await disconnectDatabase(); };
     process.on('SIGTERM', shutdown); process.on('SIGINT', shutdown);
   };
   // Keep importing this module side-effect free for worker-level tests and

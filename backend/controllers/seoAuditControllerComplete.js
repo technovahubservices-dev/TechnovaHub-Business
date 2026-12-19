@@ -4,6 +4,7 @@ import { crawlPublicSite, safePublicUrl } from '../services/seoCrawlerService.js
 import { analyzeCrawl } from '../services/seoAuditAnalysisService.js';
 import { enqueueSeoAudit, getJobQueue } from '../services/jobQueue.js';
 import { completedSeoAuditFields } from '../services/seoAuditJobService.js';
+import { renderSeoPage } from '../services/seoBrowserRenderer.js';
 
 const sameWorkspace = (req) => req.workspace.workspace._id;
 const locationAllowed = (req, locationId) => !locationId || req.workspace.role === 'business_owner' || (Array.isArray(req.workspace.locationIds) && req.workspace.locationIds.includes(String(locationId)));
@@ -134,7 +135,9 @@ export function createSeoAuditControllerComplete(model = SeoAudit, crawler = cra
       document.text(`Pages crawled: ${report.pagesCrawled ?? 'Not available'} | Crawl status: ${report.crawlStatus || 'Not available'}`);
       document.moveDown().fontSize(13).text('Score breakdown');
       const breakdown = report.scoreBreakdown || {};
-      for (const [label, value] of [['Technical SEO', breakdown.technical], ['On-page SEO', breakdown.onPage], ['Structured data', breakdown.structuredData], ['Performance', breakdown.performance], ['Local SEO', breakdown.local]]) document.fontSize(10).text(`${label}: ${value ?? 'Not measured'}/100`);
+       for (const [label, value] of [['Technical SEO', breakdown.technical], ['On-page SEO', breakdown.onPage], ['Indexability', breakdown.indexability], ['Content quality', breakdown.contentQuality], ['Structured data', breakdown.structuredData], ['Performance', breakdown.performance], ['Local SEO', breakdown.local]]) document.fontSize(10).text(`${label}: ${value ?? 'Not measured'}/100`);
+       if (report.scoreVersion) document.fontSize(9).text(`Scoring version: ${report.scoreVersion}`);
+       if (report.coverage) document.fontSize(9).text(`Coverage: ${report.coverage.percentage ?? 'Not available'}% (${report.coverage.measuredChecks ?? 0} measured checks; ${report.coverage.unavailableChecks ?? 0} unavailable)`);
       document.moveDown().fontSize(13).text('Findings');
       if (!report.findings?.length) document.fontSize(10).text('No saved findings.');
       for (const finding of report.findings || []) {
@@ -144,7 +147,7 @@ export function createSeoAuditControllerComplete(model = SeoAudit, crawler = cra
         if (finding.evidence) document.text(`Evidence: ${finding.evidence}`);
         if (finding.recommendation) document.text(`Recommended fix: ${finding.recommendation}`);
       }
-      document.moveDown().fontSize(9).text('Provider boundary: Search Console rankings, backlink data, competitor visibility, PageSpeed/Core Web Vitals and verified local ranking positions were not measured unless explicitly returned by a configured provider.');
+       document.moveDown().fontSize(9).text(`Provider boundary: ${report.performanceMeasurements?.status === 'AVAILABLE' ? 'PageSpeed metrics were measured and timestamped by Google PageSpeed Insights.' : 'PageSpeed/Core Web Vitals, Search Console rankings, backlink data, competitor visibility and verified local ranking positions were not measured unless explicitly returned by a configured provider.'}`);
       document.end();
       const buffer = await completed;
       res.type('application/pdf').set('Content-Disposition', `attachment; filename="seo-audit-${String(report._id)}.pdf"`);
@@ -165,6 +168,13 @@ export function createSeoAuditControllerComplete(model = SeoAudit, crawler = cra
       const updated = await model.findOneAndUpdate({ _id: req.params.id, workspace: sameWorkspace(req) }, update, { new: true, runValidators: true }).lean();
       return updated ? res.json({ audit: normalizeAudit(updated) }) : notFound(res);
     },
+    cancel: async (req, res) => {
+      const audit = await find({ _id: req.params.id, workspace: sameWorkspace(req) });
+      if (!audit || !locationAllowed(req, audit.locationId)) return notFound(res);
+      if (!['QUEUED', 'RUNNING'].includes(audit.status)) return res.status(409).json({ error: 'Only queued or running audits can be cancelled.', code: 'seo_audit_not_cancellable' });
+      const updated = await model.findOneAndUpdate({ _id: req.params.id, workspace: sameWorkspace(req), status: { $in: ['QUEUED', 'RUNNING'] } }, { $set: { cancelRequested: true, ...(audit.status === 'QUEUED' ? { status: 'CANCELLED', crawlStatus: 'CANCELLED', completedAt: new Date(), error: 'The SEO audit was cancelled.' } : {}) } }, { new: true }).lean();
+      return updated ? res.json({ audit: normalizeAudit(updated) }) : notFound(res);
+    },
     run: async (req, res) => {
       const locationId = req.body?.locationId || null;
       const idempotencyKey = requestIdempotencyKey(req);
@@ -180,7 +190,7 @@ export function createSeoAuditControllerComplete(model = SeoAudit, crawler = cra
         let queued;
         try {
           const safeUrl = await validateUrl(req.body?.url);
-          queued = await model.create({ workspace: sameWorkspace(req), locationId, url: safeUrl.toString(), status: 'QUEUED', crawlStatus: 'QUEUED', crawlVersion: 2, limits: { maxPages: req.body?.maxPages, maxDepth: req.body?.maxDepth, maxDurationMs: req.body?.maxDurationMs }, checkedAt: new Date(), ...(idempotencyKey ? { idempotencyKey } : {}) });
+          queued = await model.create({ workspace: sameWorkspace(req), locationId, url: safeUrl.toString(), status: 'QUEUED', crawlStatus: 'QUEUED', crawlVersion: 3, limits: { maxPages: req.body?.maxPages, maxDepth: req.body?.maxDepth, maxDurationMs: req.body?.maxDurationMs, maxExternalLinks: req.body?.maxExternalLinks }, checkedAt: new Date(), ...(idempotencyKey ? { idempotencyKey } : {}) });
           const job = await enqueue({ auditId: queued._id, workspace: sameWorkspace(req) }, { queue });
           if (!job) throw Object.assign(new Error('The SEO audit queue is unavailable.'), { code: 'seo_audit_queue_unavailable', status: 503 });
           const audit = await model.findOneAndUpdate({ _id: queued._id, workspace: sameWorkspace(req), status: 'QUEUED' }, { $set: { jobId: String(job.id) } }, { new: true }).lean();
@@ -196,7 +206,7 @@ export function createSeoAuditControllerComplete(model = SeoAudit, crawler = cra
       }
       let crawlCompleted = false;
       try {
-        const crawl = await crawler(req.body?.url, { maxPages: req.body?.maxPages, maxDepth: req.body?.maxDepth, maxDurationMs: req.body?.maxDurationMs });
+        const crawl = await crawler(req.body?.url, { maxPages: req.body?.maxPages, maxDepth: req.body?.maxDepth, maxDurationMs: req.body?.maxDurationMs, renderer: dependencies.renderer ?? renderSeoPage });
         crawlCompleted = true;
         const analysis = analyzeCrawl(crawl);
         if (!crawl.pages?.length || analysis.crawlStatus === 'FAILED') throw Object.assign(new Error('The website did not return a public HTML page.'), { status: 422, persistFailure: true });
