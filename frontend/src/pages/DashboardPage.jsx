@@ -1,10 +1,15 @@
-import { useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { Activity, ArrowRight, ArrowUpRight, BarChart3, CalendarDays, FileText, Link2, MapPin, MessageSquare, Plus, Star, Store } from 'lucide-react';
 import { Link } from 'react-router-dom';
-import { Area, AreaChart, CartesianGrid, ResponsiveContainer, XAxis, YAxis } from 'recharts';
-import { EmptyState, PageHeading } from '../components/ui';
+import { Area, AreaChart, CartesianGrid, Legend, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
+import PostTargetFields from '../components/PostTargetFields';
+import { EmptyState, Notice, PageHeading } from '../components/ui';
 import { useAuth, useDrafts, useGoogle } from '../hooks/contexts';
 import { useGoogleDirectory } from '../hooks/useGoogleDirectory';
+import { googleAnalytics } from '../services/googleAnalytics';
+import { analyticsChartRows, analyticsErrorMessage, analyticsRange, normalizeAnalyticsSeries } from '../services/googleAnalyticsUtils';
+import { googlePostAutomationApi } from '../services/api';
+import { targetComplete } from '../services/googlePosts';
 import { connectionLabel } from '../services/presentation';
 
 const quickActions = [
@@ -13,36 +18,124 @@ const quickActions = [
   { title: 'Review inbox', description: 'Open the reply workspace', to: '/reviews', icon: MessageSquare, tone: 'amber' },
 ];
 
-function PerformanceChart() {
-  const [range, setRange] = useState(7);
-  const data = Array.from({ length: 7 }, (_, index) => {
-    const date = new Date();
-    date.setDate(date.getDate() - Math.round((6 - index) * (range - 1) / 6));
-    return { date: new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric' }).format(date), views: null };
-  });
+const chartDate = (value) => new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric', timeZone: 'UTC' }).format(new Date(`${value}T00:00:00Z`));
+
+function targetPrompt(target, activeWorkspace, connection, selectedConnectionId) {
+  if (!connection?.connected) return 'Connect Google to select a reporting location.';
+  if (!selectedConnectionId) return 'Select a Google connection to load reporting data.';
+  if (!activeWorkspace?.id) return 'Select a workspace before loading reporting data.';
+  if (!target.business) return 'Choose the active workspace to select a reporting location.';
+  if (String(target.business.id) !== String(activeWorkspace.id)) return 'Choose a location from the active workspace.';
+  if (!target.account) return 'Choose a Google account to select a reporting location.';
+  if (!target.location) return 'Choose a Google location to load reporting data.';
+  return 'Choose a Google location to load reporting data.';
+}
+
+function PerformanceChart({ target, activeWorkspace, connection, selectedConnectionId }) {
+  const [preset, setPreset] = useState(7);
+  const [analyticsState, setAnalyticsState] = useState({ key: '', status: 'idle', result: null });
+  const [rangeState, setRangeState] = useState({ key: '', timezone: 'UTC', range: analyticsRange(7) });
+  const targetReady = targetComplete(target) && connection?.connected === true && Boolean(selectedConnectionId) &&
+    Boolean(activeWorkspace?.id) && String(target.business.id) === String(activeWorkspace.id);
+  const requestKey = [activeWorkspace?.id, selectedConnectionId, target.business?.id, target.account?.id, target.location?.id, preset].map((value) => value ?? '').join('|');
+  const visibleAnalytics = analyticsState.key === requestKey
+    ? analyticsState
+    : { status: targetReady ? 'loading' : 'idle', result: null };
+  const visibleRange = rangeState.key === requestKey
+    ? rangeState
+    : { timezone: 'UTC', range: analyticsRange(preset) };
+
+  useEffect(() => {
+    if (!targetReady) return undefined;
+
+    const controller = new AbortController();
+    let active = true;
+
+    async function load() {
+      let nextTimezone = 'UTC';
+      try {
+        const response = await googlePostAutomationApi.settings({
+          businessId: target.business.id,
+          connectionId: selectedConnectionId,
+          accountId: target.account.id,
+          locationId: target.location.id,
+        }, controller.signal);
+        nextTimezone = response.settings?.timezone || 'UTC';
+      } catch {
+        // Keep the same UTC fallback used by Analytics when settings are unavailable.
+      }
+      if (controller.signal.aborted || !active) return;
+
+      const nextRange = analyticsRange(preset, nextTimezone);
+      setRangeState({ key: requestKey, timezone: nextTimezone, range: nextRange });
+      try {
+        const response = await googleAnalytics.overview(target, { ...nextRange, timezone: nextTimezone }, controller.signal, selectedConnectionId);
+        if (!controller.signal.aborted && active) {
+          setAnalyticsState({ key: requestKey, result: response, status: 'ready' });
+        }
+      } catch (error) {
+        if (!controller.signal.aborted && active) {
+          setAnalyticsState({ key: requestKey, result: { error: analyticsErrorMessage(error), code: error.response?.data?.code }, status: 'error' });
+        }
+      }
+    }
+
+    void load();
+    return () => {
+      active = false;
+      controller.abort();
+    };
+  }, [activeWorkspace?.id, preset, requestKey, selectedConnectionId, target, targetReady]);
+
+  const result = visibleAnalytics.result;
+  const status = visibleAnalytics.status;
+  const { range, timezone } = visibleRange;
+  const series = useMemo(() => normalizeAnalyticsSeries(result?.series || []), [result?.series]);
+  const rows = useMemo(() => analyticsChartRows(series), [series]);
+  const hasValues = rows.some((row) => Number.isFinite(row.search) || Number.isFinite(row.maps));
   return <section className="card dashboard-card performance-card">
-    <div className="card-heading"><div><h2>Performance overview</h2><p>Google Business Profile analytics</p></div><select aria-label="Analytics time period" className="range-select" value={range} onChange={(event) => setRange(Number(event.target.value))}><option value={7}>Last 7 days</option><option value={30}>Last 30 days</option></select></div>
+    <div className="card-heading"><div><h2>Performance overview</h2><p>Google Business Profile analytics</p></div><select aria-label="Analytics time period" className="range-select" value={preset} onChange={(event) => setPreset(Number(event.target.value))}><option value={7}>Last 7 days</option><option value={30}>Last 30 days</option></select></div>
+    <p className="detail-text">{range.startDate} to {range.endDate} ({timezone})</p>
+    {result?.coverage?.complete === false && <Notice tone="warning">Google returned incomplete daily coverage. Missing values are shown as unavailable.</Notice>}
     <div className="chart-wrap">
-      <div className="chart-canvas" aria-hidden="true"><ResponsiveContainer width="100%" height="100%">
-        <AreaChart data={data} margin={{ top: 7, right: 20, left: 7, bottom: 0 }}>
+      {status === 'idle' && <EmptyState icon={BarChart3} title="Choose a Google location" description={targetPrompt(target, activeWorkspace, connection, selectedConnectionId)} />}
+      {status === 'loading' && <section className="analytics-loading" role="status">Loading Google analytics…</section>}
+      {status === 'error' && <Notice tone="error">{result.error}</Notice>}
+      {status === 'ready' && !hasValues && <EmptyState icon={BarChart3} title="No reporting data" description="Google returned no daily values for this range." />}
+      {status === 'ready' && hasValues && <div className="chart-canvas" aria-label="Google Business Profile performance chart"><ResponsiveContainer width="100%" height="100%">
+        <AreaChart data={rows} margin={{ top: 7, right: 20, left: 7, bottom: 0 }}>
           <CartesianGrid stroke="#e9ebf4" strokeDasharray="4 5" vertical={false} />
-          <XAxis dataKey="date" axisLine={false} tickLine={false} tick={{ fill: '#66728a', fontSize: 11 }} tickMargin={12} minTickGap={24} />
-          <YAxis hide domain={[0, 4]} ticks={[0, 1, 2, 3, 4]} />
-          <Area type="monotone" dataKey="views" stroke="#7654ec" fill="#e8e2fc" isAnimationActive={false} />
+          <XAxis dataKey="date" axisLine={false} tickLine={false} tick={{ fill: '#66728a', fontSize: 11 }} tickMargin={12} minTickGap={24} tickFormatter={chartDate} />
+          <YAxis hide domain={[0, 'auto']} />
+          <Tooltip labelFormatter={chartDate} />
+          <Legend />
+          <Area type="monotone" dataKey="search" name="Search impressions" stroke="#7654ec" fill="#e8e2fc" isAnimationActive={false} connectNulls={false} />
+          <Area type="monotone" dataKey="maps" name="Maps impressions" stroke="#3980d8" fill="#dceafb" isAnimationActive={false} connectNulls={false} />
         </AreaChart>
-      </ResponsiveContainer></div>
-      <div className="chart-overlay"><span><BarChart3 size={22} /></span><strong>No reporting data</strong><p>Analytics will appear when reporting is available.</p></div>
+      </ResponsiveContainer></div>}
     </div>
   </section>;
 }
 
 export default function DashboardPage() {
-  const { user } = useAuth();
-  const { connection, loading, error } = useGoogle();
+  const { user, activeWorkspace } = useAuth();
+  const { connection, selectedConnectionId, loading, error } = useGoogle();
   const { drafts } = useDrafts();
   const locations = useGoogleDirectory('locationCount');
+  const [target, setTarget] = useState({ business: null, account: null, location: null });
   const [googleLabel] = connectionLabel(connection, loading, error);
   const connected = connection?.connected === true;
+  const selectedTarget = activeWorkspace?.id && target.business && String(target.business.id) === String(activeWorkspace.id)
+    ? target
+    : { business: activeWorkspace ? { id: activeWorkspace.id, name: activeWorkspace.name } : null, account: null, location: null };
+  const updateTarget = (next) => {
+    if (!activeWorkspace?.id || String(next.business?.id) !== String(activeWorkspace.id)) {
+      setTarget({ business: selectedTarget.business, account: null, location: null });
+      return;
+    }
+    setTarget(next);
+  };
+
   const metrics = [
     { title: 'Google connection', value: googleLabel, detail: 'Live connection status', icon: Link2, tone: 'violet', compact: true },
     { title: 'Business locations', value: locations.data?.count ?? (locations.loading ? 'Loading…' : 'Unavailable'), detail: locations.data ? 'Accessible on Google' : googleLabel, icon: MapPin, tone: 'blue', compact: !locations.data, retry: locations.connectionError || locations.code === 'reauthorization_required' ? locations.retryConnection : locations.error ? locations.retry : undefined },
@@ -63,7 +156,8 @@ export default function DashboardPage() {
     <section className="metrics-grid" aria-label="Workspace summary">
       {metrics.map(({ title, value, detail, icon: Icon, tone, compact, retry }) => <article className="card metric-card" key={title}><div className="metric-top"><span className={`tinted-icon tint-${tone}`}><Icon size={19} /></span></div><p>{title}</p><strong className={compact ? 'metric-text' : ''}>{value}</strong><small>{detail}</small>{retry && <button className="button button-quiet button-small metric-retry" onClick={retry}>Retry location count</button>}</article>)}
     </section>
-    <div className="dashboard-grid"><PerformanceChart /><section className="card dashboard-card quick-card"><div className="card-heading"><div><h2>Quick actions</h2><p>Pick up where you need to work.</p></div></div><div className="quick-list">{quickActions.map(({ title, description, to, icon: Icon, tone }) => <Link to={to} key={to}><span className={`tinted-icon tint-${tone}`}><Icon size={19} /></span><span><strong>{title}</strong><small>{description}</small></span><ArrowRight size={17} /></Link>)}</div></section></div>
+    <section className="card form-card review-location"><div className="connection-main"><span className="tinted-icon tint-violet"><Store size={19} /></span><div className="section-intro"><h2>Performance location</h2><p>Choose the Google account and location for this workspace.</p></div></div><PostTargetFields target={selectedTarget} onChange={updateTarget} /></section>
+    <div className="dashboard-grid"><PerformanceChart target={selectedTarget} activeWorkspace={activeWorkspace} connection={connection} selectedConnectionId={selectedConnectionId} /><section className="card dashboard-card quick-card"><div className="card-heading"><div><h2>Quick actions</h2><p>Pick up where you need to work.</p></div></div><div className="quick-list">{quickActions.map(({ title, description, to, icon: Icon, tone }) => <Link to={to} key={to}><span className={`tinted-icon tint-${tone}`}><Icon size={19} /></span><span><strong>{title}</strong><small>{description}</small></span><ArrowRight size={17} /></Link>)}</div></section></div>
     <section className="card dashboard-card activity-card"><div className="card-heading"><div><h2>Recent activity</h2><p>Google connection events and drafts from this browser.</p></div></div>
       {activity.length ? <ul className="activity-list">{activity.slice(0, 5).map(({ id, title, type, at, to, icon: Icon }) => <li key={id}><Link to={to}><span className="tinted-icon tint-violet"><Icon size={18} /></span><span><strong>{title}</strong><small>{type}</small></span><time dateTime={at}>{new Date(at).toLocaleDateString(undefined, { dateStyle: 'medium' })}</time></Link></li>)}</ul> : <EmptyState icon={Activity} title="No activity yet" description="A connected Google account or a saved draft will appear here." />}
     </section>

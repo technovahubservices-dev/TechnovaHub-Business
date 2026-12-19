@@ -35,6 +35,37 @@ export function rangeStartInTimeZone(days, timeZone = 'UTC', now = new Date()) {
   return anchor.toISOString().slice(0, 10);
 }
 
+export function analyticsRange(days, timeZone = 'UTC', now = new Date()) {
+  return {
+    startDate: rangeStartInTimeZone(days, timeZone, now),
+    endDate: dateInTimeZone(now, timeZone),
+  };
+}
+
+export const performanceMetricGroups = {
+  search: ['BUSINESS_IMPRESSIONS_DESKTOP_SEARCH', 'BUSINESS_IMPRESSIONS_MOBILE_SEARCH'],
+  maps: ['BUSINESS_IMPRESSIONS_DESKTOP_MAPS', 'BUSINESS_IMPRESSIONS_MOBILE_MAPS'],
+};
+
+export function analyticsChartRows(series = []) {
+  const rows = new Map();
+  series.forEach((item) => {
+    const search = performanceMetricGroups.search.includes(item.metric);
+    const maps = performanceMetricGroups.maps.includes(item.metric);
+    if (!search && !maps) return;
+    (item.values ?? []).forEach((value) => {
+      if (!value?.date) return;
+      const row = rows.get(value.date) ?? { date: value.date };
+      if (typeof value.value === 'number' && Number.isFinite(value.value)) {
+        if (search) row.search = (row.search ?? 0) + value.value;
+        if (maps) row.maps = (row.maps ?? 0) + value.value;
+      }
+      rows.set(value.date, row);
+    });
+  });
+  return [...rows.values()].sort((a, b) => a.date.localeCompare(b.date));
+}
+
 // Keep totals and charts on the same canonical daily points. A malformed
 // provider response may repeat a metric/date; the last point is the
 // deterministic winner and is counted once.
