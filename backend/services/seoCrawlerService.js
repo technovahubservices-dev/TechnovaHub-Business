@@ -3,6 +3,7 @@ import net from 'node:net';
 import http from 'node:http';
 import https from 'node:https';
 import zlib from 'node:zlib';
+import { validateRenderedHtml } from './seoRenderedDocumentService.js';
 
 const USER_AGENT = 'GMBOT-SEO-Audit/1.0';
 
@@ -316,6 +317,23 @@ function extractAllLinks(html, base) {
   });
 }
 
+export function applyRenderedPage(result, rendered) {
+  const validation = rendered?.status === 'RENDERED' ? validateRenderedHtml(rendered.html) : null;
+  if (validation?.valid) {
+    return {
+      ...result,
+      initialHtml: result.text,
+      text: rendered.html,
+      renderStatus: 'RENDERED',
+      renderedUrl: rendered.url || result.url.toString(),
+      renderTimeMs: rendered.renderTimeMs ?? null,
+      renderedExtraction: rendered.extraction || { visibleWords: validation.evidence.visibleWords, headings: validation.evidence.headings },
+    };
+  }
+  if (rendered?.status === 'RENDERED') return { ...result, renderStatus: 'FAILED', renderError: validation?.reason || 'rendered_document_has_no_extractable_content' };
+  return { ...result, renderStatus: rendered?.status || 'NOT_REQUESTED' };
+}
+
 export async function crawlPublicSite(input, { maxPages = 20, maxDepth = 2, maxDurationMs = 60_000, maxExternalLinks = 20, renderer, onProgress } = {}) {
   const started = Date.now();
   const deadline = started + Math.min(Math.max(Number(maxDurationMs) || 60_000, 5_000), 120_000);
@@ -354,13 +372,7 @@ export async function crawlPublicSite(input, { maxPages = 20, maxDepth = 2, maxD
     if (result.contentType.includes('text/html') && typeof renderer === 'function') {
       try {
         const rendered = await renderer({ url: result.url, boundary: start, html: result.text, deadline });
-        if (rendered?.status === 'RENDERED' && rendered.html) {
-          result.initialHtml = result.text;
-          result.text = rendered.html;
-          result.renderStatus = 'RENDERED';
-          result.renderedUrl = rendered.url || result.url.toString();
-          result.renderTimeMs = rendered.renderTimeMs ?? null;
-        } else result.renderStatus = rendered?.status || 'NOT_REQUESTED';
+        result = applyRenderedPage(result, rendered);
       } catch (error) {
         result.renderStatus = 'FAILED';
         result.renderError = String(error?.message || 'browser rendering failed').slice(0, 240);

@@ -1,7 +1,8 @@
 import { createHash } from 'node:crypto';
+import { renderedDocumentEvidence, validateRenderedHtml, visibleTextFromHtml } from './seoRenderedDocumentService.js';
 
 const findingWeight = { ERROR: 25, WARNING: 12, INFO: 4 };
-const nonScoringFindings = new Set(['headings_not_evaluated', 'structured_data_semantic_issue', 'canonical_mismatch']);
+const nonScoringFindings = new Set(['headings_not_evaluated', 'structured_data_semantic_issue', 'canonical_mismatch', 'rendered_dom_unavailable']);
 
 function findingPenalty(finding = {}) {
   return nonScoringFindings.has(finding.code) ? 0 : (findingWeight[finding.severity] || 0);
@@ -130,18 +131,26 @@ export function inspectSeoPage(html, url, metadata = {}) {
   const canonicalValid = Boolean(canonicalUrl && /^https?:\/\//i.test(canonicalUrl));
   const structured = inspectStructuredData(source, url);
   const robotsTokens = robotsMeta.toLowerCase().split(',').map((item) => item.trim()).filter(Boolean);
-  const textWords = textContent(source.replace(/<script\b[\s\S]*?<\/script>/gi, '').replace(/<style\b[\s\S]*?<\/style>/gi, '')).split(/\s+/).filter(Boolean).length;
+  const renderStatus = metadata.renderStatus || 'INITIAL_HTML';
+  const renderedEvidence = renderedDocumentEvidence(source);
+  const meaningfulBodyText = visibleTextFromHtml(source);
+  const textWords = meaningfulBodyText.split(/\s+/).filter(Boolean).length;
   const jsLikely = /<div\b[^>]*(?:id|class)=["'][^"']*(?:app|root|__next|gatsby)[^"']*["'][^>]*>\s*<\/div>/i.test(source) || (/<script\b[^>]+src=/i.test(source) && headings === 0);
-  const bodyText = source.replace(/<script\b[\s\S]*?<\/script>/gi, '').replace(/<style\b[\s\S]*?<\/style>/gi, '');
+  const bodyText = meaningfulBodyText;
   const findings = [];
+
+  if (['FAILED', 'UNAVAILABLE', 'NOT_ENABLED', 'TIME_LIMIT'].includes(renderStatus) || (renderStatus === 'RENDERED' && !validateRenderedHtml(source).valid)) {
+    findings.push(makeFinding({ code: 'rendered_dom_unavailable', severity: 'WARNING', category: 'TECHNICAL', title: 'Rendered DOM could not be extracted', message: 'The browser renderer did not produce an extractable document for this page.', url, evidence: 'Rendered HTML was empty or missing a usable body.', recommendation: 'Retry the rendered audit after the page has completed hydration, or fix the renderer/page load failure.' }));
+  }
 
   if (!title) findings.push(makeFinding({ code: 'missing_title', severity: 'ERROR', category: 'ON_PAGE', title: 'Page title is missing', message: 'Page title is missing.', url, evidence: 'Title length: 0 characters', whyItMatters: 'The title is a primary search result and browser context signal.', recommendation: 'Add a unique, descriptive title for this page.', implementationGuidance: 'Render one <title> element in the document head and keep it specific to the page.' }));
   if (title.length > 60) findings.push(makeFinding({ code: 'title_too_long', severity: 'WARNING', category: 'ON_PAGE', title: 'Page title is long', message: 'The page title is longer than 60 characters.', url, evidence: `Title length: ${title.length} characters`, recommendation: 'Shorten the title while preserving the primary topic and business context.' }));
   if (!description) findings.push(makeFinding({ code: 'missing_description', severity: 'WARNING', category: 'ON_PAGE', title: 'Meta description is missing', message: 'Meta description is missing.', url, evidence: 'Description length: 0 characters', whyItMatters: 'A useful description can improve search-result clarity and click-through decisions.', recommendation: 'Add a unique description that summarizes the page accurately.', implementationGuidance: 'Render one name="description" meta tag with a concise, page-specific description.' }));
   if (description.length > 160) findings.push(makeFinding({ code: 'description_too_long', severity: 'WARNING', category: 'ON_PAGE', title: 'Meta description is long', message: 'The meta description is longer than 160 characters.', url, evidence: `Description length: ${description.length} characters`, recommendation: 'Shorten the description to the most useful page-specific information.' }));
   if (!headings) {
-    const jsLikely = /<div\b[^>]*(?:id|class)=["'][^"']*(?:app|root|__next|gatsby)[^"']*["'][^>]*>\s*<\/div>/i.test(source) || (/<script\b[^>]+src=/i.test(source) && headings === 0);
-    findings.push(makeFinding({ code: jsLikely ? 'headings_not_evaluated' : 'missing_headings', severity: 'WARNING', category: 'ON_PAGE', title: jsLikely ? 'Headings could not be evaluated' : 'Headings are missing', message: jsLikely ? 'JavaScript-rendered headings could not be evaluated from the initial HTML.' : 'No heading elements were found in the fetched HTML.', url, evidence: jsLikely ? 'The initial HTML appears to be a JavaScript application shell.' : 'Heading count: 0', whyItMatters: 'Headings help users and crawlers understand page structure; client-rendered content requires a rendered audit to verify.', recommendation: jsLikely ? 'Run a rendered audit or server-render the primary page headings.' : 'Add a clear heading hierarchy to the page.', implementationGuidance: 'Use one descriptive H1 and logically nested H2-H6 headings.' }));
+    const rendered = renderStatus === 'RENDERED';
+    const shell = /<div\b[^>]*(?:id|class)=["'][^"']*(?:app|root|__next|gatsby)[^"']*["'][^>]*>\s*<\/div>/i.test(source) || (/<script\b[^>]+src=/i.test(source) && headings === 0);
+    findings.push(makeFinding({ code: rendered ? 'missing_headings' : (shell ? 'headings_not_evaluated' : 'missing_headings'), severity: 'WARNING', category: 'ON_PAGE', title: rendered ? 'Headings are missing from the rendered DOM' : (shell ? 'Headings could not be evaluated' : 'Headings are missing'), message: rendered ? 'The rendered DOM contains no heading elements.' : (shell ? 'JavaScript-rendered headings could not be evaluated from the initial HTML.' : 'No heading elements were found in the fetched HTML.'), url, evidence: rendered ? `Rendered heading count: ${renderedEvidence.headings}` : (shell ? 'The initial HTML appears to be a JavaScript application shell.' : 'Heading count: 0'), whyItMatters: 'Headings help users and crawlers understand page structure; client-rendered content requires a rendered audit to verify.', recommendation: rendered ? 'Add a clear heading hierarchy to the rendered page.' : (shell ? 'Run a rendered audit or server-render the primary page headings.' : 'Add a clear heading hierarchy to the page.'), implementationGuidance: 'Use one descriptive H1 and logically nested H2-H6 headings.' }));
   } else {
     if (h1Count === 0) findings.push(makeFinding({ code: 'missing_h1', severity: 'WARNING', category: 'ON_PAGE', title: 'H1 heading is missing', message: 'The page has headings but no H1 heading.', url, evidence: `Heading levels: ${headingLevels.join(', ')}`, recommendation: 'Add one descriptive H1 that identifies the page topic.' }));
     if (h1Count > 1) findings.push(makeFinding({ code: 'multiple_h1', severity: 'WARNING', category: 'ON_PAGE', title: 'Multiple H1 headings found', message: 'The page contains more than one H1 heading.', url, evidence: `H1 count: ${h1Count}`, recommendation: 'Use one primary H1 and reserve lower levels for subsections.' }));
@@ -163,7 +172,7 @@ export function inspectSeoPage(html, url, metadata = {}) {
   findings.push(...structured.findings);
 
   const score = Math.max(0, 100 - findings.reduce((total, item) => total + findingPenalty(item), 0));
-  return { title, description, titleLength: title.length, descriptionLength: description.length, headings, headingLevels, h1Count, images: images.length, missingAlt, emptyAlt, internalLinks, externalLinks, nofollowLinks, wordCount: textWords, contentFingerprint: fingerprint(bodyText), canonical: canonical || null, canonicalUrl, canonicalCount: canonicalTags.length, canonicalValid, robotsMeta, indexable: !robotsTokens.some((token) => token === 'noindex' || token.startsWith('noindex ')), viewport, language, jsLikely, renderStatus: metadata.renderStatus || 'INITIAL_HTML', openGraph: metaTags.some((tag) => /^og:/i.test(attribute(tag, 'property'))), twitterCard: metaTags.some((tag) => /^twitter:/i.test(attribute(tag, 'name'))), structured: structured.scripts > 0, structuredDataScripts: structured.scripts, structuredDataTypes: structured.types, structuredStatus: structured.status, responseTimeMs: metadata.responseTimeMs ?? null, cacheControl: metadata.cacheControl ?? null, compression: metadata.contentEncoding ?? null, score, findings, recommendations: [...new Set(findings.filter((item) => !nonScoringFindings.has(item.code)).map((item) => item.recommendation))], url };
+  return { title, description, titleLength: title.length, descriptionLength: description.length, headings, headingLevels, h1Count, images: images.length, missingAlt, emptyAlt, internalLinks, externalLinks, nofollowLinks, wordCount: textWords, contentFingerprint: bodyText ? fingerprint(bodyText) : null, canonical: canonical || null, canonicalUrl, canonicalCount: canonicalTags.length, canonicalValid, robotsMeta, indexable: !robotsTokens.some((token) => token === 'noindex' || token.startsWith('noindex ')), viewport, language, jsLikely, renderStatus, renderedVisibleWords: renderedEvidence.visibleWords, renderedHeadingCount: renderedEvidence.headings, openGraph: metaTags.some((tag) => /^og:/i.test(attribute(tag, 'property'))), twitterCard: metaTags.some((tag) => /^twitter:/i.test(attribute(tag, 'name'))), structured: structured.scripts > 0, structuredDataScripts: structured.scripts, structuredDataTypes: structured.types, structuredStatus: structured.status, responseTimeMs: metadata.responseTimeMs ?? null, cacheControl: metadata.cacheControl ?? null, compression: metadata.contentEncoding ?? null, score, findings, recommendations: [...new Set(findings.filter((item) => !nonScoringFindings.has(item.code)).map((item) => item.recommendation))], url };
 }
 
 function duplicateFindings(pages, field, code, label) {
@@ -173,7 +182,10 @@ function duplicateFindings(pages, field, code, label) {
     const value = normalizedText(page[field]);
     if (value) groups.set(value, [...(groups.get(value) || []), page]);
   }
-  for (const group of groups.values()) if (group.length > 1) for (const page of group) page.findings.push(makeFinding({ code, severity: 'WARNING', category: 'ON_PAGE', title: `Duplicate ${label} found`, message: `This page shares its ${label} with ${group.length - 1} other page(s).`, url: page.url, evidence: `${label}: ${page[field]}`, whyItMatters: 'Duplicate metadata makes it harder for search engines to distinguish page intent.', recommendation: `Write a unique ${label} for each page.`, implementationGuidance: 'Generate metadata from the page’s own primary topic rather than reusing one site-wide value.' }));
+  for (const group of groups.values()) if (group.length > 1) {
+    const affectedUrls = group.map((page) => page.url).slice(0, 50);
+    group[0].findings.push(makeFinding({ code, severity: 'WARNING', category: 'ON_PAGE', title: `Duplicate ${label} across pages`, message: `${group.length} indexable pages share the same ${label}.`, url: group[0].url, evidence: `${label}: ${group[0][field]}; affected URLs: ${affectedUrls.join(', ')}`, whyItMatters: 'Duplicate metadata makes it harder for search engines to distinguish page intent.', recommendation: `Write a unique ${label} for each affected page.`, implementationGuidance: 'Generate metadata from each page’s own primary topic rather than reusing one site-wide value.' }));
+  }
 }
 
 function categoryScore(findings, category, denominator) {
@@ -193,10 +205,10 @@ function duplicateContentFindings(pages) {
     if (page.indexable === false || !page.contentFingerprint) continue;
     groups.set(page.contentFingerprint, [...(groups.get(page.contentFingerprint) || []), page]);
   }
-  for (const group of groups.values()) if (group.length > 1) for (const page of group) page.findings.push(makeFinding({
-    code: 'duplicate_content', severity: 'WARNING', category: 'ON_PAGE', title: 'Duplicate page content found',
-    message: `This page has the same normalized visible content as ${group.length - 1} other page(s).`, url: page.url,
-    evidence: `Matching URLs: ${group.map((item) => item.url).slice(0, 20).join(', ')}`,
+  for (const group of groups.values()) if (group.length > 1) group[0].findings.push(makeFinding({
+    code: 'duplicate_content', severity: 'WARNING', category: 'ON_PAGE', title: 'Duplicate page content across routes',
+    message: `${group.length} indexable pages have the same normalized page-specific content.`, url: group[0].url,
+    evidence: `Matching URLs: ${group.map((item) => item.url).slice(0, 50).join(', ')}`,
     whyItMatters: 'Duplicate content makes page intent ambiguous and can dilute crawl and indexing signals.',
     recommendation: 'Consolidate duplicate pages, add genuinely unique content, or use a verified canonical relationship.',
   }));
@@ -205,12 +217,14 @@ function duplicateContentFindings(pages) {
 export function analyzeCrawl(crawl) {
   const pages = (crawl?.pages || []).map((page) => {
     const url = page.url.toString();
-    const base = { url, status: page.status, depth: page.depth, contentType: page.contentType, responseSize: page.responseSize ?? null, responseTimeMs: page.responseTimeMs ?? null, tls: page.tls ?? null, renderStatus: page.renderStatus || 'NOT_REQUESTED', redirectCount: page.redirects?.length ?? 0, redirects: page.redirects || [] };
+    const base = { url, status: page.status, depth: page.depth, contentType: page.contentType, responseSize: page.responseSize ?? null, responseTimeMs: page.responseTimeMs ?? null, tls: page.tls ?? null, renderStatus: page.renderStatus || 'NOT_REQUESTED', renderError: page.renderError || null, renderTimeMs: page.renderTimeMs ?? null, renderedUrl: page.renderedUrl || null, renderedExtraction: page.renderedExtraction || null, redirectCount: page.redirects?.length ?? 0, redirects: page.redirects || [] };
     if (!page.contentType?.includes('text/html') || page.status < 200 || page.status >= 400) {
       const findings = page.status < 200 || page.status >= 400 ? [makeFinding({ code: page.crawlError === 'redirect_loop' ? 'redirect_loop' : 'http_status_error', severity: 'ERROR', category: 'TECHNICAL', title: page.crawlError === 'redirect_loop' ? 'Redirect loop detected' : 'Page returned an error status', message: page.crawlError === 'redirect_loop' ? 'The URL exceeded the safe redirect limit.' : `The page returned HTTP ${page.status}.`, url, evidence: page.error || `HTTP status: ${page.status}`, whyItMatters: 'Error responses and redirect loops cannot reliably serve indexable page content.', recommendation: 'Fix the redirect chain or response and point internal links directly to the final URL.' })] : [];
       return { ...base, title: '', description: '', headings: null, score: null, findings, recommendations: findings.map((item) => item.recommendation) };
     }
-    return { ...base, ...inspectSeoPage(page.text, url, { responseSize: page.responseSize, responseTimeMs: page.responseTimeMs, cacheControl: page.headers?.cacheControl, contentEncoding: page.headers?.contentEncoding, renderStatus: page.renderStatus }) };
+    const inspected = inspectSeoPage(page.text, url, { responseSize: page.responseSize, responseTimeMs: page.responseTimeMs, cacheControl: page.headers?.cacheControl, contentEncoding: page.headers?.contentEncoding, renderStatus: page.renderStatus });
+    if (page.renderedUrl && normalizedSeoUrl(page.renderedUrl) !== normalizedSeoUrl(url)) inspected.findings.push(makeFinding({ code: 'rendered_route_redirect', severity: 'INFO', category: 'TECHNICAL', title: 'Rendered route navigated to another URL', message: 'The browser-rendered page ended at a different URL than the crawled response.', url, evidence: `Crawled: ${normalizedSeoUrl(url)}; rendered: ${normalizedSeoUrl(page.renderedUrl)}`, recommendation: 'Verify that this client-side redirect is intentional and that the final URL has the correct metadata and canonical.' }));
+    return { ...base, ...inspected };
   });
   const htmlPages = pages.filter((page) => page.score !== null);
   duplicateFindings(htmlPages, 'title', 'duplicate_title', 'title');
@@ -232,7 +246,7 @@ export function analyzeCrawl(crawl) {
   const globalPenalty = globalFindings.reduce((total, finding) => total + findingPenalty(finding), 0);
   const score = pageScore === null ? null : Math.max(0, Math.min(100, Math.round(pageScore - globalPenalty)));
   const measuredChecks = htmlPages.length * 8 + (crawl?.robotsStatus ? 1 : 0) + (crawl?.sitemapStatus ? 1 : 0) + (crawl?.httpsStatus ? 1 : 0);
-  const unavailableChecks = htmlPages.reduce((total, page) => total + (['UNAVAILABLE', 'NOT_ENABLED', 'FAILED'].includes(page.renderStatus) ? 1 : 0), 0);
+  const unavailableChecks = htmlPages.reduce((total, page) => total + (['UNAVAILABLE', 'NOT_ENABLED', 'FAILED', 'TIME_LIMIT'].includes(page.renderStatus) ? 1 : 0), 0);
   const coverage = { measuredChecks, unavailableChecks, totalChecks: measuredChecks + unavailableChecks, percentage: measuredChecks + unavailableChecks ? Math.round((measuredChecks / (measuredChecks + unavailableChecks)) * 100) : 0, renderedPages: htmlPages.filter((page) => page.renderStatus === 'RENDERED').length, initialHtmlPages: htmlPages.filter((page) => page.renderStatus !== 'RENDERED').length };
   const reportedScore = unavailableChecks ? null : score;
   const scoreBreakdown = {

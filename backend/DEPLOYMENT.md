@@ -96,7 +96,7 @@ GOOGLE_REVIEW_RETENTION_EXECUTION_ENABLED=false
 
 ## SEO audit providers and browser rendering
 
-SEO audits are safe HTTP measurements by default. Set `SEO_BROWSER_ENABLED=true` and install the Playwright package plus its Chromium runtime in the worker image to audit the final rendered DOM of JavaScript applications. If Playwright is absent, audits remain valid but store `renderStatus=UNAVAILABLE` and do not treat initial HTML as rendered content. Keep the browser worker isolated from internal networks; the renderer re-validates every navigation URL against the public same-host boundary.
+SEO audits are safe HTTP measurements by default. Set `SEO_BROWSER_ENABLED=true` and install the Playwright package plus its Chromium runtime in the worker image to audit the final rendered DOM of JavaScript applications. `SEO_BROWSER_HYDRATION_TIMEOUT_MS` controls the bounded wait for a usable application DOM (default 8 seconds, capped at 15 seconds). If Playwright is absent, audits remain valid but store `renderStatus=UNAVAILABLE` and do not treat initial HTML as rendered content. Keep the browser worker isolated from internal networks; the renderer re-validates every navigation URL against the public same-host boundary.
 
 For the reviewed backend image, install the browser during image build with `npx playwright install --with-deps chromium` (or the Windows/Linux equivalent supported by the image). Do not download browsers at request time.
 

@@ -10,13 +10,14 @@ const response = () => ({ statusCode: 200, body: null, chunks: [], headers: {}, 
 const request = (body = {}) => ({ body, headers: { 'idempotency-key': 'seo-run-1' }, workspace: { workspace: { _id: workspace }, role: 'business_owner', locationIds: [] }, user: { _id: '507f1f77bcf86cd799439012' }, get(name) { return this.headers[name.toLowerCase()]; } });
 const chain = (value) => ({ lean: async () => value });
 
-test('SEO analysis produces explainable category metadata and duplicate page findings', () => {
+test('SEO analysis produces explainable category metadata and grouped duplicate page findings', () => {
   const result = analyzeCrawl({ pages: [
     { url: new URL('https://example.com/'), status: 200, contentType: 'text/html', text: '<html lang="en"><head><title>Same title</title><meta name="description" content="Same description"><link rel="canonical" href="https://example.com/"><meta name="viewport" content="width=device-width"><script type="application/ld+json">{"@context":"https://schema.org","@type":"WebSite"}</script></head><body><h1>Home</h1></body></html>', depth: 0 },
     { url: new URL('https://example.com/about'), status: 200, contentType: 'text/html', text: '<html lang="en"><head><title>Same title</title><meta name="description" content="Same description"><link rel="canonical" href="https://example.com/about"><meta name="viewport" content="width=device-width"><script type="application/ld+json">{"@context":"https://schema.org","@type":"WebPage"}</script></head><body><h1>About</h1></body></html>', depth: 1 },
   ], brokenLinks: [], robotsStatus: 'CHECKED', sitemapStatus: 'FOUND', httpsStatus: 'AVAILABLE' });
   assert.equal(result.scoreBreakdown.local, null);
-  assert.equal(result.findings.filter((item) => item.code === 'duplicate_title').length, 2);
+  assert.equal(result.findings.filter((item) => item.code === 'duplicate_title').length, 1);
+  assert.match(result.findings.find((item) => item.code === 'duplicate_title').evidence, /affected URLs:/);
   assert.equal(result.findings.every((item) => item.status === 'OPEN'), true);
   assert.equal(result.scoreBreakdown.technical, null);
   assert.ok(result.scoreBreakdown.onPage !== null);

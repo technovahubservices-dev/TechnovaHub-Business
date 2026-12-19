@@ -7,6 +7,16 @@ import { measurePageSpeed } from './seoPerformanceService.js';
 export const safeSeoAuditFailure = (error) => String(error?.message || 'SEO audit failed').replace(/https?:\/\/[^\s]+/gi, '[endpoint]').slice(0, 300);
 
 export function completedSeoAuditFields(crawl, analysis) {
+  const htmlPages = (crawl.pages || []).filter((page) => page.contentType?.includes('text/html') && page.status >= 200 && page.status < 400);
+  const renderedPages = htmlPages.filter((page) => page.renderStatus === 'RENDERED').length;
+  const failedRenderedPages = htmlPages.filter((page) => ['UNAVAILABLE', 'NOT_ENABLED', 'FAILED', 'TIME_LIMIT'].includes(page.renderStatus)).length;
+  const renderStatus = htmlPages.length && renderedPages === htmlPages.length
+    ? 'RENDERED'
+    : renderedPages
+      ? 'PARTIAL'
+      : failedRenderedPages
+        ? 'UNAVAILABLE'
+        : 'INITIAL_HTML';
   return {
     status: 'COMPLETED',
     score: analysis.score,
@@ -25,7 +35,7 @@ export function completedSeoAuditFields(crawl, analysis) {
     brokenLinks: crawl.brokenLinks,
     externalLinks: crawl.externalLinks,
     brokenExternalLinks: crawl.brokenExternalLinks,
-    renderStatus: crawl.pages?.some((page) => page.renderStatus === 'RENDERED') ? 'RENDERED' : (crawl.pages?.some((page) => ['UNAVAILABLE', 'FAILED'].includes(page.renderStatus)) ? 'PARTIAL' : 'INITIAL_HTML'),
+    renderStatus,
     performanceMeasurements: analysis.performanceMeasurements || null,
     pageFindings: analysis.pages,
     findings: analysis.findings,
