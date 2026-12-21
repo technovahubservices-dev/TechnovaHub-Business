@@ -77,6 +77,7 @@ export function apiMessage(error, fallback) {
       ? 'The sign-in request timed out before the API confirmed a result. Please wait for the service and try again.'
       : 'The API took too long to respond. Please try again.')
     : 'Unable to reach the API. Check your connection and try again.';
+  if ([502, 503, 504].includes(error.response.status)) return 'The API is temporarily unavailable. Your session was kept; please try again shortly.';
   return typeof error.response.data?.error === 'string' ? error.response.data.error : fallback;
 }
 

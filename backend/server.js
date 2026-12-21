@@ -82,6 +82,9 @@ function readConfig() {
 const app = express();
 const server = createServer(app);
 let shuttingDown = false;
+let databaseInitializationPromise;
+let databaseRetryTimer;
+const databaseRetryDelayMs = 10_000;
 
 async function requireDatabaseReadiness(_req, res, next) {
   if (await waitForDatabase()) return next();
@@ -89,6 +92,44 @@ async function requireDatabaseReadiness(_req, res, next) {
     error: 'Authentication service is warming up. Please try again.',
     code: 'database_not_ready',
   });
+}
+
+function databaseFailureDetails(error) {
+  return {
+    errorName: error?.name,
+    code: error?.code ?? 'database_initialization_failed',
+    errorMessage: String(error?.message ?? 'Database initialization failed.')
+      .replace(/(?:mongodb(?:\+srv)?|redis(?:s)?):\/\/[^\s]+/gi, '[connection-redacted]')
+      .replace(/(?:bearer\s+|(?:api[_-]?key|token|secret|password)[=:]?)[^\s]+/gi, '[redacted]')
+      .slice(0, 240),
+  };
+}
+
+async function initializeDatabaseWithRetry({ mongoUri, googleConfig }) {
+  if (shuttingDown) return;
+  try {
+    await connectDatabase(mongoUri);
+    await ensureGooglePostGenerationIndexes();
+    await Promise.all([User.init(), Business.init(), SeoAuditSchedule.init()]);
+    await Promise.all([InstagramConnection.init(), InstagramOAuthState.init(), InstagramPublication.init()]);
+    if (googleConfig) {
+      await GoogleConnection.createCollection();
+      await GoogleConnection.createIndexes();
+    }
+    console.info('Database initialization completed');
+  } catch (error) {
+    console.error('Database initialization failed; API remains available in degraded mode', {
+      ...databaseFailureDetails(error),
+      retryInMs: databaseRetryDelayMs,
+    });
+    if (!shuttingDown && !databaseRetryTimer) {
+      databaseRetryTimer = setTimeout(() => {
+        databaseRetryTimer = undefined;
+        databaseInitializationPromise = initializeDatabaseWithRetry({ mongoUri, googleConfig });
+      }, databaseRetryDelayMs);
+      databaseRetryTimer.unref?.();
+    }
+  }
 }
 
 async function start() {
@@ -180,26 +221,8 @@ async function start() {
   await once(server, 'listening');
   console.info(`${BRANDING.displayName} API listening on port ${port}`);
 
-  await connectDatabase(mongoUri);
-  await ensureGooglePostGenerationIndexes();
-  try {
-    await Promise.all([User.init(), Business.init(), SeoAuditSchedule.init()]);
-  } catch (error) {
-    throw new Error('Unable to initialize authentication collections and indexes.', { cause: error });
-  }
-  try {
-    await Promise.all([InstagramConnection.init(), InstagramOAuthState.init(), InstagramPublication.init()]);
-  } catch (error) {
-    throw new Error('Unable to initialize Instagram collections and indexes.', { cause: error });
-  }
-  if (googleConfig) {
-    try {
-      await GoogleConnection.createCollection();
-      await GoogleConnection.createIndexes();
-    } catch (error) {
-      throw new Error('Unable to initialize the Google connection collection and indexes.', { cause: error });
-    }
-  }
+  databaseInitializationPromise = initializeDatabaseWithRetry({ mongoUri, googleConfig });
+  await databaseInitializationPromise;
   if (shuttingDown) {
     return;
   }
@@ -213,6 +236,10 @@ async function shutdown(reason, exitCode = 0) {
   shuttingDown = true;
   process.exitCode = exitCode;
   console.info(`Shutting down (${reason})`);
+  if (databaseRetryTimer) {
+    clearTimeout(databaseRetryTimer);
+    databaseRetryTimer = undefined;
+  }
 
   const deadline = setTimeout(() => {
     console.error('Shutdown timed out.');
@@ -222,6 +249,7 @@ async function shutdown(reason, exitCode = 0) {
 
   try {
     await startup.catch(() => {});
+    await databaseInitializationPromise?.catch(() => {});
     if (server.listening) {
       await new Promise((resolve, reject) => {
         server.close((error) => (error ? reject(error) : resolve()));

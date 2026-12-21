@@ -41,3 +41,9 @@ test('authentication timeout messaging distinguishes an unknown outcome from a c
   assert.match(api, /sign-in request timed out before the API confirmed a result/);
   assert.match(api, /auth_readiness_timeout/);
 });
+
+test('temporary API gateway failures keep the session and offer a retryable message', () => {
+  const api = read('../src/services/api.js');
+  assert.match(api, /\[502, 503, 504\]\.includes\(error\.response\.status\)/);
+  assert.match(api, /Your session was kept/);
+});
