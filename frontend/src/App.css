@@ -162,10 +162,10 @@ kbd { padding: 2px 4px; color: #616d85; background: #fff; border: 1px solid #e2e
 
 .stack-form { display: grid; align-content: start; gap: 16px; }
 .stack-form > button, .stack-form > .button { justify-self: start; }
-.workspace .stack-form > label { display: grid; gap: 7px; min-width: 0; color: var(--ink); font-size: 13px; font-weight: 700; line-height: 1.35; }
-.workspace .stack-form > label > input:not([type=file]), .workspace .stack-form > label > textarea, .workspace .stack-form > label > select { width: 100%; min-width: 0; min-height: 42px; padding: 9px 11px; color: var(--ink); background: #fff; border: 1px solid #dfe3ee; border-radius: 8px; font: inherit; font-size: 13px; font-weight: 500; transition: border-color .15s, box-shadow .15s; }
+.workspace .stack-form > label:not(:has(input[type="checkbox"])) { display: grid; gap: 7px; min-width: 0; color: var(--ink); font-size: 13px; font-weight: 700; line-height: 1.35; }
+.workspace .stack-form > label > input:not([type=file]):not([type="checkbox"]), .workspace .stack-form > label > textarea, .workspace .stack-form > label > select { width: 100%; min-width: 0; min-height: 42px; padding: 9px 11px; color: var(--ink); background: #fff; border: 1px solid #dfe3ee; border-radius: 8px; font: inherit; font-size: 13px; font-weight: 500; transition: border-color .15s, box-shadow .15s; }
 .workspace .stack-form > label > textarea { min-height: 104px; resize: vertical; line-height: 1.6; }
-.workspace .stack-form > label > input:focus, .workspace .stack-form > label > textarea:focus, .workspace .stack-form > label > select:focus { border-color: #9f87f2; outline: none; box-shadow: 0 0 0 3px #8d73e21f; }
+.workspace .stack-form > label > input:not([type="checkbox"]):focus, .workspace .stack-form > label > textarea:focus, .workspace .stack-form > label > select:focus { border-color: #9f87f2; outline: none; box-shadow: 0 0 0 3px #8d73e21f; }
 .workspace .stack-form > label > input::placeholder, .workspace .stack-form > label > textarea::placeholder { color: #727b91; }
 .workspace .stack-form:has(> label:nth-of-type(6)) { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
 .workspace .stack-form:has(> label:nth-of-type(6)) > label:nth-of-type(3), .workspace .stack-form:has(> label:nth-of-type(6)) > button { grid-column: 1 / -1; }
@@ -775,7 +775,7 @@ td:first-child a:hover { text-decoration: underline; }
 .button-secondary:hover:not(:disabled) { color: var(--purple-dark); background: #f8f7ff; border-color: #d4cdf7; }
 .button-quiet:hover:not(:disabled), .icon-button:hover { background: #f4f2ff; }
 .field input:not([type=file]), .field textarea, .field select,
-.workspace .stack-form > label > input:not([type=file]), .workspace .stack-form > label > textarea, .workspace .stack-form > label > select,
+.workspace .stack-form > label > input:not([type=file]):not([type="checkbox"]), .workspace .stack-form > label > textarea, .workspace .stack-form > label > select,
 .field-label input, .field-label select, .field-label textarea {
   min-height: 44px;
   background: #fbfcfe;
@@ -783,7 +783,7 @@ td:first-child a:hover { text-decoration: underline; }
   border-radius: 10px;
 }
 .field input:focus, .field textarea:focus, .field select:focus,
-.workspace .stack-form > label > input:focus, .workspace .stack-form > label > textarea:focus, .workspace .stack-form > label > select:focus,
+.workspace .stack-form > label > input:not([type="checkbox"]):focus, .workspace .stack-form > label > textarea:focus, .workspace .stack-form > label > select:focus,
 .field-label input:focus, .field-label select:focus, .field-label textarea:focus {
   border-color: #9f94ec;
   box-shadow: 0 0 0 3px #7652d51a;
@@ -892,3 +892,27 @@ td:first-child a:hover { text-decoration: underline; }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { scroll-behavior: auto !important; transition-duration: .01ms !important; animation-duration: .01ms !important; animation-iteration-count: 1 !important; }
 }
+
+/* Shared standard checkbox primitive. Keep checkboxes independent from text-field sizing rules above. */
+.workspace input[type="checkbox"] {
+  box-sizing: border-box;
+  width: 18px;
+  min-width: 18px;
+  height: 18px;
+  min-height: 18px;
+  flex: 0 0 18px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 3px;
+  background: transparent;
+  appearance: auto;
+  accent-color: var(--purple);
+  cursor: pointer;
+}
+.workspace input[type="checkbox"]:checked { accent-color: var(--purple-dark); }
+.workspace input[type="checkbox"]:hover:not(:disabled) { filter: brightness(.96); }
+.workspace input[type="checkbox"]:focus-visible { outline: 2px solid #9f87f2; outline-offset: 2px; }
+.workspace input[type="checkbox"]:disabled { cursor: not-allowed; opacity: .58; }
+.workspace label.checkbox-row { display: flex; align-items: center; gap: 8px; }
+.workspace label.field > span:has(> input[type="checkbox"]) { display: flex; align-items: center; gap: 8px; }

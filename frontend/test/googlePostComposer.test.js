@@ -20,6 +20,19 @@ test('Google Post composer keeps Instagram cross-publishing optional and Drive-b
   assert.match(posts, /createResult: async/);
 });
 
+test('shared checkbox styling stays compact and isolated from other form controls', async () => {
+  const styles = await readFile(new URL('../src/App.css', import.meta.url), 'utf8');
+  assert.match(styles, /\.workspace input\[type="checkbox"\]/);
+  assert.match(styles, /width: 18px/);
+  assert.match(styles, /height: 18px/);
+  assert.match(styles, /appearance: auto/);
+  assert.match(styles, /stack-form > label:not\(:has\(input\[type="checkbox"\]\)\)/);
+  assert.match(styles, /stack-form > label > input:not\(\[type=file\]\):not\(\[type="checkbox"\]\)/);
+  assert.match(styles, /:focus-visible \{ outline: 2px solid/);
+  assert.match(styles, /label\.field > span:has\(> input\[type="checkbox"\]\)/);
+  assert.doesNotMatch(styles, /input\[type="checkbox"\][^{]*\{[^}]*width: 100%/s);
+});
+
 test('Google Post draft payload preserves supported types and metadata fields', () => {
   const draft = { topicType: 'OFFER', media: ['https://example.test/image.jpg'], suggestedCta: 'LEARN_MORE', scheduledAt: '2027-01-10T10:00:00.000Z', scheduledTimezone: 'America/New_York', approvalStatus: 'PENDING' };
   assert.ok(['STANDARD', 'EVENT', 'OFFER'].includes(draft.topicType));
