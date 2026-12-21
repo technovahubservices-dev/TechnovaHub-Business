@@ -75,6 +75,21 @@ test('rendered SEO adapter has an explicit disabled state', async () => {
   }
 });
 
+test('rendered SEO adapter skips browser work when the configured memory guard is exhausted', async () => {
+  const previousEnabled = process.env.SEO_BROWSER_ENABLED;
+  const previousMaxRss = process.env.SEO_AUDIT_BROWSER_MAX_RSS_MB;
+  process.env.SEO_BROWSER_ENABLED = 'true';
+  process.env.SEO_AUDIT_BROWSER_MAX_RSS_MB = '0';
+  try {
+    const result = await renderSeoPage({ url: 'https://example.com/', boundary: new URL('https://example.com/'), deadline: Date.now() + 1_000 });
+    assert.equal(result.status, 'UNAVAILABLE');
+    assert.equal(result.errorCategory, 'browser_memory_pressure');
+  } finally {
+    if (previousEnabled === undefined) delete process.env.SEO_BROWSER_ENABLED; else process.env.SEO_BROWSER_ENABLED = previousEnabled;
+    if (previousMaxRss === undefined) delete process.env.SEO_AUDIT_BROWSER_MAX_RSS_MB; else process.env.SEO_AUDIT_BROWSER_MAX_RSS_MB = previousMaxRss;
+  }
+});
+
 test('SEO job persists progress-compatible measurement fields and provider results', async () => {
   const updates = [];
   const model = {

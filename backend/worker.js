@@ -32,7 +32,7 @@ import { reconcileGooglePostOperation } from './services/googlePostReconciliatio
 import { googlePostSchedulerIntervalMs, runWeeklyGooglePostGeneration, startGooglePostGenerationScheduler } from './services/googlePostGenerationScheduler.js';
 import { runOneTimeGooglePostScheduleRecovery, startOneTimeGooglePostScheduleScheduler } from './services/googlePostOneTimeScheduleService.js';
 import { startManagementTaskScheduler } from './services/managementTaskScheduler.js';
-import { installProcessStreamGuards } from './services/processStreamGuard.js';
+import { installProcessStreamGuards, processRuntimeDiagnostics } from './services/processStreamGuard.js';
 import { createMonthlyAnalyticsReportService, MONTHLY_REPORT_JOB } from './services/monthlyAnalyticsReportService.js';
 import { googlePerformanceClient } from './services/googlePerformanceClient.js';
 import { enqueuePreviousMonthReports, startMonthlyReportScheduler } from './services/monthlyReportScheduler.js';
@@ -144,7 +144,7 @@ if (!redis) {
   process.exitCode = 1;
 } else {
   const run = async () => {
-    console.info('Worker starting', { queue: queueName, redisConfigured: true });
+    console.info('Worker starting', { queue: queueName, redisConfigured: true, runtime: processRuntimeDiagnostics() });
     await connectDatabase(process.env.MONGODB_URI);
     await ensureGooglePostGenerationIndexes();
      await SeoAuditSchedule.init();
@@ -340,7 +340,7 @@ if (!redis) {
       if (action.actionType === 'GOOGLE_POST_PUBLICATION') return executeGooglePostPublicationJob({ job, action, connectionService: googleConnection });
       await ScheduledAction.updateOne({ _id: action._id }, { status: 'COMPLETED', completedAt: new Date(), $inc: { attempts: 1 } });
       return { status: 'COMPLETED' };
-    }, { connection: redis });
+    }, { connection: redis, concurrency: 1 });
     console.info('GOOGLE_POST_PUBLICATION processor registered', { queue: queueName });
     worker.on('failed', async (job, error) => {
       const safeMessage = String(error?.message ?? 'job failed').replace(/https?:\/\/[^\s]+/gi, '[endpoint]').replace(/bearer\s+[^\s]+/gi, 'Bearer [redacted]').slice(0, 240);
@@ -366,17 +366,35 @@ if (!redis) {
         await ScheduledAction.updateOne({ _id: job.data.scheduledActionId }, { status: 'FAILED', lastError: 'Scheduled action failed.', $inc: { attempts: 1 } }).catch(() => {});
       }
     });
-    worker.on('error', (error) => console.error('BullMQ worker error', { name: error.name, code: error.code ?? 'worker_error' }));
+    worker.on('error', (error) => console.error('BullMQ worker error', { name: error.name, code: error.code ?? 'worker_error', errorMessage: String(error?.message || 'BullMQ worker error').slice(0, 240), runtime: processRuntimeDiagnostics() }));
     await worker.waitUntilReady();
-    console.info('BullMQ worker ready', { queue: queueName });
-     const shutdown = async () => { clearInterval(automaticPublishingRecovery); clearInterval(seoAuditScheduler); clearInterval(seoAuditRecoveryScheduler); postRecoveryScheduler?.stop(); postGenerationScheduler?.stop(); oneTimePostScheduler?.stop(); managementTaskScheduler?.stop(); monthlyReportScheduler?.stop(); await worker.close(); await closeSeoBrowser(); await closeJobQueue(); await disconnectDatabase(); };
-    process.on('SIGTERM', shutdown); process.on('SIGINT', shutdown);
+    console.info('BullMQ worker ready', { queue: queueName, concurrency: 1, runtime: processRuntimeDiagnostics() });
+    let shutdownPromise;
+    const shutdown = (reason = 'signal') => {
+      if (shutdownPromise) return shutdownPromise;
+      const started = Date.now();
+      console.info('Worker shutdown started', { reason, queue: queueName, runtime: processRuntimeDiagnostics() });
+      shutdownPromise = (async () => {
+        clearInterval(automaticPublishingRecovery); clearInterval(seoAuditScheduler); clearInterval(seoAuditRecoveryScheduler); postRecoveryScheduler?.stop(); postGenerationScheduler?.stop(); oneTimePostScheduler?.stop(); managementTaskScheduler?.stop(); monthlyReportScheduler?.stop();
+        await worker.close();
+        console.info('Worker BullMQ consumer closed', { reason, elapsedMs: Date.now() - started, runtime: processRuntimeDiagnostics() });
+        await closeSeoBrowser();
+        console.info('Worker SEO browser closed', { reason, elapsedMs: Date.now() - started, runtime: processRuntimeDiagnostics() });
+        await closeJobQueue();
+        await disconnectDatabase();
+        console.info('Worker shutdown finished', { reason, elapsedMs: Date.now() - started, runtime: processRuntimeDiagnostics() });
+      })().catch((error) => {
+        console.error('Worker shutdown failed', { reason, errorName: error?.name, errorCode: error?.code ?? 'worker_shutdown_failed', errorMessage: String(error?.message || 'Worker shutdown failed').slice(0, 240), elapsedMs: Date.now() - started, runtime: processRuntimeDiagnostics() });
+      });
+      return shutdownPromise;
+    };
+    process.on('SIGTERM', () => { void shutdown('SIGTERM'); }); process.on('SIGINT', () => { void shutdown('SIGINT'); });
   };
   // Keep importing this module side-effect free for worker-level tests and
   // diagnostics; the production `node worker.js` entry point still runs it.
   if (fileURLToPath(import.meta.url) === process.argv[1]) {
     run().catch(async (error) => {
-      console.error('Worker startup failed', formatStartupError(error));
+      console.error('Worker startup failed', { ...formatStartupError(error), runtime: processRuntimeDiagnostics() });
       process.exitCode = 1;
       await Promise.allSettled([closeJobQueue(), disconnectDatabase()]);
     });

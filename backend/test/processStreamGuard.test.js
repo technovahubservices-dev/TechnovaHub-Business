@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { EventEmitter } from 'node:events';
 import test from 'node:test';
-import { installProcessStreamGuards } from '../services/processStreamGuard.js';
+import { installProcessStreamGuards, processRuntimeDiagnostics } from '../services/processStreamGuard.js';
 
 function stream() {
   const value = new EventEmitter();
@@ -35,4 +35,13 @@ test('fatal diagnostics preserve the original uncaught error before process exit
   assert.match(`${result.stdout}${result.stderr}`, /FIXTURE/);
   assert.match(`${result.stdout}${result.stderr}`, /fatal fixture/);
   assert.match(`${result.stdout}${result.stderr}`, /Unhandled process error/);
+});
+
+test('runtime diagnostics expose bounded process and cgroup resource fields without secrets', () => {
+  const diagnostics = processRuntimeDiagnostics();
+  assert.equal(typeof diagnostics.pid, 'number');
+  assert.equal(typeof diagnostics.uptimeMs, 'number');
+  assert.equal(typeof diagnostics.memory.rssMb, 'number');
+  assert.equal(typeof diagnostics.cpu.userMs, 'number');
+  assert.doesNotMatch(JSON.stringify(diagnostics), /token|password|secret/i);
 });

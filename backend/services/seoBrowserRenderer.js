@@ -1,10 +1,13 @@
 import fs from 'node:fs';
 import { sameBoundary, safePublicUrl } from './seoCrawlerService.js';
 import { validateRenderedHtml } from './seoRenderedDocumentService.js';
+import { processRuntimeDiagnostics } from './processStreamGuard.js';
 
 let browserPromise;
 let browserUnavailable = false;
 let browserFailure;
+let activeRenderContexts = 0;
+let browserGeneration = 0;
 
 function enabled() {
   return String(process.env.SEO_BROWSER_ENABLED ?? 'true').toLowerCase() !== 'false';
@@ -66,41 +69,71 @@ function logDiagnostic(message, { category, url, runtime, error } = {}) {
   });
 }
 
-function recordBrowserFailure(error, category, runtime) {
-  browserFailure = { category, reason: safeMessage(error), runtime };
+function recordBrowserFailure(error, category, runtime, generation) {
+  const failure = { category, reason: safeMessage(error), runtime };
+  if (generation !== browserGeneration) {
+    logDiagnostic('SEO browser renderer failure from an abandoned launch', { category, runtime, error });
+    return failure;
+  }
+  browserFailure = failure;
   logDiagnostic('SEO browser renderer unavailable', { category, runtime, error });
   browserUnavailable = true;
   browserPromise = null;
-  return browserFailure;
+  return failure;
 }
 
 function auditDeadlineError() {
   return Object.assign(new Error('The SEO audit exceeded its execution time limit.'), { code: 'seo_audit_execution_timeout', status: 408 });
 }
 
+function browserMemoryReserveMb() {
+  const configured = Number(process.env.SEO_AUDIT_BROWSER_MEMORY_RESERVE_MB);
+  return Number.isFinite(configured) ? Math.min(Math.max(Math.round(configured), 32), 1_024) : 128;
+}
+
+function browserMemoryGuard() {
+  const runtime = processRuntimeDiagnostics();
+  const reserveMb = browserMemoryReserveMb();
+  const cgroupLimitMb = runtime.memory.cgroupLimitMb;
+  const cgroupCurrentMb = runtime.memory.cgroupCurrentMb;
+  const maxRssMb = Number(process.env.SEO_AUDIT_BROWSER_MAX_RSS_MB);
+  const cgroupBlocked = Number.isFinite(cgroupLimitMb) && Number.isFinite(cgroupCurrentMb) && cgroupCurrentMb + reserveMb >= cgroupLimitMb;
+  const rssBlocked = Number.isFinite(maxRssMb) && runtime.memory.rssMb >= maxRssMb;
+  return {
+    blocked: cgroupBlocked || rssBlocked,
+    reasonCode: cgroupBlocked ? 'cgroup_memory_reserve_exhausted' : (rssBlocked ? 'rss_memory_limit_exhausted' : null),
+    reserveMb,
+    configuredMaxRssMb: Number.isFinite(maxRssMb) ? maxRssMb : null,
+    runtime,
+  };
+}
+
 async function loadBrowser({ signal, deadline } = {}) {
   if (!enabled()) return null;
   if (browserUnavailable) return null;
-  browserPromise ??= (async () => {
-    let playwright;
-    try {
-      playwright = await import('playwright');
-      const runtime = browserRuntimeInfo(playwright);
-      console.info('SEO browser runtime check', runtime);
-      if (!runtime.executableExists) {
-        const error = Object.assign(new Error('Playwright Chromium executable is missing.'), { code: 'seo_browser_executable_missing' });
-        recordBrowserFailure(error, 'chromium_executable_missing', runtime);
+  if (!browserPromise) {
+    const generation = ++browserGeneration;
+    browserPromise = (async () => {
+      let playwright;
+      try {
+        playwright = await import('playwright');
+        const runtime = browserRuntimeInfo(playwright);
+        console.info('SEO browser runtime check', { ...runtime, resource: processRuntimeDiagnostics() });
+        if (!runtime.executableExists) {
+          const error = Object.assign(new Error('Playwright Chromium executable is missing.'), { code: 'seo_browser_executable_missing' });
+          recordBrowserFailure(error, 'chromium_executable_missing', runtime, generation);
+          return null;
+        }
+        const browser = await playwright.chromium.launch({ headless: true, args: ['--disable-dev-shm-usage', '--disable-gpu'] });
+        console.info('SEO browser started', { category: 'browser_started', runtime, launchArgs: ['--disable-dev-shm-usage', '--disable-gpu'], resource: processRuntimeDiagnostics() });
+        return browser;
+      } catch (error) {
+        const runtime = browserRuntimeInfo(playwright);
+        recordBrowserFailure(error, classifySeoBrowserError(error), runtime, generation);
         return null;
       }
-      const browser = await playwright.chromium.launch({ headless: true });
-      console.info('SEO browser started', { category: 'browser_started', runtime });
-      return browser;
-    } catch (error) {
-      const runtime = browserRuntimeInfo(playwright);
-      recordBrowserFailure(error, classifySeoBrowserError(error), runtime);
-      return null;
-    }
-  })();
+    })();
+  }
   const remainingMs = Number.isFinite(Number(deadline)) ? Number(deadline) - Date.now() : null;
   if (remainingMs !== null && remainingMs <= 0) throw auditDeadlineError();
   if (!signal && remainingMs === null) return browserPromise;
@@ -140,6 +173,12 @@ export async function renderSeoPage({ url, boundary, deadline, signal }) {
   if (!enabled()) return { status: 'NOT_ENABLED', reason: 'SEO_BROWSER_ENABLED=false', errorCategory: 'renderer_disabled' };
   if (signal?.aborted) throw signal.reason || Object.assign(new Error('The SEO audit was aborted.'), { code: 'seo_audit_aborted' });
   if (Date.now() >= deadline) return { status: 'TIME_LIMIT', reason: 'SEO audit deadline expired before browser launch.', errorCategory: 'audit_deadline_exceeded' };
+  const memoryGuard = browserMemoryGuard();
+  if (memoryGuard.blocked) {
+    console.warn('SEO browser render skipped due to memory pressure', { category: 'browser_memory_pressure', reasonCode: memoryGuard.reasonCode, url: safeLogUrl(url), reserveMb: memoryGuard.reserveMb, runtime: memoryGuard.runtime });
+    await closeSeoBrowser();
+    return { status: 'UNAVAILABLE', reason: 'Browser rendering was skipped because the worker is near its memory limit.', errorCategory: 'browser_memory_pressure', diagnostics: memoryGuard.runtime };
+  }
   const browser = await loadBrowser({ signal, deadline });
   if (!browser) return { status: 'UNAVAILABLE', reason: browserFailure?.reason || 'Playwright Chromium is unavailable in the worker runtime.', errorCategory: browserFailure?.category || 'browser_unavailable', diagnostics: getSeoBrowserDiagnostics() };
   if (signal?.aborted) throw signal.reason || auditDeadlineError();
@@ -151,9 +190,14 @@ export async function renderSeoPage({ url, boundary, deadline, signal }) {
   let response;
   let pageCrashed = false;
   let abortHandler;
+  const renderStarted = Date.now();
+  let renderContextAcquired = false;
   try {
     context = await browser.newContext({ userAgent: 'GMBOT-SEO-Audit/1.0 (rendered)' });
     page = await context.newPage();
+    activeRenderContexts += 1;
+    renderContextAcquired = true;
+    console.info('SEO browser render started', { category: 'render_started', url: safeLogUrl(url), activeRenderContexts, runtime: processRuntimeDiagnostics() });
     page.on('crash', () => { pageCrashed = true; });
     if (signal) {
       abortHandler = () => { void page?.close?.().catch?.(() => {}); void context?.close?.().catch?.(() => {}); };
@@ -206,13 +250,24 @@ export async function renderSeoPage({ url, boundary, deadline, signal }) {
     if (signal && abortHandler) signal.removeEventListener('abort', abortHandler);
     await page?.close?.().catch?.(() => {});
     await context?.close?.().catch?.(() => {});
+    if (renderContextAcquired) activeRenderContexts = Math.max(0, activeRenderContexts - 1);
+    console.info('SEO browser render cleanup', { category: 'render_cleanup', url: safeLogUrl(url), cleanupElapsedMs: Date.now() - renderStarted, activeRenderContexts, runtime: processRuntimeDiagnostics() });
   }
 }
 
-export async function closeSeoBrowser() {
-  const browser = await browserPromise?.catch?.(() => null);
+export async function closeSeoBrowser({ timeoutMs = 5_000 } = {}) {
+  const started = Date.now();
+  const pendingBrowser = browserPromise;
+  browserGeneration += 1;
   browserPromise = null;
   browserUnavailable = false;
   browserFailure = undefined;
-  await browser?.close?.().catch?.(() => {});
+  let browser = null;
+  if (pendingBrowser) {
+    const timeout = new Promise((resolve) => setTimeout(() => resolve(null), Math.max(100, Number(timeoutMs) || 5_000)));
+    browser = await Promise.race([pendingBrowser.catch(() => null), timeout]);
+    if (browser) await browser.close?.().catch?.(() => {});
+    else void pendingBrowser.then((lateBrowser) => lateBrowser?.close?.().catch?.(() => {})).catch(() => {});
+  }
+  console.info('SEO browser closed', { category: 'browser_closed', hadBrowser: Boolean(browser), pendingBrowser: Boolean(pendingBrowser), elapsedMs: Date.now() - started, activeRenderContexts, runtime: processRuntimeDiagnostics() });
 }

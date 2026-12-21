@@ -2,8 +2,9 @@ import { randomUUID } from 'node:crypto';
 import SeoAudit from '../models/SeoAudit.js';
 import { crawlPublicSite } from './seoCrawlerService.js';
 import { analyzeCrawl } from './seoAuditAnalysisService.js';
-import { renderSeoPage } from './seoBrowserRenderer.js';
+import { closeSeoBrowser, getSeoBrowserDiagnostics, renderSeoPage } from './seoBrowserRenderer.js';
 import { measurePageSpeed } from './seoPerformanceService.js';
+import { processRuntimeDiagnostics } from './processStreamGuard.js';
 
 const DEFAULT_EXECUTION_TIMEOUT_MS = 180_000;
 const DEFAULT_MAX_EXECUTION_ATTEMPTS = 3;
@@ -146,6 +147,8 @@ export async function executeSeoAudit({
 } = {}) {
   const identity = seoAuditIdentity({ auditId, workspace, attempt });
   const startedAt = Date.now();
+  const cpuStarted = process.cpuUsage();
+  const auditRuntime = () => ({ ...processRuntimeDiagnostics(), auditCpuMs: (() => { const usage = process.cpuUsage(cpuStarted); return { userMs: Math.round(usage.user / 1000), systemMs: Math.round(usage.system / 1000) }; })() });
   const deadline = startedAt + executionTimeoutMs;
   const leaseUntil = new Date(now.getTime() + seoAuditLeaseMs());
   const staleBefore = new Date(now.getTime() - seoAuditLeaseMs());
@@ -258,9 +261,9 @@ export async function executeSeoAudit({
       console.info('SEO audit progress', { ...identity, leaseId, pagesCrawled: value?.pagesCrawled ?? null, pagesDiscovered: value?.pagesDiscovered ?? null, renderStatus: value?.renderStatus ?? null });
     };
     const runBounded = (task) => runSeoAuditWithDeadline(task, { deadline, abortController });
-    console.info('SEO audit crawl started', { ...identity, leaseId, executionTimeoutMs });
+    console.info('SEO audit crawl started', { ...identity, leaseId, executionTimeoutMs, startedAt: new Date(startedAt).toISOString(), deadlineAt: new Date(deadline).toISOString(), runtime: auditRuntime() });
     const crawl = await runBounded(() => crawler(audit.url, { ...(audit.limits || {}), renderer, onProgress: progress, signal: abortController.signal, deadline }));
-    console.info('SEO audit crawl finished', { ...identity, leaseId, pagesCrawled: crawl.pages?.length ?? 0, brokenLinks: crawl.brokenLinks?.length ?? 0, elapsedMs: Date.now() - startedAt });
+    console.info('SEO audit crawl finished', { ...identity, leaseId, pagesCrawled: crawl.pages?.length ?? 0, brokenLinks: crawl.brokenLinks?.length ?? 0, elapsedMs: Date.now() - startedAt, runtime: auditRuntime() });
     await assertLease();
     const analysis = analyzeCrawl(crawl);
     if (!crawl.pages?.length || analysis.crawlStatus === 'FAILED') throw Object.assign(new Error('The website did not return a public HTML page.'), { status: 422, retryable: false });
@@ -282,7 +285,7 @@ export async function executeSeoAudit({
       console.warn('SEO audit completion skipped because lease was lost', { ...identity, leaseId, elapsedMs: Date.now() - startedAt });
       return { status: 'SKIPPED', reasonCode: 'seo_audit_lease_lost' };
     }
-    console.info('SEO audit completed', { ...identity, leaseId, status: updated.status, pagesCrawled: updated.pagesCrawled, renderStatus: updated.renderStatus, elapsedMs: Date.now() - startedAt });
+    console.info('SEO audit completed', { ...identity, leaseId, status: updated.status, pagesCrawled: updated.pagesCrawled, renderStatus: updated.renderStatus, elapsedMs: Date.now() - startedAt, runtime: auditRuntime() });
     return { status: 'COMPLETED', audit: updated };
   } catch (error) {
     if (isLeaseLost(error)) return { status: 'SKIPPED', reasonCode: error.code };
@@ -317,9 +320,13 @@ export async function executeSeoAudit({
       console.error('SEO audit failure persistence missed', { ...identity, leaseId, errorCode: error?.code || 'seo_fetch_failed', elapsedMs: Date.now() - startedAt });
       throw Object.assign(new Error('The SEO audit terminal failure did not match its active lease.'), { code: 'seo_audit_terminal_persistence_failed' });
     }
-    console.error('SEO audit execution failed', { ...identity, leaseId, status: updated.status, errorName: error?.name, errorCode: error?.code, errorMessage: safeSeoAuditFailure(error), elapsedMs: Date.now() - startedAt });
+    console.error('SEO audit execution failed', { ...identity, leaseId, status: updated.status, errorName: error?.name, errorCode: error?.code, errorMessage: safeSeoAuditFailure(error), elapsedMs: Date.now() - startedAt, runtime: auditRuntime() });
     return { status: cancelled ? 'CANCELLED' : 'FAILED', reasonCode: error?.code || 'seo_fetch_failed', audit: updated };
   } finally {
     if (heartbeatTimer) clearInterval(heartbeatTimer);
+    if (renderer === renderSeoPage && getSeoBrowserDiagnostics().browserStarted) {
+      await closeSeoBrowser({ timeoutMs: 3_000 });
+      console.info('SEO audit browser lifecycle cleanup completed', { ...identity, elapsedMs: Date.now() - startedAt, runtime: auditRuntime() });
+    }
   }
 }
