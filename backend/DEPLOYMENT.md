@@ -1,6 +1,6 @@
 # Render deployment
 
-The existing application requires one web service, one background worker service, MongoDB, and Redis. The scheduler is registered by the worker through BullMQ; it is not a separate process.
+The production application requires one web service, one dedicated background worker service, MongoDB, and Redis. The scheduler is registered by the worker through BullMQ; it is not a separate process. Do not run `start:combined` for the production browser workload: it couples API availability to Chromium memory usage.
 
 ## Google Posts staging limitations
 
@@ -16,6 +16,12 @@ Google Drive post-media rotation stores authenticated Drive file IDs and deletes
 - Start command: `npm start`
 - Health path: `/api/health`
 
+`npm start` is the API-only entry point and starts `server.js`. It must not be
+replaced with `npm run start:combined`. Set the shared database, Redis, queue,
+authentication, Google OAuth and application configuration required by the API.
+The API does not need Chromium to serve SEO audit requests: those requests
+create the MongoDB audit and BullMQ job, and the worker performs the crawl.
+
 ## Background worker service
 
 - Root directory: `backend`
@@ -23,7 +29,47 @@ Google Drive post-media rotation stores authenticated Drive file IDs and deletes
 - Build command: `npm ci && npx playwright install --with-deps chromium && npm run verify:seo-browser`
 - Start command: `npm run worker`
 
-The web and worker services must use the same `MONGODB_URI`, `REDIS_URL`, `JOB_QUEUE_NAME`, Google OAuth configuration, encryption key and Gemini configuration. They must point at the same Redis queue name.
+`npm run worker` is the worker-only entry point and starts `worker.js`; it does
+not start Express or an HTTP server. It creates exactly one BullMQ `Worker` for
+the shared queue with concurrency `1`, so only this service consumes SEO jobs
+in the production deployment.
+
+The web and worker services must use the same `MONGODB_URI`, `REDIS_URL`,
+`JOB_QUEUE_NAME=technovahub-actions`, Google OAuth configuration, encryption
+key and Gemini configuration. They must point at the same Redis database and
+queue. The worker additionally requires:
+
+```text
+SEO_BROWSER_ENABLED=true
+SEO_AUDIT_BROWSER_MEMORY_RESERVE_MB=256
+PLAYWRIGHT_BROWSERS_PATH=0
+```
+
+Keep the existing SEO execution, lease and recovery settings on the worker:
+
+```text
+SEO_BROWSER_TIMEOUT_MS=20000
+SEO_BROWSER_HYDRATION_TIMEOUT_MS=8000
+SEO_AUDIT_EXECUTION_TIMEOUT_MS=180000
+SEO_AUDIT_LEASE_MS=210000
+SEO_AUDIT_MAX_EXECUTION_ATTEMPTS=3
+SEO_AUDIT_RECOVERY_INTERVAL_MS=30000
+```
+
+`SEO_AUDIT_BROWSER_MEMORY_RESERVE_MB=256` is a safety floor, not a browser
+disable switch. When the worker has sufficient memory, Chromium renders pages
+and the audit records `renderStatus=RENDERED` (the existing rendered-DOM success
+value; `CHECKED` remains the robots-check status) or the existing explicit failed
+render state). If the worker approaches its cgroup limit, the existing guard
+returns `renderStatus=UNAVAILABLE` with `category=browser_memory_pressure`
+instead of risking an instance restart; this is never reported as successful
+rendering.
+
+Select a Background Worker memory tier with at least 1 GB RAM for reliable
+rendered audits. A 512 MB worker may still invoke the guard or be exhausted by
+Node plus Chromium during navigation; if the diagnostic logs show
+`browser_memory_pressure` on a 512 MB tier, increase the worker to 1 GB or
+larger. The API Web Service does not need this browser memory allocation.
 
 ## Temporary free-tier combined service
 
@@ -37,7 +83,12 @@ For this combined service, use the browser-enabled build command above and set `
 
 This starts exactly one `server.js` process and one `worker.js` process under `scripts/combinedRunner.js`. The worker is the only process that registers the BullMQ scheduler, so no duplicate scheduler is introduced. If either child exits unexpectedly, the supervisor terminates the sibling and exits so Render can restart the service. SIGTERM/SIGINT are forwarded to both children, with a bounded shutdown timeout.
 
-This is a temporary compromise for a free web instance: API traffic and background work share CPU and memory, worker restarts are coupled to API restarts, and queue latency may increase under load. Revert to a separate Background Worker by changing the web start command back to `npm start` and creating/updating the worker service with `npm run worker`.
+This is a temporary fallback only: API traffic and background work share CPU
+and memory, worker restarts are coupled to API restarts, and queue latency may
+increase under load. If it is used during an emergency, restore the production
+topology by changing the web start command to `npm start` and creating or
+updating the worker service with `npm run worker` before enabling rendered SEO
+audits.
 
 ## Required environment variables
 
@@ -100,7 +151,7 @@ GOOGLE_REVIEW_RETENTION_EXECUTION_ENABLED=false
 
 SEO audits are safe HTTP measurements by default. Set `SEO_BROWSER_ENABLED=true`, `PLAYWRIGHT_BROWSERS_PATH=0`, and install the Playwright package plus its Chromium runtime in the worker image to audit the final rendered DOM of JavaScript applications. The worker build must run `npm ci && npx playwright install --with-deps chromium && npm run verify:seo-browser`; the verification launches Chromium without navigating to a website and fails the build if the executable or Linux dependencies are unavailable. `SEO_BROWSER_HYDRATION_TIMEOUT_MS` controls the bounded wait for a usable application DOM (default 8 seconds, capped at 15 seconds). If Playwright is absent, audits remain valid but store `renderStatus=UNAVAILABLE` and do not treat initial HTML as rendered content. Keep the browser worker isolated from internal networks; the renderer re-validates every navigation URL against the public same-host boundary.
 
-SEO worker executions have a bounded lifecycle. `SEO_AUDIT_EXECUTION_TIMEOUT_MS` defaults to 180 seconds, `SEO_AUDIT_LEASE_MS` defaults to at least 30 seconds longer, `SEO_AUDIT_MAX_EXECUTION_ATTEMPTS` defaults to 3, and `SEO_AUDIT_RECOVERY_INTERVAL_MS` defaults to 30 seconds. The worker renews a MongoDB lease while crawling, fences progress and terminal writes by lease ID, and safely requeues or fails stale `RUNNING` audits. A stale audit is never marked completed by recovery. Rendered audits also reserve 128 MB of cgroup memory by default (`SEO_AUDIT_BROWSER_MEMORY_RESERVE_MB`) and report rendered DOM as unavailable when the worker is near its memory limit, allowing the audit to finish without taking down a combined service.
+SEO worker executions have a bounded lifecycle. `SEO_AUDIT_EXECUTION_TIMEOUT_MS` defaults to 180 seconds, `SEO_AUDIT_LEASE_MS` defaults to at least 30 seconds longer, `SEO_AUDIT_MAX_EXECUTION_ATTEMPTS` defaults to 3, and `SEO_AUDIT_RECOVERY_INTERVAL_MS` defaults to 30 seconds. The worker renews a MongoDB lease while crawling, fences progress and terminal writes by lease ID, and safely requeues or fails stale `RUNNING` audits. A stale audit is never marked completed by recovery. Rendered audits reserve 256 MB of cgroup memory on the dedicated worker in the production configuration (`SEO_AUDIT_BROWSER_MEMORY_RESERVE_MB`) and report rendered DOM as unavailable when the worker is near its memory limit; with a sufficiently sized worker this guard remains inactive during normal audits.
 
 For the reviewed backend image, install the browser during image build with `npx playwright install --with-deps chromium` (or the Windows/Linux equivalent supported by the image). Do not download browsers at request time.
 
@@ -110,13 +161,15 @@ The previous queue configuration ignored the URL's database path. If the current
 
 ## Deployment order
 
-1. On Render, set the same `MONGODB_URI`, `REDIS_URL`, `JOB_QUEUE_NAME=technovahub-actions`, `GEMINI_API_KEY`, and `GEMINI_MODEL=gemini-3.5-flash-lite` on the API and worker. Retain the existing Google OAuth variables and connections. Keep `AUTOMATIC_REVIEW_PUBLISHING_ENABLED=false` and `AUTOMATIC_REVIEW_PUBLISHING_SHADOW_MODE=false` until the publishing tests pass.
-2. For a controlled production exercise, use a dedicated workspace, Google account, and location. Set all three single-review fence variables to the exact operation review ID, workspace ID, and a short future UTC timestamp before setting the global flag to `true`. The worker must be redeployed with the same queue and database settings.
-3. Verify the operation reaches `PUBLISHED`, then immediately set the global flag back to `false`. Keep the existing GMBOT workspace in Suggestions only unless it has separately recorded owner consent.
-4. Deploy the worker from the reviewed revision before the API and frontend, or deploy both backend processes together with `npm run start:combined`. Confirm the worker logs show `BullMQ worker ready`, queue `technovahub-actions`, the configured model, and `geminiKeyConfigured: true`. Confirm the API answers `GET /api/health`. Deploy the matching frontend build with its existing API origin.
-5. In Settings confirm **Suggestions only**, **Automatic Review Sync**, and **AI Reply Generation** for the workspace. In Reviews, select the linked location and choose **Generate missing AI drafts**. Confirm the API returns a job ID with HTTP 202 and the dashboard progresses from queued to processing to its retained result. If Gemini rate-limits a request, confirm **Waiting for Gemini cooldown** and let the worker resume at the displayed time.
-6. Confirm eligible text and rating-only reviews have one draft ready for approval per review, and previously approved, published, or independently replied reviews keep their existing replies. Run **Sync reviews** again and observe an automatic suggestion for a newly eligible or recoverable review, even if the review was already stored.
-7. After production verification succeeds, set `REVIEW_POLLING_INTERVAL_MS=900000` on the worker or combined service and restart it. Confirm the scheduler log registers `intervalMs: 900000` and a scheduled sync completes. If using separate services, keep the environment value consistent across them.
+1. On Render, set the Web Service start command to `npm start`, with root directory `backend` and build command `npm ci`. Create or update a separate Background Worker with root directory `backend`, build command `npm ci && npx playwright install --with-deps chromium && npm run verify:seo-browser`, and start command `npm run worker`.
+2. Set the same `MONGODB_URI`, `REDIS_URL`, `JOB_QUEUE_NAME=technovahub-actions`, `GEMINI_API_KEY`, and `GEMINI_MODEL=gemini-3.5-flash-lite` on the API and worker. Retain the existing Google OAuth variables and connections. Keep `AUTOMATIC_REVIEW_PUBLISHING_ENABLED=false` and `AUTOMATIC_REVIEW_PUBLISHING_SHADOW_MODE=false` until the publishing tests pass.
+3. For a controlled production exercise, use a dedicated workspace, Google account, and location. Set all three single-review fence variables to the exact operation review ID, workspace ID, and a short future UTC timestamp before setting the global flag to `true`. The worker must be redeployed with the same queue and database settings.
+4. Verify the operation reaches `PUBLISHED`, then immediately set the global flag back to `false`. Keep the existing GMBOT workspace in Suggestions only unless it has separately recorded owner consent.
+5. Deploy the worker from the reviewed revision before the API and frontend. Confirm the worker logs show `BullMQ worker ready`, queue `technovahub-actions`, `concurrency: 1`, Chromium verification success and `geminiKeyConfigured: true`. Confirm the API answers `GET /api/health`. Deploy the matching frontend build with its existing API origin.
+6. Run one authorized SEO audit and confirm the worker logs show browser verification, `SEO browser started`, per-page render cleanup, and `renderStatus=RENDERED` in the persisted audit. If `browser_memory_pressure` appears, increase the worker memory tier; do not remove the guard or treat the result as rendered.
+7. In Settings confirm **Suggestions only**, **Automatic Review Sync**, and **AI Reply Generation** for the workspace. In Reviews, select the linked location and choose **Generate missing AI drafts**. Confirm the API returns a job ID with HTTP 202 and the dashboard progresses from queued to processing to its retained result. If Gemini rate-limits a request, confirm **Waiting for Gemini cooldown** and let the worker resume at the displayed time.
+8. Confirm eligible text and rating-only reviews have one draft ready for approval per review, and previously approved, published, or independently replied reviews keep their existing replies. Run **Sync reviews** again and observe an automatic suggestion for a newly eligible or recoverable review, even if the review was already stored.
+9. After production verification succeeds, set `REVIEW_POLLING_INTERVAL_MS=900000` on the worker and restart it. Confirm the scheduler log registers `intervalMs: 900000` and a scheduled sync completes. Keep the environment value consistent across the two separate services.
 
 ## Isolated verification
 
