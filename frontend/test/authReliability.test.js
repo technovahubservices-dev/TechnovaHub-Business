@@ -47,3 +47,8 @@ test('temporary API gateway failures keep the session and offer a retryable mess
   assert.match(api, /\[502, 503, 504\]\.includes\(error\.response\.status\)/);
   assert.match(api, /Your session was kept/);
 });
+
+test('Instagram OAuth start persists the browser-binding cookie on the direct Render API origin', () => {
+  const api = read('../src/services/api.js');
+  assert.match(api, /start: async \(\) => \(await api\.post\('\/instagram\/oauth\/start', undefined, \{ withCredentials: true \}\)\)/);
+});

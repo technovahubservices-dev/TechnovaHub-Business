@@ -112,7 +112,7 @@ export const googleApi = {
 };
 export const instagramApi = {
   status: async (signal) => (await api.get('/instagram/status', { signal })).data,
-  start: async () => (await api.post('/instagram/oauth/start')).data.authorizationUrl,
+  start: async () => (await api.post('/instagram/oauth/start', undefined, { withCredentials: true })).data.authorizationUrl,
   account: async (connectionId, signal) => (await api.get('/instagram/account', { params: connectionId ? { connectionId } : {}, signal })).data,
   pendingAccounts: async (connectionId, signal) => (await api.get('/instagram/connection/accounts', { params: { connectionId }, signal })).data,
   selectAccount: async (connectionId, accountId) => (await api.post('/instagram/connection/select', { connectionId, accountId })).data,

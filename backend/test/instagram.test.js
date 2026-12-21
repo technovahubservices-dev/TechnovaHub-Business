@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import test from 'node:test';
 import { readMetaConfig } from '../config/meta.js';
 import { decryptToken, encryptToken } from '../utils/tokenEncryption.js';
@@ -9,6 +10,7 @@ import { publishInstagramPublication, recoverStaleInstagramPublications, validat
 const key = Buffer.alloc(32, 7).toString('base64');
 const config = { enabled: true, appId: 'app-id', appSecret: 'app-secret', graphApiVersion: 'v27.0', configId: 'config-id', redirectUri: 'https://api.example.test/api/instagram/oauth/callback', frontendUrl: 'https://app.example.test/', encryptionKey: Buffer.alloc(32, 7), secureCookie: true };
 const response = (body, status = 200, headers = {}) => ({ ok: status >= 200 && status < 300, status, headers: { get: (name) => headers[name.toLowerCase()] || null }, text: async () => JSON.stringify(body) });
+const serverSource = fs.readFileSync(new URL('../server.js', import.meta.url), 'utf8');
 
 test('Meta configuration validates Unified Login and never defaults the Graph version', () => {
   const parsed = readMetaConfig({ META_INSTAGRAM_ENABLED: 'true', META_APP_ID: 'id', META_APP_SECRET: 'secret', META_GRAPH_API_VERSION: 'v27.0', META_INSTAGRAM_CONFIG_ID: 'config', META_INSTAGRAM_REDIRECT_URI: config.redirectUri, FRONTEND_URL: config.frontendUrl, META_TOKEN_ENCRYPTION_KEY: key, NODE_ENV: 'test' });
@@ -25,6 +27,26 @@ test('Unified Login authorization URL uses config_id and no legacy Instagram OAu
   assert.equal(url.searchParams.get('state'), 'state-value');
   assert.equal(url.searchParams.has('scope'), false);
   assert.equal(url.searchParams.get('redirect_uri'), config.redirectUri);
+});
+
+test('Instagram OAuth uses a state-bound browser cookie and cross-origin credentialed start', async () => {
+  let cookie;
+  let response;
+  const controller = (await import('../controllers/instagramController.js')).createInstagramController({
+    config,
+    connectionService: { start: async () => ({ authorizationUrl: 'https://www.facebook.com/dialog/oauth?state=redacted', browser: 'browser-binding' }) },
+  });
+  await controller.start({ user: { _id: 'user-id' }, workspace: { workspace: { _id: 'workspace-id' } } }, {
+    cookie: (name, value, options) => { cookie = { name, value, options }; return { json: (body) => { response = body; } }; },
+  });
+  assert.equal(cookie.name, '__Host-technovahub-instagram');
+  assert.equal(cookie.value, 'browser-binding');
+  assert.deepEqual(cookie.options, { httpOnly: true, secure: true, sameSite: 'none', path: '/', maxAge: 10 * 60_000 });
+  assert.equal(response.authorizationUrl.startsWith('https://www.facebook.com/'), true);
+});
+
+test('Instagram OAuth CORS allows credentials only for the configured frontend origin', () => {
+  assert.match(serverSource, /app\.use\('\/api\/instagram', cors\(\{ origin: \[clientOrigin\], credentials: true \}\)\)/);
 });
 
 test('OAuth state is hashed, bound to workspace and claimed once', async () => {

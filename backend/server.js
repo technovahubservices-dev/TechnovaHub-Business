@@ -141,6 +141,9 @@ async function start() {
   // without accepting arbitrary X-Forwarded-For values.
   app.set('trust proxy', 1);
   app.use('/api/google', cors({ origin: [clientOrigin], credentials: true }));
+  // Instagram OAuth starts cross-origin from the Vercel frontend and must be
+  // allowed to persist the short-lived HttpOnly browser-binding cookie.
+  app.use('/api/instagram', cors({ origin: [clientOrigin], credentials: true }));
   app.use(cors({ origin: [clientOrigin] }));
   const draftStatusRequest = (req) => req.method === 'GET' && req.path === '/review-replies/location';
   app.use('/api', rateLimit({
