@@ -38,10 +38,13 @@ export function createInstagramConnectionService({ config, connectionModel = Ins
     const existing = selected ? await connectionModel.findOne({ workspace, instagramAccountId: selected.id }).select('+credentials').lean() : null;
     const id = existing?._id || new mongoose.Types.ObjectId();
     const encrypted = encryptToken(token, config.encryptionKey, tokenContext(workspace, id));
+    const accountType = selected?.accountType && selected.accountType !== 'UNKNOWN'
+      ? selected.accountType
+      : (existing?.accountType || 'UNKNOWN');
     const update = {
       workspace,
       connectedBy,
-      ...(selected ? { instagramAccountId: selected.id, instagramUsername: selected.username, accountType: selected.accountType } : { instagramAccountId: '', instagramUsername: '', accountType: 'UNKNOWN' }),
+      ...(selected ? { instagramAccountId: selected.id, instagramUsername: selected.username, accountType } : { instagramAccountId: '', instagramUsername: '', accountType: 'UNKNOWN' }),
       credentials: { accessToken: encrypted, tokenType, expiresAt },
       tokenMetadata: { tokenType, expiresAt, clientBusinessId: clientBusinessId || '' },
       grantedPermissions: Array.isArray(grantedPermissions) ? grantedPermissions.slice(0, 50) : [],
@@ -100,7 +103,11 @@ export function createInstagramConnectionService({ config, connectionModel = Ins
     const { connection, token } = await getCredential(workspace, connectionId);
     try {
       const account = await graphService.getAccount(token, connection.instagramAccountId);
-      await connectionModel.updateOne({ _id: connection._id, workspace, status: 'CONNECTED' }, { $set: { instagramUsername: account.username, accountType: account.accountType, lastVerifiedAt: new Date() } });
+      const accountUpdate = { instagramUsername: account.username, lastVerifiedAt: new Date() };
+      // Current Unified Login account responses do not include account type.
+      // Do not replace a previously known value with UNKNOWN during verify.
+      if (account.accountType && account.accountType !== 'UNKNOWN') accountUpdate.accountType = account.accountType;
+      await connectionModel.updateOne({ _id: connection._id, workspace, status: 'CONNECTED' }, { $set: accountUpdate });
       return account;
     } catch (error) {
       if (error instanceof InstagramGraphError && error.authRequired) {

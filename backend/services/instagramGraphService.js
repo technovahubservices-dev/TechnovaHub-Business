@@ -90,7 +90,10 @@ export function createInstagramGraphService({ config, fetchImpl = globalThis.fet
     const accounts = [];
     let after;
     for (let page = 0; page < 10; page += 1) {
-      const data = await request({ path: 'me/assigned_instagram_accounts', token, query: { fields: 'id,username,account_type', limit: 100, after } });
+      // Unified Login returns IGUser identity fields here. `account_type` is
+      // not a supported IGUser field for this edge and makes the whole request
+      // fail with Meta's "nonexisting field" error.
+      const data = await request({ path: 'me/assigned_instagram_accounts', token, query: { fields: 'id,username', limit: 100, after } });
       if (Array.isArray(data.data)) accounts.push(...data.data);
       after = data.paging?.cursors?.after;
       if (!after || !Array.isArray(data.data) || data.data.length === 0) break;
@@ -98,14 +101,17 @@ export function createInstagramGraphService({ config, fetchImpl = globalThis.fet
     return accounts.filter((account) => account?.id).map((account) => ({
       id: String(account.id),
       username: typeof account.username === 'string' ? account.username : '',
-      accountType: typeof account.account_type === 'string' ? account.account_type : 'UNKNOWN',
+      accountType: 'UNKNOWN',
     }));
   }
 
   async function getAccount(token, accountId) {
-    const data = await request({ path: segment(accountId, 'Instagram account ID'), token, query: { fields: 'id,username,account_type' } });
+    // Keep verification limited to fields supported by the Unified Login
+    // IGUser response. Account type is not required to publish and is not
+    // available from this endpoint in the current Graph API.
+    const data = await request({ path: segment(accountId, 'Instagram account ID'), token, query: { fields: 'id,username' } });
     if (!data.id) throw new InstagramGraphError('Instagram did not return an account ID.', { status: 502, code: 'account_invalid_response' });
-    return { id: String(data.id), username: typeof data.username === 'string' ? data.username : '', accountType: typeof data.account_type === 'string' ? data.account_type : 'UNKNOWN' };
+    return { id: String(data.id), username: typeof data.username === 'string' ? data.username : '', accountType: 'UNKNOWN' };
   }
 
   async function createMediaContainer(token, accountId, { imageUrl, caption }) {

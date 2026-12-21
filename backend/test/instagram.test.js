@@ -5,6 +5,7 @@ import { readMetaConfig } from '../config/meta.js';
 import { decryptToken, encryptToken } from '../utils/tokenEncryption.js';
 import { createInstagramAuthorizationUrl, createInstagramOAuthService } from '../services/instagramOAuthService.js';
 import { createInstagramGraphService } from '../services/instagramGraphService.js';
+import { createInstagramConnectionService } from '../services/instagramConnectionService.js';
 import { publishInstagramPublication, recoverStaleInstagramPublications, validateInstagramImageUrl } from '../services/instagramPublishingService.js';
 
 const key = Buffer.alloc(32, 7).toString('base64');
@@ -66,14 +67,53 @@ test('OAuth state is hashed, bound to workspace and claimed once', async () => {
   assert.ok(claimFilter.expiresAt.$gt instanceof Date);
 });
 
-test('Unified Login Graph calls use graph.facebook.com and assigned account discovery', async () => {
+test('Unified Login Graph calls use supported identity fields without account_type', async () => {
   const calls = [];
-  const graph = createInstagramGraphService({ config, fetchImpl: async (url, options) => { calls.push({ url: String(url), options }); return response({ data: [{ id: 'ig-1', username: 'testusert01', account_type: 'BUSINESS' }] }); } });
+  const graph = createInstagramGraphService({ config, fetchImpl: async (url, options) => { calls.push({ url: String(url), options }); return response({ data: [{ id: 'ig-1', username: 'testusert01' }] }); } });
   const accounts = await graph.listAssignedAccounts('token-value');
-  assert.deepEqual(accounts[0], { id: 'ig-1', username: 'testusert01', accountType: 'BUSINESS' });
+  assert.deepEqual(accounts[0], { id: 'ig-1', username: 'testusert01', accountType: 'UNKNOWN' });
   assert.match(calls[0].url, /^https:\/\/graph\.facebook\.com\/v27\.0\/me\/assigned_instagram_accounts/);
+  assert.equal(new URL(calls[0].url).searchParams.get('fields'), 'id,username');
+  assert.equal(calls[0].url.includes('account_type'), false);
   assert.equal(calls[0].options.headers.Authorization, 'Bearer token-value');
   assert.equal(calls[0].url.includes('instagram.com'), false);
+});
+
+test('Unified Login account verification accepts an identity response without account_type', async () => {
+  const calls = [];
+  const graph = createInstagramGraphService({ config, fetchImpl: async (url, options) => {
+    calls.push({ url: String(url), options });
+    return response({ id: 'ig-1', username: 'testusert01' });
+  } });
+  const account = await graph.getAccount('token-value', 'ig-1');
+  assert.deepEqual(account, { id: 'ig-1', username: 'testusert01', accountType: 'UNKNOWN' });
+  assert.equal(new URL(calls[0].url).searchParams.get('fields'), 'id,username');
+  assert.equal(calls[0].url.includes('account_type'), false);
+});
+
+test('connection verification preserves a previously stored account type when Unified Login omits it', async () => {
+  const connection = {
+    _id: 'connection-id', workspace: 'workspace-id', status: 'CONNECTED', instagramAccountId: 'ig-1',
+    instagramUsername: 'old-name', accountType: 'BUSINESS',
+    credentials: { accessToken: encryptToken('token-value', config.encryptionKey, 'instagram:workspace-id:connection-id:access') },
+  };
+  let update;
+  const connectionModel = {
+    findOne: () => ({ select: () => ({ lean: async () => connection }) }),
+    updateOne: async (_filter, value) => { update = value; return { matchedCount: 1 }; },
+  };
+  let verifiedId;
+  const service = createInstagramConnectionService({
+    config,
+    connectionModel,
+    oauthService: {},
+    graphService: { getAccount: async (_token, accountId) => { verifiedId = accountId; return { id: 'ig-1', username: 'testusert01' }; } },
+  });
+  const result = await service.verify({ workspace: 'workspace-id', connectionId: 'connection-id' });
+  assert.equal(verifiedId, 'ig-1');
+  assert.deepEqual(result, { id: 'ig-1', username: 'testusert01' });
+  assert.equal(update.$set.instagramUsername, 'testusert01');
+  assert.equal(Object.hasOwn(update.$set, 'accountType'), false);
 });
 
 test('Unified Login Graph publication requests use form encoding', async () => {
@@ -112,23 +152,24 @@ test('stale publication recovery is workspace-scoped and requeues only successfu
 });
 
 test('Instagram publication creates a container, checks it, publishes once, and fences terminal persistence', async () => {
-  const calls = []; let claim = true;
+  const calls = []; const accountIds = []; let claim = true;
   const publication = { _id: 'publication-id', workspace: 'workspace-id', instagramConnection: 'connection-id', mediaUrl: 'https://cdn.example.test/image.jpg', caption: 'Hello', status: 'PROCESSING', providerContainerId: null };
   const model = {
     findOneAndUpdate: (_filter, update) => { calls.push({ kind: 'claim_or_complete', update }); return { lean: async () => { if (claim) { claim = false; return publication; } return { ...publication, status: 'PUBLISHED', instagramMediaId: 'media-id' }; } }; },
     updateOne: (filter, update) => { calls.push({ kind: 'step', filter, update }); return Promise.resolve({ matchedCount: 1 }); },
   };
   const graph = {
-    getAccount: async () => ({ id: 'ig-id', username: 'testusert01', accountType: 'BUSINESS' }),
-    publishingLimit: async () => ({ data: { quota_usage: 0 } }),
-    createMediaContainer: async () => ({ id: 'container-id' }),
+    getAccount: async (_token, accountId) => { accountIds.push(accountId); return { id: 'ig-id', username: 'testusert01' }; },
+    publishingLimit: async (_token, accountId) => { accountIds.push(accountId); return { data: { quota_usage: 0 } }; },
+    createMediaContainer: async (_token, accountId) => { accountIds.push(accountId); return { id: 'container-id' }; },
     containerStatus: async () => 'FINISHED',
-    publishContainer: async () => ({ id: 'media-id' }),
+    publishContainer: async (_token, accountId) => { accountIds.push(accountId); return { id: 'media-id' }; },
   };
   const connectionService = { graphService: graph, access: async (_workspace, _connection, operation) => operation({ connection: { instagramAccountId: 'ig-id' }, token: 'token' }) };
   const result = await publishInstagramPublication({ publicationId: 'publication-id', workspaceId: 'workspace-id', connectionService, publicationModel: model, fetchImpl: async () => response({}, 200, { 'content-type': 'image/jpeg', 'content-length': '100' }), lookupImpl: async () => [{ address: '93.184.216.34' }], now: () => new Date('2026-12-21T10:00:00Z'), sleep: async () => {} });
   assert.equal(result.status, 'PUBLISHED');
   assert.equal(result.publication.instagramMediaId, 'media-id');
+  assert.deepEqual(accountIds, ['ig-id', 'ig-id', 'ig-id', 'ig-id']);
   assert.ok(calls.some((call) => call.kind === 'step' && call.update.$set.providerContainerId === 'container-id'));
   assert.ok(calls.some((call) => call.kind === 'claim_or_complete' && call.update.$set.status === 'PUBLISHED'));
 });
