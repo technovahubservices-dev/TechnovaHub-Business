@@ -7,6 +7,10 @@ import { validateRenderedHtml } from './seoRenderedDocumentService.js';
 
 const USER_AGENT = 'GMBOT-SEO-Audit/1.0';
 
+function throwIfAborted(signal) {
+  if (signal?.aborted) throw signal.reason || Object.assign(new Error('The SEO audit was aborted.'), { code: 'seo_audit_aborted' });
+}
+
 function hostValue(host) {
   return String(host || '').toLowerCase().replace(/^\[|\]$/g, '').split('%')[0];
 }
@@ -92,23 +96,26 @@ const privateHost = (host) => {
   return family > 0 && !isPublicAddress(value);
 };
 
-async function resolvePublicAddresses(url) {
+async function resolvePublicAddresses(url, { signal } = {}) {
+  throwIfAborted(signal);
   const hostname = hostValue(url.hostname);
   if (privateHost(hostname)) throw Object.assign(new Error('The website resolves to a non-public network.'), { status: 400 });
   let records;
-  try { records = await dns.lookup(hostname, { all: true, verbatim: true }); }
-  catch { throw Object.assign(new Error('The website hostname could not be resolved.'), { status: 400 }); }
+  try { records = await dns.lookup(hostname, { all: true, verbatim: true, signal }); }
+  catch (error) { throwIfAborted(signal); throw Object.assign(new Error('The website hostname could not be resolved.'), { status: 400, cause: error }); }
+  throwIfAborted(signal);
   const addresses = records.map((record) => record.address).filter(Boolean);
   if (!addresses.length || addresses.some((address) => !isPublicAddress(address))) throw Object.assign(new Error('The website resolves to a non-public network.'), { status: 400 });
   return addresses;
 }
 
-export async function safePublicUrl(input) {
+export async function safePublicUrl(input, { signal } = {}) {
+  throwIfAborted(signal);
   if (typeof input !== 'string') throw Object.assign(new Error('Use a valid HTTP or HTTPS website URL.'), { status: 400 });
   let url;
   try { url = new URL(input); } catch { throw Object.assign(new Error('Use a valid HTTP or HTTPS website URL.'), { status: 400 }); }
   if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password || privateHost(url.hostname)) throw Object.assign(new Error('Only public HTTPS or HTTP websites are allowed.'), { status: 400 });
-  await resolvePublicAddresses(url);
+  await resolvePublicAddresses(url, { signal });
   url.hash = '';
   return url;
 }
@@ -117,9 +124,10 @@ function responseHeaders(headers) {
   return { get: (name) => headers[String(name).toLowerCase()] || null };
 }
 
-export async function publicRequest(url, { timeoutMs = 8_000, maxBytes = 2_000_000 } = {}) {
+export async function publicRequest(url, { timeoutMs = 8_000, maxBytes = 2_000_000, signal } = {}) {
   const started = Date.now();
-  const [destination] = await resolvePublicAddresses(url);
+  throwIfAborted(signal);
+  const [destination] = await resolvePublicAddresses(url, { signal });
   const transport = url.protocol === 'https:' ? https : http;
   return new Promise((resolve, reject) => {
     let settled = false;
@@ -130,6 +138,7 @@ export async function publicRequest(url, { timeoutMs = 8_000, maxBytes = 2_000_0
       ...(url.protocol === 'https:' ? { servername: hostValue(url.hostname) } : {}),
       headers: { host: url.host, 'user-agent': USER_AGENT },
       timeout: timeoutMs,
+      signal,
     }, (response) => {
       const chunks = [];
       let total = 0;
@@ -197,14 +206,14 @@ function blockedByRobots(robots, pathname) {
   return !matching[0].allow;
 }
 
-async function readRobots(origin) {
-  let url = await safePublicUrl(`${origin}/robots.txt`);
+async function readRobots(origin, signal) {
+  let url = await safePublicUrl(`${origin}/robots.txt`, { signal });
   for (let i = 0; i < 2; i += 1) {
-    const response = await publicRequest(url, { timeoutMs: 4_000, maxBytes: 200_000 });
+    const response = await publicRequest(url, { timeoutMs: 4_000, maxBytes: 200_000, signal });
     if (response.status >= 300 && response.status < 400) {
       const location = response.headers.get('location');
       if (!location) throw Object.assign(new Error('robots.txt returned an invalid redirect.'), { status: 422 });
-      const next = await safePublicUrl(new URL(location, url).toString());
+      const next = await safePublicUrl(new URL(location, url).toString(), { signal });
       if (!sameBoundary(next, new URL(origin), { allowProtocolUpgrade: true })) throw Object.assign(new Error('robots.txt redirected outside the approved domain.'), { status: 422 });
       url = next;
       continue;
@@ -216,7 +225,7 @@ async function readRobots(origin) {
   throw Object.assign(new Error('Too many robots.txt redirects.'), { status: 422 });
 }
 
-async function discoverSitemap(origin, rules) {
+async function discoverSitemap(origin, rules, signal) {
   const candidates = [...String(rules || '').split(/\r?\n/).map((line) => /^\s*sitemap\s*:\s*(\S+)/i.exec(line)?.[1]).filter(Boolean), `${origin}/sitemap.xml`];
   const queue = candidates.slice(0, 3);
   const seen = new Set();
@@ -225,12 +234,12 @@ async function discoverSitemap(origin, rules) {
   let error;
   while (queue.length && seen.size < 10 && urls.size < 1_000) {
     let url;
-    try { url = await safePublicUrl(new URL(queue.shift(), `${origin}/`).toString()); } catch (cause) { error = cause.message; continue; }
+    try { url = await safePublicUrl(new URL(queue.shift(), `${origin}/`).toString(), { signal }); } catch (cause) { throwIfAborted(signal); error = cause.message; continue; }
     if (!sameBoundary(url, new URL(origin), { allowProtocolUpgrade: true }) || seen.has(url.toString())) continue;
     seen.add(url.toString());
     let response;
-    try { response = await publicRequest(url, { timeoutMs: 4_000, maxBytes: 2_000_000 }); }
-    catch (cause) { status = 'UNAVAILABLE'; error = cause.message; continue; }
+    try { response = await publicRequest(url, { timeoutMs: 4_000, maxBytes: 2_000_000, signal }); }
+    catch (cause) { throwIfAborted(signal); status = 'UNAVAILABLE'; error = cause.message; continue; }
     if (response.status === 404) continue;
     if (!response.ok || (response.headers.get('content-type') || '').includes('html')) { status = 'UNAVAILABLE'; error = `Sitemap returned HTTP ${response.status}.`; continue; }
     const xml = (await response.text()).slice(0, 2_000_000);
@@ -243,7 +252,7 @@ async function discoverSitemap(origin, rules) {
     }
     for (const item of locations) {
       try {
-        const safe = await safePublicUrl(item);
+        const safe = await safePublicUrl(item, { signal });
         if (sameBoundary(safe, new URL(origin), { allowProtocolUpgrade: true })) urls.add(safe.toString());
       } catch { /* ignore unsafe sitemap entries */ }
       if (urls.size >= 1_000) break;
@@ -252,16 +261,16 @@ async function discoverSitemap(origin, rules) {
   return { urls: [...urls], status, error };
 }
 
-async function page(input, boundary, robots) {
-  let current = await safePublicUrl(input);
+async function page(input, boundary, robots, signal) {
+  let current = await safePublicUrl(input, { signal });
   const redirects = [];
   for (let i = 0; i < 4; i += 1) {
     if (!sameBoundary(current, boundary, { allowProtocolUpgrade: true }) || blockedByRobots(robots, current.pathname || '/')) throw Object.assign(new Error('The page is outside the approved crawl boundary.'), { status: 422 });
-    const response = await publicRequest(current, { timeoutMs: 8_000, maxBytes: 2_000_000 });
+    const response = await publicRequest(current, { timeoutMs: 8_000, maxBytes: 2_000_000, signal });
     if (response.status >= 300 && response.status < 400) {
       const location = response.headers.get('location');
       if (!location) throw Object.assign(new Error('The website returned an invalid redirect.'), { status: 422 });
-      const next = await safePublicUrl(new URL(location, current).toString());
+      const next = await safePublicUrl(new URL(location, current).toString(), { signal });
       if (!sameBoundary(next, boundary, { allowProtocolUpgrade: true })) throw Object.assign(new Error('The website redirected outside the approved domain.'), { status: 422 });
       redirects.push({ from: current.toString(), to: next.toString(), status: response.status });
       current = next;
@@ -293,16 +302,17 @@ export const extractSameOriginLinks = (html, base) => [...new Set([...String(htm
   } catch { return []; }
 }))];
 
-async function checkExternalLinks(pages, maxExternalLinks, boundary, deadline) {
+async function checkExternalLinks(pages, maxExternalLinks, boundary, deadline, signal) {
   const requestedLimit = Number(maxExternalLinks);
   const externalLimit = Number.isFinite(requestedLimit) ? Math.max(0, Math.min(requestedLimit, 100)) : 20;
   const candidates = [...new Set(pages.flatMap((item) => extractAllLinks(item.text, item.url)).filter((url) => url.protocol && ['http:', 'https:'].includes(url.protocol) && url.hostname.toLowerCase() !== boundary.hostname.toLowerCase()).map((url) => normalizeCrawlUrl(url)))].slice(0, externalLimit);
   const results = [];
   for (const value of candidates) {
+    throwIfAborted(signal);
     if (Date.now() >= deadline) break;
     try {
       const url = new URL(value);
-      const response = await publicRequest(url, { timeoutMs: 4_000, maxBytes: 64_000 });
+      const response = await publicRequest(url, { timeoutMs: 4_000, maxBytes: 64_000, signal });
       results.push({ url: value, status: response.status, responseTimeMs: response.responseTimeMs });
     } catch (error) {
       results.push({ url: value, status: null, error: String(error?.message || 'external link request failed').slice(0, 240) });
@@ -345,19 +355,20 @@ export function applyRenderedPage(result, rendered) {
   };
 }
 
-export async function crawlPublicSite(input, { maxPages = 20, maxDepth = 2, maxDurationMs = 60_000, maxExternalLinks = 20, renderer, onProgress } = {}) {
+export async function crawlPublicSite(input, { maxPages = 20, maxDepth = 2, maxDurationMs = 60_000, maxExternalLinks = 20, renderer, onProgress, signal } = {}) {
   const started = Date.now();
   const deadline = started + Math.min(Math.max(Number(maxDurationMs) || 60_000, 5_000), 120_000);
-  const start = await safePublicUrl(input);
-  const robots = await readRobots(start.origin);
-  const sitemap = await discoverSitemap(start.origin, robots.rules);
+  throwIfAborted(signal);
+  const start = await safePublicUrl(input, { signal });
+  const robots = await readRobots(start.origin, signal);
+  const sitemap = await discoverSitemap(start.origin, robots.rules, signal);
   let httpsStatus = start.protocol === 'https:' ? 'AVAILABLE' : 'UNAVAILABLE';
   let httpsError;
   if (start.protocol === 'http:') {
     try {
       const secure = new URL(start.toString());
       secure.protocol = 'https:';
-      const response = await publicRequest(secure, { timeoutMs: 8_000, maxBytes: 100_000 });
+      const response = await publicRequest(secure, { timeoutMs: 8_000, maxBytes: 100_000, signal });
       httpsStatus = response.status >= 200 && response.status < 400 ? 'AVAILABLE' : 'UNAVAILABLE';
       if (httpsStatus === 'UNAVAILABLE') httpsError = `HTTPS returned HTTP ${response.status}.`;
     } catch (error) { httpsStatus = 'UNAVAILABLE'; httpsError = error.message; }
@@ -369,20 +380,21 @@ export async function crawlPublicSite(input, { maxPages = 20, maxDepth = 2, maxD
   const pages = [];
   const brokenLinks = [];
   while (queue.length && pages.length < pageLimit) {
+    throwIfAborted(signal);
     if (Date.now() >= deadline) throw Object.assign(new Error('The SEO audit exceeded its time limit.'), { status: 504 });
     const item = queue.shift();
     if (item.depth > depthLimit || visited.has(item.url)) continue;
     visited.add(item.url);
     let result;
     try {
-      result = await page(item.url, start, robots.rules);
+      result = await page(item.url, start, robots.rules, signal);
     } catch (error) {
       if (!pages.length && item.depth === 0) throw error;
       result = { url: new URL(item.url), status: error?.code === 'redirect_loop' ? 508 : 0, contentType: 'text/html', text: '', responseSize: 0, responseTimeMs: null, redirects: [], crawlError: error?.code || 'page_request_failed', error: String(error?.message || 'page request failed').slice(0, 240) };
     }
     if (result.contentType.includes('text/html') && typeof renderer === 'function') {
       try {
-        const rendered = await renderer({ url: result.url, boundary: start, html: result.text, deadline });
+        const rendered = await renderer({ url: result.url, boundary: start, html: result.text, deadline, signal });
         result = applyRenderedPage(result, rendered);
       } catch (error) {
         result.renderStatus = 'FAILED';
@@ -397,7 +409,7 @@ export async function crawlPublicSite(input, { maxPages = 20, maxDepth = 2, maxD
     for (const url of extractSameOriginLinks(result.text, result.url)) if (!visited.has(url) && !queue.some((queued) => queued.url === url)) queue.push({ url, depth: item.depth + 1 });
   }
   for (const item of pages) if (item.status < 200 || item.status >= 400) brokenLinks.push({ url: item.url.toString(), status: item.status, redirects: item.redirects || [] });
-  const externalLinks = await checkExternalLinks(pages.filter((item) => item.contentType.includes('text/html')), maxExternalLinks, start, deadline);
+  const externalLinks = await checkExternalLinks(pages.filter((item) => item.contentType.includes('text/html')), maxExternalLinks, start, deadline, signal);
   const externalLimit = Number.isFinite(Number(maxExternalLinks)) ? Math.max(0, Math.min(Number(maxExternalLinks), 100)) : 20;
   return { startUrl: start.toString(), robotsChecked: robots.status !== 'UNAVAILABLE', robotsStatus: robots.status, robotsError: robots.error, sitemapStatus: sitemap.status, sitemapError: sitemap.error, sitemapUrlsDiscovered: sitemap.urls.length, httpsStatus, httpsError, pages, brokenLinks, externalLinks, brokenExternalLinks: externalLinks.filter((item) => item.status === null || item.status >= 400), limits: { maxPages: pageLimit, maxDepth: depthLimit, maxDurationMs: Math.min(Number(maxDurationMs) || 60_000, 120_000), maxExternalLinks: externalLimit, concurrency: 1 }, completedInMs: Date.now() - started };
 }

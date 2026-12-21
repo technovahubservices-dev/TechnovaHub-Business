@@ -60,10 +60,19 @@ export async function enqueuePostPublishedEmailNotification(input) {
   return q.add('POST_PUBLISHED_EMAIL_NOTIFICATION', payload, { jobId, attempts: 3, backoff: { type: 'exponential', delay: 30_000 } });
 }
 export const seoAuditJobId = ({ auditId, workspace }) => customJobId('seo-audit', { auditId: String(auditId), workspace: String(workspace) });
-export async function enqueueSeoAudit({ auditId, workspace }, { queue: suppliedQueue } = {}) {
+export async function enqueueSeoAudit({ auditId, workspace }, { queue: suppliedQueue, replaceTerminal = false } = {}) {
   if (!auditId || !workspace) throw Object.assign(new Error('SEO audit job identity is incomplete.'), { code: 'invalid_seo_audit_identity' });
   const q = suppliedQueue ?? await getJobQueue(); if (!q) return null;
-  return q.add('SEO_AUDIT', { auditId: String(auditId), workspace: String(workspace) }, { jobId: seoAuditJobId({ auditId, workspace }), attempts: 2, backoff: { type: 'exponential', delay: 30_000 } });
+  const jobId = seoAuditJobId({ auditId, workspace });
+  if (replaceTerminal && typeof q.getJob === 'function') {
+    const existing = await q.getJob(jobId);
+    if (existing) {
+      const state = await existing.getState?.();
+      if (['completed', 'failed'].includes(state)) await existing.remove?.();
+      else return existing;
+    }
+  }
+  return q.add('SEO_AUDIT', { auditId: String(auditId), workspace: String(workspace) }, { jobId, attempts: 2, backoff: { type: 'exponential', delay: 30_000 } });
 }
 export async function enqueueGooglePostOneTimeGeneration({ scheduleId, workspace, version = 1, delay = 0 }) { const q = await getJobQueue(); if (!q) return null; const normalizedVersion = Number(version); if (!scheduleId || !workspace || !Number.isInteger(normalizedVersion) || normalizedVersion < 1) throw Object.assign(new Error('Invalid one-time generation identity.'), { code: 'invalid_one_time_generation_identity' }); const jobId = customJobId('google-post-one-time-generation', { scheduleId: String(scheduleId), workspace: String(workspace), version: normalizedVersion }); return q.add('GOOGLE_POST_ONE_TIME_GENERATION', { scheduleId: String(scheduleId), workspace: String(workspace), version: normalizedVersion }, { jobId, delay: Math.max(0, Number(delay) || 0), attempts: 3, backoff: { type: 'exponential', delay: 5000 } }); }
 export async function enqueueAction(action){const q=await getJobQueue();if(!q)return null;const operationVersion=Number(action.operationVersion);if(!Number.isInteger(operationVersion)||operationVersion<1)throw Object.assign(new Error("operationVersion is required."),{code:"invalid_operation_version"});return q.add(action.actionType,{scheduledActionId:String(action._id),workspace:String(action.workspace),resourceType:action.resourceType,resourceId:action.resourceId,operationVersion,version:operationVersion},{jobId:`${String(action._id)}-${operationVersion}`,delay:Math.max(0,new Date(action.scheduledAt)-Date.now())});}

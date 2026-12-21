@@ -65,7 +65,7 @@ test('background SEO execution claims only queued audits and persists measured c
   };
   const result = await executeSeoAudit({ auditId: 'audit-1', workspace, model, crawler: async () => ({ startUrl: 'https://example.com/', robotsChecked: true, robotsStatus: 'CHECKED', sitemapStatus: 'FOUND', sitemapUrlsDiscovered: 1, httpsStatus: 'AVAILABLE', limits: { maxPages: 1 }, brokenLinks: [], pages: [{ url: new URL('https://example.com/'), status: 200, contentType: 'text/html', text: '<title>Home</title><h1>Home</h1>', depth: 0 }] }) });
   assert.equal(result.status, 'COMPLETED');
-  assert.equal(updates[0].filter.status, 'QUEUED');
+  assert.equal(updates[0].filter.$and[0].$or.some((item) => item.status === 'QUEUED'), true);
   assert.equal(updates[1].filter.status, 'RUNNING');
   assert.equal(result.audit.status, 'COMPLETED');
 });

@@ -38,7 +38,8 @@ import { googlePerformanceClient } from './services/googlePerformanceClient.js';
 import { enqueuePreviousMonthReports, startMonthlyReportScheduler } from './services/monthlyReportScheduler.js';
 import { createGoogleDriveMediaService } from './services/googleDriveMediaService.js';
 import { deliverPostPublishedEmailNotification } from './services/postPublishedEmailService.js';
-import { executeSeoAudit } from './services/seoAuditJobService.js';
+import { executeSeoAudit, seoAuditRecoveryIntervalMs } from './services/seoAuditJobService.js';
+import { recoverStaleSeoAudits } from './services/seoAuditRecoveryService.js';
 import { closeSeoBrowser } from './services/seoBrowserRenderer.js';
 import { enqueueDueSeoAudits } from './services/seoAuditScheduleService.js';
 
@@ -148,9 +149,12 @@ if (!redis) {
     await ensureGooglePostGenerationIndexes();
      await SeoAuditSchedule.init();
     await Promise.all([ReviewProcessingClaim.init(), ReviewReplyDraft.init()]);
-    const queue = await getJobQueue();
+     const queue = await getJobQueue();
      const seoAuditScheduler = setInterval(() => { enqueueDueSeoAudits({ queue }).catch((error) => console.warn('SEO audit scheduler failed', { errorName: error?.name, code: error?.code ?? 'seo_schedule_failed' })); }, 60_000);
      seoAuditScheduler.unref?.();
+     const seoAuditRecoveryScheduler = setInterval(() => { recoverStaleSeoAudits({ queue }).catch((error) => console.error('SEO audit stale recovery failed', { errorName: error?.name, code: error?.code ?? 'seo_recovery_failed', errorMessage: String(error?.message || 'SEO recovery failed').slice(0, 240) })); }, seoAuditRecoveryIntervalMs());
+     seoAuditRecoveryScheduler.unref?.();
+     await recoverStaleSeoAudits({ queue }).catch((error) => console.error('SEO audit startup recovery failed', { errorName: error?.name, code: error?.code ?? 'seo_recovery_failed', errorMessage: String(error?.message || 'SEO recovery failed').slice(0, 240) }));
     try {
       await recoverAutomaticReviewPublishingOperations({ queue });
     } catch (error) {
@@ -312,7 +316,16 @@ if (!redis) {
         return deliverPostPublishedEmailNotification(job.data);
       }
       if (job.name === 'SEO_AUDIT') {
-        return executeSeoAudit({ auditId: job.data.auditId, workspace: job.data.workspace, attempt: job.attemptsMade });
+        const identity = { queue: queueName, jobId: job.id, jobName: job.name, auditId: String(job.data?.auditId), workspace: String(job.data?.workspace), attemptsMade: job.attemptsMade };
+        console.info('SEO audit job received', identity);
+        try {
+          const result = await executeSeoAudit({ auditId: job.data.auditId, workspace: job.data.workspace, attempt: job.attemptsMade });
+          console.info('SEO audit job returned', { ...identity, status: result?.status, reasonCode: result?.reasonCode, persistedStatus: result?.audit?.status, pagesCrawled: result?.audit?.pagesCrawled ?? null, renderStatus: result?.audit?.renderStatus ?? null });
+          return result;
+        } catch (error) {
+          console.error('SEO audit job threw', { ...identity, errorName: error?.name, errorCode: error?.code, errorMessage: String(error?.message ?? 'SEO audit job failed').slice(0, 240) });
+          throw error;
+        }
       }
       if (job.name === 'GOOGLE_POST_RECONCILE') return reconcileGooglePostOperation({ operationId: job.data.operationId, workspaceId: job.data.workspace, connectionService: googleConnection });
       if (job.name === 'GOOGLE_POST_ONE_TIME_GENERATION') {
@@ -332,6 +345,15 @@ if (!redis) {
     worker.on('failed', async (job, error) => {
       const safeMessage = String(error?.message ?? 'job failed').replace(/https?:\/\/[^\s]+/gi, '[endpoint]').replace(/bearer\s+[^\s]+/gi, 'Bearer [redacted]').slice(0, 240);
       console.error('Background job failed', { source: 'current_job_failure', jobId: job?.id, name: job?.name, failureStage: job?.name === 'REVIEW_POLLING' ? 'discover_and_enqueue' : 'job_processor', errorName: error?.name, errorMessage: safeMessage, code: error?.code ?? 'job_failed' });
+      if (job?.name === 'SEO_AUDIT') {
+        console.error('SEO audit BullMQ job failed; lease recovery will reconcile the MongoDB audit', {
+          jobId: job.id,
+          auditId: String(job.data?.auditId),
+          workspace: String(job.data?.workspace),
+          attemptsMade: job.attemptsMade,
+          errorCode: error?.code ?? 'seo_audit_worker_failure',
+        });
+      }
       if (job?.name === 'GOOGLE_POST_PUBLICATION' && job?.data?.operationId) {
         const operation = await GooglePostPublicationOperation.findOne({ _id: job.data.operationId, workspace: job.data.workspace }).lean().catch(() => null);
         if (operation?.status === 'PUBLISHING') {
@@ -347,7 +369,7 @@ if (!redis) {
     worker.on('error', (error) => console.error('BullMQ worker error', { name: error.name, code: error.code ?? 'worker_error' }));
     await worker.waitUntilReady();
     console.info('BullMQ worker ready', { queue: queueName });
-     const shutdown = async () => { clearInterval(automaticPublishingRecovery); clearInterval(seoAuditScheduler); postRecoveryScheduler?.stop(); postGenerationScheduler?.stop(); oneTimePostScheduler?.stop(); managementTaskScheduler?.stop(); monthlyReportScheduler?.stop(); await worker.close(); await closeSeoBrowser(); await closeJobQueue(); await disconnectDatabase(); };
+     const shutdown = async () => { clearInterval(automaticPublishingRecovery); clearInterval(seoAuditScheduler); clearInterval(seoAuditRecoveryScheduler); postRecoveryScheduler?.stop(); postGenerationScheduler?.stop(); oneTimePostScheduler?.stop(); managementTaskScheduler?.stop(); monthlyReportScheduler?.stop(); await worker.close(); await closeSeoBrowser(); await closeJobQueue(); await disconnectDatabase(); };
     process.on('SIGTERM', shutdown); process.on('SIGINT', shutdown);
   };
   // Keep importing this module side-effect free for worker-level tests and

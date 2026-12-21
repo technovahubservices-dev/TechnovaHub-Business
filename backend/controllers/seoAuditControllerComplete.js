@@ -3,7 +3,7 @@ import PDFDocument from 'pdfkit';
 import { crawlPublicSite, safePublicUrl } from '../services/seoCrawlerService.js';
 import { analyzeCrawl } from '../services/seoAuditAnalysisService.js';
 import { enqueueSeoAudit, getJobQueue } from '../services/jobQueue.js';
-import { completedSeoAuditFields } from '../services/seoAuditJobService.js';
+import { completedSeoAuditFields, runSeoAuditWithDeadline, safeSeoAuditFailure, seoAuditExecutionTimeoutMs } from '../services/seoAuditJobService.js';
 import { renderSeoPage } from '../services/seoBrowserRenderer.js';
 
 const sameWorkspace = (req) => req.workspace.workspace._id;
@@ -88,14 +88,14 @@ function sameAuditRequest(audit, url, locationId) {
 function replayExisting(res, audit, url, locationId) {
   if (!sameAuditRequest(audit, url, locationId)) return res.status(409).json({ error: 'The Idempotency-Key was already used for another audit request.', code: 'idempotency_key_reused' });
   const normalized = normalizeAudit(audit);
-  if (audit.status === 'FAILED') return res.status(422).json({ error: audit.error || 'The SEO audit could not be completed.', code: 'seo_fetch_failed', audit: normalized, deduplicated: true });
+  if (audit.status === 'FAILED') return res.status(422).json({ error: audit.error || 'The SEO audit could not be completed.', code: audit.errorCode || 'seo_fetch_failed', audit: normalized, deduplicated: true });
   if (['QUEUED', 'RUNNING'].includes(audit.status)) return res.status(202).json({ audit: normalized, deduplicated: true });
   return res.status(200).json({ audit: normalized, deduplicated: true });
 }
 
 export function createSeoAuditControllerComplete(model = SeoAudit, crawler = crawlPublicSite, dependencies = {}) {
   const find = async (query) => model.findOne(query).lean();
-  const safeFailure = (error) => String(error?.message || 'SEO audit failed').replace(/https?:\/\/[^\s]+/gi, '[endpoint]').slice(0, 300);
+  const safeFailure = safeSeoAuditFailure;
   const queueLoader = dependencies.queueLoader ?? getJobQueue;
   const enqueue = dependencies.enqueue ?? enqueueSeoAudit;
   const validateUrl = dependencies.validateUrl ?? safePublicUrl;
@@ -185,7 +185,11 @@ export function createSeoAuditControllerComplete(model = SeoAudit, crawler = cra
         if (existing) return replayExisting(res, existing, req.body?.url, locationId);
       }
       let queue = null;
-      try { queue = dependencies.queue ?? await queueLoader(); } catch { queue = null; }
+      try { queue = dependencies.queue ?? await queueLoader(); }
+      catch (error) {
+        console.warn('SEO audit queue unavailable; using synchronous crawl path', { workspace: String(sameWorkspace(req)), errorName: error?.name, errorCode: error?.code, errorMessage: safeFailure(error) });
+        queue = null;
+      }
       if (queue) {
         let queued;
         try {
@@ -193,6 +197,7 @@ export function createSeoAuditControllerComplete(model = SeoAudit, crawler = cra
           queued = await model.create({ workspace: sameWorkspace(req), locationId, url: safeUrl.toString(), status: 'QUEUED', crawlStatus: 'QUEUED', crawlVersion: 3, limits: { maxPages: req.body?.maxPages, maxDepth: req.body?.maxDepth, maxDurationMs: req.body?.maxDurationMs, maxExternalLinks: req.body?.maxExternalLinks }, checkedAt: new Date(), ...(idempotencyKey ? { idempotencyKey } : {}) });
           const job = await enqueue({ auditId: queued._id, workspace: sameWorkspace(req) }, { queue });
           if (!job) throw Object.assign(new Error('The SEO audit queue is unavailable.'), { code: 'seo_audit_queue_unavailable', status: 503 });
+           console.info('SEO audit enqueued', { auditId: String(queued._id), jobId: String(job.id), workspace: String(sameWorkspace(req)), queue: queue.name || queue.opts?.name || 'configured' });
           const audit = await model.findOneAndUpdate({ _id: queued._id, workspace: sameWorkspace(req), status: 'QUEUED' }, { $set: { jobId: String(job.id) } }, { new: true }).lean();
           return res.status(202).json({ audit: normalizeAudit(audit || queued.toObject?.() || queued), queued: true });
         } catch (error) {
@@ -201,12 +206,13 @@ export function createSeoAuditControllerComplete(model = SeoAudit, crawler = cra
             if (existing) return replayExisting(res, existing, req.body?.url, locationId);
           }
           if (typeof model.updateOne === 'function' && queued?._id) await model.updateOne({ _id: queued._id, workspace: sameWorkspace(req), status: 'QUEUED' }, { $set: { status: 'FAILED', crawlStatus: 'FAILED', error: safeFailure(error), completedAt: new Date() } }).catch(() => {});
-          return res.status(error.status || 503).json({ error: error.status === 400 ? error.message : 'The SEO audit could not be queued.', code: error.status === 400 ? 'invalid_audit_url' : (error.code || 'seo_audit_queue_unavailable') });
+           console.error('SEO audit enqueue failed', { workspace: String(sameWorkspace(req)), errorName: error?.name, errorCode: error?.code, errorMessage: safeFailure(error) });
+           return res.status(error.status || 503).json({ error: error.status === 400 ? error.message : 'The SEO audit could not be queued.', code: error.status === 400 ? 'invalid_audit_url' : (error.code || 'seo_audit_queue_unavailable') });
         }
       }
       let crawlCompleted = false;
       try {
-        const crawl = await crawler(req.body?.url, { maxPages: req.body?.maxPages, maxDepth: req.body?.maxDepth, maxDurationMs: req.body?.maxDurationMs, renderer: dependencies.renderer ?? renderSeoPage });
+        const crawl = await runSeoAuditWithDeadline(({ signal, deadline }) => crawler(req.body?.url, { maxPages: req.body?.maxPages, maxDepth: req.body?.maxDepth, maxDurationMs: req.body?.maxDurationMs, renderer: dependencies.renderer ?? renderSeoPage, signal, deadline }), { executionTimeoutMs: seoAuditExecutionTimeoutMs() });
         crawlCompleted = true;
         const analysis = analyzeCrawl(crawl);
         if (!crawl.pages?.length || analysis.crawlStatus === 'FAILED') throw Object.assign(new Error('The website did not return a public HTML page.'), { status: 422, persistFailure: true });
@@ -218,10 +224,10 @@ export function createSeoAuditControllerComplete(model = SeoAudit, crawler = cra
           if (existing) return replayExisting(res, existing, req.body?.url, locationId);
         }
         if (!crawlCompleted || error?.persistFailure) {
-          try { await model.create({ workspace: sameWorkspace(req), locationId, url: safeStoredUrl(req.body?.url), status: 'FAILED', crawlStatus: 'FAILED', error: safeFailure(error), checkedAt: new Date(), completedAt: new Date(), ...(idempotencyKey ? { idempotencyKey } : {}) }); } catch { /* preserve the original safe response if failure history cannot be saved */ }
+          try { await model.create({ workspace: sameWorkspace(req), locationId, url: safeStoredUrl(req.body?.url), status: 'FAILED', crawlStatus: 'FAILED', error: safeFailure(error), errorCode: error?.code || 'seo_fetch_failed', checkedAt: new Date(), completedAt: new Date(), ...(idempotencyKey ? { idempotencyKey } : {}) }); } catch { /* preserve the original safe response if failure history cannot be saved */ }
         }
         const status = error.status || 502;
-        return res.status(status).json({ error: status === 400 ? error.message : safeFailure(error), code: status === 400 ? 'invalid_audit_url' : 'seo_fetch_failed' });
+        return res.status(status).json({ error: status === 400 ? error.message : safeFailure(error), code: status === 400 ? 'invalid_audit_url' : (error?.code || 'seo_fetch_failed') });
       }
     },
   };

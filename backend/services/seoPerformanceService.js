@@ -7,7 +7,7 @@ function metric(result, key) {
   return Number.isFinite(Number(value)) ? Number(value) : null;
 }
 
-export async function measurePageSpeed({ url, strategy = 'mobile', apiKey = process.env.PAGESPEED_API_KEY, fetchImpl = globalThis.fetch, timeoutMs = 45_000 } = {}) {
+export async function measurePageSpeed({ url, strategy = 'mobile', apiKey = process.env.PAGESPEED_API_KEY, fetchImpl = globalThis.fetch, timeoutMs = 45_000, signal } = {}) {
   if (String(process.env.SEO_PAGESPEED_ENABLED ?? 'false').toLowerCase() !== 'true') return unavailable('PageSpeed measurement is disabled.');
   if (!apiKey) return unavailable('PAGESPEED_API_KEY is not configured.');
   if (!strategies.has(strategy)) return unavailable('Unsupported PageSpeed strategy.');
@@ -20,7 +20,9 @@ export async function measurePageSpeed({ url, strategy = 'mobile', apiKey = proc
   endpoint.searchParams.set('key', apiKey);
   const started = Date.now();
   try {
-    const response = await fetchImpl(endpoint, { signal: AbortSignal.timeout(timeoutMs), headers: { accept: 'application/json', 'user-agent': 'GMBOT-SEO-Audit/1.0' } });
+    const timeoutSignal = AbortSignal.timeout(timeoutMs);
+    const requestSignal = signal ? AbortSignal.any([signal, timeoutSignal]) : timeoutSignal;
+    const response = await fetchImpl(endpoint, { signal: requestSignal, headers: { accept: 'application/json', 'user-agent': 'GMBOT-SEO-Audit/1.0' } });
     const body = await response.json().catch(() => null);
     if (!response.ok) return unavailable(`PageSpeed returned HTTP ${response.status}.`, { httpStatus: response.status });
     return {

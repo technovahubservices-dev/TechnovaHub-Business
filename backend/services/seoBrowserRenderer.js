@@ -74,7 +74,11 @@ function recordBrowserFailure(error, category, runtime) {
   return browserFailure;
 }
 
-async function loadBrowser() {
+function auditDeadlineError() {
+  return Object.assign(new Error('The SEO audit exceeded its execution time limit.'), { code: 'seo_audit_execution_timeout', status: 408 });
+}
+
+async function loadBrowser({ signal, deadline } = {}) {
   if (!enabled()) return null;
   if (browserUnavailable) return null;
   browserPromise ??= (async () => {
@@ -97,7 +101,25 @@ async function loadBrowser() {
       return null;
     }
   })();
-  return browserPromise;
+  const remainingMs = Number.isFinite(Number(deadline)) ? Number(deadline) - Date.now() : null;
+  if (remainingMs !== null && remainingMs <= 0) throw auditDeadlineError();
+  if (!signal && remainingMs === null) return browserPromise;
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    let timer;
+    const finish = (callback, value) => {
+      if (settled) return;
+      settled = true;
+      if (timer) clearTimeout(timer);
+      signal?.removeEventListener('abort', onAbort);
+      callback(value);
+    };
+    const onAbort = () => finish(reject, signal.reason || Object.assign(new Error('The SEO audit was aborted.'), { code: 'seo_audit_aborted' }));
+    if (signal?.aborted) return onAbort();
+    if (remainingMs !== null) timer = setTimeout(() => finish(reject, auditDeadlineError()), remainingMs);
+    signal?.addEventListener('abort', onAbort, { once: true });
+    browserPromise.then((browser) => finish(resolve, browser), (error) => finish(reject, error));
+  });
 }
 
 export function getSeoBrowserDiagnostics() {
@@ -114,22 +136,31 @@ export function getSeoBrowserDiagnostics() {
  * when a worker performs an audit, so installations that do not enable browser
  * rendering can still run the safe HTTP auditor and report the limitation.
  */
-export async function renderSeoPage({ url, boundary, deadline }) {
+export async function renderSeoPage({ url, boundary, deadline, signal }) {
   if (!enabled()) return { status: 'NOT_ENABLED', reason: 'SEO_BROWSER_ENABLED=false', errorCategory: 'renderer_disabled' };
+  if (signal?.aborted) throw signal.reason || Object.assign(new Error('The SEO audit was aborted.'), { code: 'seo_audit_aborted' });
   if (Date.now() >= deadline) return { status: 'TIME_LIMIT', reason: 'SEO audit deadline expired before browser launch.', errorCategory: 'audit_deadline_exceeded' };
-  const browser = await loadBrowser();
+  const browser = await loadBrowser({ signal, deadline });
   if (!browser) return { status: 'UNAVAILABLE', reason: browserFailure?.reason || 'Playwright Chromium is unavailable in the worker runtime.', errorCategory: browserFailure?.category || 'browser_unavailable', diagnostics: getSeoBrowserDiagnostics() };
+  if (signal?.aborted) throw signal.reason || auditDeadlineError();
+  if (Date.now() >= deadline) throw auditDeadlineError();
 
   const started = Date.now();
   let context;
   let page;
   let response;
   let pageCrashed = false;
+  let abortHandler;
   try {
     context = await browser.newContext({ userAgent: 'GMBOT-SEO-Audit/1.0 (rendered)' });
     page = await context.newPage();
     page.on('crash', () => { pageCrashed = true; });
+    if (signal) {
+      abortHandler = () => { void page?.close?.().catch?.(() => {}); void context?.close?.().catch?.(() => {}); };
+      signal.addEventListener('abort', abortHandler, { once: true });
+    }
     await context.route('**/*', async (route) => {
+      if (signal?.aborted) return route.abort('blockedbyclient');
       const requestUrl = route.request().url();
       const resourceType = route.request().resourceType();
       try {
@@ -140,8 +171,9 @@ export async function renderSeoPage({ url, boundary, deadline }) {
         return route.abort('blockedbyclient');
       }
     });
-    response = await page.goto(String(url), { waitUntil: 'domcontentloaded', timeout: Math.max(1_000, Math.min(Number(process.env.SEO_BROWSER_TIMEOUT_MS) || 20_000, 30_000)) });
-    const hydrationTimeout = Math.max(1_000, Math.min(Number(process.env.SEO_BROWSER_HYDRATION_TIMEOUT_MS) || 8_000, 15_000));
+    const remainingAfterLaunch = Math.max(100, deadline - Date.now());
+    response = await page.goto(String(url), { waitUntil: 'domcontentloaded', timeout: Math.min(Number(process.env.SEO_BROWSER_TIMEOUT_MS) || 20_000, 30_000, remainingAfterLaunch) });
+    const hydrationTimeout = Math.min(Number(process.env.SEO_BROWSER_HYDRATION_TIMEOUT_MS) || 8_000, 15_000, Math.max(100, deadline - Date.now()));
     let hydrationReady = true;
     try {
       await page.waitForFunction(() => {
@@ -171,6 +203,7 @@ export async function renderSeoPage({ url, boundary, deadline }) {
     logDiagnostic('SEO browser page render failed', { category, url, error });
     return { status: 'FAILED', reason: safeMessage(error), errorCategory: category, url: page?.url?.() || String(url), statusCode: response?.status?.() ?? null, renderTimeMs: Date.now() - started };
   } finally {
+    if (signal && abortHandler) signal.removeEventListener('abort', abortHandler);
     await page?.close?.().catch?.(() => {});
     await context?.close?.().catch?.(() => {});
   }
