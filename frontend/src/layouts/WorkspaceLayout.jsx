@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { ArrowRight, ChevronDown, ChevronRight, LogOut, Menu, Search, Settings, X } from 'lucide-react';
 import { Link, NavLink, Outlet, useLocation } from 'react-router-dom';
 import GoogleReturn from '../components/GoogleReturn';
+import InstagramReturn from '../components/InstagramReturn';
 import { Brand } from '../components/ui';
 import { useAuth, useGoogle } from '../hooks/contexts';
 import { initials, roleLabel } from '../services/presentation';
@@ -63,7 +64,7 @@ export default function WorkspaceLayout() {
           </details>
         </div>
       </header>
-      <main className="main-content" id="main-content"><GoogleReturn /><Outlet /></main>
+      <main className="main-content" id="main-content"><GoogleReturn /><InstagramReturn /><Outlet /></main>
     </div>
     <dialog ref={search} className="search-dialog" onClose={() => setQuery('')}>
       <div className="search-dialog-top"><Search size={21} /><input autoFocus aria-label="Find a page" placeholder="Find a page…" value={query} onChange={(event) => setQuery(event.target.value)} /><button className="icon-button" aria-label="Close search" onClick={() => search.current.close()}><X size={18} /></button></div>

@@ -9,6 +9,7 @@ export const navigation = [
   ] },
   { group: 'Content & reputation', items: [
     { label: 'Posts', to: '/posts', icon: FileText },
+    { label: 'Instagram', to: '/instagram', icon: Image },
     { label: 'Reviews', to: '/reviews', icon: MessageSquare },
     { label: 'Photos', to: '/photos', icon: Image },
     { label: 'AI Content Studio', to: '/ai-studio', icon: Sparkles },

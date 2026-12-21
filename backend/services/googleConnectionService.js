@@ -2,7 +2,7 @@ import { createHash, createHmac, randomBytes, randomUUID } from 'node:crypto';
 import GoogleConnection from '../models/GoogleConnection.js';
 import User from '../models/User.js';
 import { decryptToken, encryptToken } from '../utils/tokenEncryption.js';
-import { createGoogleOAuthClient, GOOGLE_SCOPE } from './googleOAuthClient.js';
+import { createGoogleOAuthClient, GOOGLE_DRIVE_SCOPE, GOOGLE_SCOPE } from './googleOAuthClient.js';
 import WorkspaceMembership from '../models/WorkspaceMembership.js';
 
 export const STATE_TTL_MS = 10 * 60_000;
@@ -15,7 +15,9 @@ const verifierFor = (state, browser) => createHmac('sha256', browser).update(sta
 const tokenContext = (user, kind) => `google:${user}:${kind}`;
 const isNonce = (value) => typeof value === 'string' && noncePattern.test(value);
 const hasToken = (value) => typeof value === 'string' && value.length > 0;
-const hasScope = (value) => typeof value === 'string' && value.split(/\s+/).includes(GOOGLE_SCOPE);
+const scopeList = (value) => Array.isArray(value) ? value : typeof value === 'string' ? value.split(/\s+/) : [];
+const hasScope = (value, required) => scopeList(value).includes(required);
+export const hasRequiredGoogleScopes = (value) => hasScope(value, GOOGLE_SCOPE) && hasScope(value, GOOGLE_DRIVE_SCOPE);
 const googleError = (error) => error?.response?.data?.error;
 const refreshUnavailable = { connected: false, status: 'refresh_unavailable' };
 
@@ -35,7 +37,7 @@ function refreshExpiry(tokens) {
   return Number.isFinite(expiry.getTime()) ? expiry : undefined;
 }
 
-function publicStatus(connection) {
+function operationalStatus(connection) {
   if (connection === refreshUnavailable) return refreshUnavailable;
   if (connection?.disconnectPending) return { connected: false, status: 'disconnect_pending' };
   if (connection?.reconnectRequired) return { connected: false, status: 'reauthorization_required' };
@@ -46,6 +48,12 @@ function publicStatus(connection) {
     connectedAt: connection.connectedAt,
     expiresAt: connection.credentials.expiresAt,
   };
+}
+
+function publicStatus(connection) {
+  const state = operationalStatus(connection);
+  if (!state.connected || hasRequiredGoogleScopes(connection.credentials.scopes)) return state;
+  return { connected: false, status: 'reauthorization_required' };
 }
 
 export function createGoogleConnectionService(config, google = createGoogleOAuthClient(config)) {
@@ -95,15 +103,28 @@ export function createGoogleConnectionService(config, google = createGoogleOAuth
     return record;
   }
 
-  async function start(user, workspace) {
+  async function start(user, workspace, connectionId) {
     const state = nonce();
     const browser = nonce();
     const now = Date.now();
     const pending = { stateHash: digest(state), browserHash: digest(browser), expiresAt: new Date(now + STATE_TTL_MS) };
     try {
-      await GoogleConnection.updateOne({
-        user, ...(workspace ? { workspace } : {}), credentials: { $exists: false }, disconnectPending: { $ne: true }, ...available(now),
-      }, { $set: { pending } }, { upsert: true });
+      const baseFilter = { user, ...(workspace ? { workspace } : {}), disconnectPending: { $ne: true }, ...available(now) };
+      let existing = await GoogleConnection.findOne(connectionId ? { ...baseFilter, _id: connectionId } : baseFilter).select('+credentials').lean();
+
+      // A reconnect must reuse the existing record so its workspace ownership,
+      // audit references, and unique user index remain intact. Without an
+      // explicit ID, only records that are actually missing a required scope
+      // (or credentials) are eligible for this recovery path.
+      if (existing && !connectionId && existing.credentials && hasRequiredGoogleScopes(existing.credentials.scopes) && !existing.reconnectRequired) existing = null;
+      if (connectionId && !existing) return null;
+
+      if (existing) {
+        const updated = await GoogleConnection.updateOne({ _id: existing._id, ...baseFilter }, { $set: { pending } });
+        if (updated.matchedCount !== 1) return null;
+      } else {
+        await GoogleConnection.updateOne({ ...baseFilter, credentials: { $exists: false } }, { $set: { pending } }, { upsert: true });
+      }
     } catch (error) {
       if (error.code === 11000) return null;
       throw error;
@@ -137,7 +158,7 @@ export function createGoogleConnectionService(config, google = createGoogleOAuth
       }
 
       if (!hasToken(tokens?.refresh_token)) return consumed('missing_refresh_token');
-      if (!hasScope(tokens.scope)) return consumed('permission_required');
+      if (!hasRequiredGoogleScopes(tokens.scope)) return consumed('permission_required');
       const expiresAt = accessExpiry(tokens);
       if (!expiresAt) return consumed('exchange_failed');
 
@@ -190,7 +211,7 @@ export function createGoogleConnectionService(config, google = createGoogleOAuth
         return refreshUnavailable;
       }
 
-      if (tokens?.scope !== undefined && !hasScope(tokens.scope)) return await requireReauthorization(lock);
+      if (tokens?.scope !== undefined && !hasRequiredGoogleScopes(tokens.scope)) return await requireReauthorization(lock);
       const expiresAt = tokens && accessExpiry(tokens);
       if (!expiresAt) return refreshUnavailable;
 
@@ -219,7 +240,10 @@ export function createGoogleConnectionService(config, google = createGoogleOAuth
     for (let attempt = 0; attempt < 2; attempt++) {
       const connection = await readConnection(user, rejectedAccess, options.workspace, options.connectionId);
       if (connection === null) return { connectionStatus: 'busy' };
-      const state = publicStatus(connection);
+      // Existing Business Profile operations remain usable while the UI asks
+      // the user to reauthorize Drive. Any operation that explicitly requires
+      // Drive is still blocked below before its provider callback runs.
+      const state = operationalStatus(connection);
       if (!state.connected) return { connectionStatus: state.status };
       if (options.requiredScope && !connection.credentials.scopes?.includes(options.requiredScope)) return { connectionStatus: 'reauthorization_required' };
 

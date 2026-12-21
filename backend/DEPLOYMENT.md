@@ -219,3 +219,72 @@ npm run migrate:client-report-indexes -- --confirm
 Run this once against the intended database after a backup and verify both the
 new unique index and preserved report documents. Do not run `--confirm` during
 application startup or as part of every deploy.
+
+## Instagram Unified Login
+
+Instagram automation uses Meta's API setup with Unified Login only. It does not
+use the legacy `instagram.com/oauth/authorize` flow. Configure the Meta app's
+Facebook Login for Business redirect URI as:
+
+```text
+https://<api-host>/api/instagram/oauth/callback
+```
+
+Set these variables on both the Web Service and Background Worker. Keep the
+values server-side; do not put the App Secret or access token in the frontend.
+
+```text
+META_APP_ID=<Meta app ID>
+META_APP_SECRET=<Meta app secret>
+META_GRAPH_API_VERSION=<version currently supported by the Meta app>
+META_INSTAGRAM_ENABLED=true
+META_INSTAGRAM_CONFIG_ID=<Facebook Login for Business configuration ID>
+META_INSTAGRAM_REDIRECT_URI=https://<api-host>/api/instagram/oauth/callback
+META_TOKEN_ENCRYPTION_KEY=<base64-encoded random 32-byte key>
+```
+
+`META_TOKEN_ENCRYPTION_KEY` is preferred. If it is omitted, the existing
+`GOOGLE_TOKEN_ENCRYPTION_KEY` is used as a compatibility fallback. The optional
+`META_INSTAGRAM_ACCESS_TOKEN` is never used for customer connections; it is
+usable only when `META_INSTAGRAM_USE_STATIC_TOKEN=true` outside production.
+
+Unified Login discovers accounts through Meta's
+`/me/assigned_instagram_accounts` endpoint and calls the versioned
+`graph.facebook.com` host. The selected Unified Login configuration must include
+the Instagram account asset and its account-discovery and image-publishing
+permissions. Permission names are controlled by that Meta configuration; do not
+copy the separate Instagram Login permission set into this Facebook Login for
+Business/Unified Login flow. The account owner must grant access to an eligible
+Instagram Professional account.
+
+Instagram image uploads use the existing Google Drive-backed `MediaAsset` path.
+The Drive file remains private. The public URL is an expiring application proxy
+that downloads the file from Drive server-side, so Meta never receives Google
+credentials and no Drive sharing permission is required. Configure the existing
+Drive proxy origin and signing secret:
+
+```text
+PUBLIC_API_URL=https://<api-host>
+GOOGLE_POST_MEDIA_PROXY_SECRET=<random secret of at least 32 characters>
+MEDIA_URL_TTL_SECONDS=31536000
+```
+
+Users must select an explicitly connected Google Drive connection in the
+Instagram composer. That connection must belong to the active workspace and
+retain the `https://www.googleapis.com/auth/drive.file` scope. Google Business
+Profile location links are not required for Instagram media.
+
+Set `PUBLIC_API_URL`, `GOOGLE_POST_MEDIA_PROXY_SECRET` and
+`MEDIA_URL_TTL_SECONDS` to the same values on both the Web Service and
+Background Worker. The Web Service exposes the unauthenticated signed proxy
+route; the worker signs fresh URLs and uses the shared Google credentials to
+verify and publish the image.
+
+`MEDIA_STORAGE_DIR` and `MEDIA_PUBLIC_BASE_URL` are not used by the Instagram
+upload path. Do not configure an ephemeral local fallback for Instagram in
+production.
+
+The Instagram worker uses the existing `technovahub-actions` queue and the same
+worker process as Google, review, report and SEO jobs. No second queue or worker
+is created. Publication jobs are atomically claimed, fenced by a lease, retried
+by BullMQ, and recovered if a worker stops while a publication is processing.

@@ -1,0 +1,145 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { readMetaConfig } from '../config/meta.js';
+import { decryptToken, encryptToken } from '../utils/tokenEncryption.js';
+import { createInstagramAuthorizationUrl, createInstagramOAuthService } from '../services/instagramOAuthService.js';
+import { createInstagramGraphService } from '../services/instagramGraphService.js';
+import { publishInstagramPublication, recoverStaleInstagramPublications, validateInstagramImageUrl } from '../services/instagramPublishingService.js';
+
+const key = Buffer.alloc(32, 7).toString('base64');
+const config = { enabled: true, appId: 'app-id', appSecret: 'app-secret', graphApiVersion: 'v27.0', configId: 'config-id', redirectUri: 'https://api.example.test/api/instagram/oauth/callback', frontendUrl: 'https://app.example.test/', encryptionKey: Buffer.alloc(32, 7), secureCookie: true };
+const response = (body, status = 200, headers = {}) => ({ ok: status >= 200 && status < 300, status, headers: { get: (name) => headers[name.toLowerCase()] || null }, text: async () => JSON.stringify(body) });
+
+test('Meta configuration validates Unified Login and never defaults the Graph version', () => {
+  const parsed = readMetaConfig({ META_INSTAGRAM_ENABLED: 'true', META_APP_ID: 'id', META_APP_SECRET: 'secret', META_GRAPH_API_VERSION: 'v27.0', META_INSTAGRAM_CONFIG_ID: 'config', META_INSTAGRAM_REDIRECT_URI: config.redirectUri, FRONTEND_URL: config.frontendUrl, META_TOKEN_ENCRYPTION_KEY: key, NODE_ENV: 'test' });
+  assert.equal(parsed.graphApiVersion, 'v27.0');
+  assert.equal(parsed.configId, 'config');
+  assert.throws(() => readMetaConfig({ META_INSTAGRAM_ENABLED: 'true', META_APP_ID: 'id', META_APP_SECRET: 'secret', META_GRAPH_API_VERSION: '', META_INSTAGRAM_CONFIG_ID: 'config', META_INSTAGRAM_REDIRECT_URI: config.redirectUri, FRONTEND_URL: config.frontendUrl, META_TOKEN_ENCRYPTION_KEY: key }), /META_GRAPH_API_VERSION/);
+});
+
+test('Unified Login authorization URL uses config_id and no legacy Instagram OAuth host', () => {
+  const url = new URL(createInstagramAuthorizationUrl(config, 'state-value'));
+  assert.equal(url.origin, 'https://www.facebook.com');
+  assert.equal(url.pathname, '/dialog/oauth');
+  assert.equal(url.searchParams.get('config_id'), 'config-id');
+  assert.equal(url.searchParams.get('state'), 'state-value');
+  assert.equal(url.searchParams.has('scope'), false);
+  assert.equal(url.searchParams.get('redirect_uri'), config.redirectUri);
+});
+
+test('OAuth state is hashed, bound to workspace and claimed once', async () => {
+  let created; let claimFilter;
+  const stateModel = {
+    create: async (value) => { created = value; return value; },
+    findOneAndUpdate: (filter) => { claimFilter = filter; return { lean: async () => ({ workspace: 'workspace-id', initiatedBy: 'user-id' }) }; },
+  };
+  const service = createInstagramOAuthService({ config, stateModel, fetchImpl: async () => response({}) });
+  const started = await service.start({ userId: 'user-id', workspaceId: 'workspace-id' });
+  assert.notEqual(created.stateHash, new URL(started.authorizationUrl).searchParams.get('state'));
+  assert.equal(created.workspace, 'workspace-id');
+  assert.equal(created.initiatedBy, 'user-id');
+  const claimed = await service.claim({ state: new URL(started.authorizationUrl).searchParams.get('state'), browser: started.browser });
+  assert.equal(claimed.workspace, 'workspace-id');
+  assert.ok(claimFilter.consumedAt.$exists === false);
+  assert.ok(claimFilter.expiresAt.$gt instanceof Date);
+});
+
+test('Unified Login Graph calls use graph.facebook.com and assigned account discovery', async () => {
+  const calls = [];
+  const graph = createInstagramGraphService({ config, fetchImpl: async (url, options) => { calls.push({ url: String(url), options }); return response({ data: [{ id: 'ig-1', username: 'testusert01', account_type: 'BUSINESS' }] }); } });
+  const accounts = await graph.listAssignedAccounts('token-value');
+  assert.deepEqual(accounts[0], { id: 'ig-1', username: 'testusert01', accountType: 'BUSINESS' });
+  assert.match(calls[0].url, /^https:\/\/graph\.facebook\.com\/v27\.0\/me\/assigned_instagram_accounts/);
+  assert.equal(calls[0].options.headers.Authorization, 'Bearer token-value');
+  assert.equal(calls[0].url.includes('instagram.com'), false);
+});
+
+test('Unified Login Graph publication requests use form encoding', async () => {
+  const calls = [];
+  const graph = createInstagramGraphService({ config, fetchImpl: async (url, options) => { calls.push({ url: String(url), options }); return response({ id: 'container-1' }); } });
+  await graph.createMediaContainer('token-value', 'ig-1', { imageUrl: 'https://cdn.example.test/image.jpg', caption: 'Hello' });
+  assert.equal(calls[0].options.headers['Content-Type'], 'application/x-www-form-urlencoded');
+  assert.match(calls[0].options.body, /image_url=https%3A%2F%2Fcdn\.example\.test%2Fimage\.jpg/);
+  assert.match(calls[0].options.body, /caption=Hello/);
+});
+
+test('Instagram token encryption uses authenticated context and rejects the wrong context', () => {
+  const encrypted = encryptToken('token-value', Buffer.alloc(32, 7), 'instagram:workspace:connection:access');
+  assert.equal(decryptToken(encrypted, Buffer.alloc(32, 7), 'instagram:workspace:connection:access'), 'token-value');
+  assert.throws(() => decryptToken(encrypted, Buffer.alloc(32, 7), 'instagram:other-workspace:connection:access'));
+});
+
+test('Instagram image policy rejects local URLs and accepts only public HTTPS URLs before probing', async () => {
+  assert.equal(await validateInstagramImageUrl('https://cdn.example.test/image.jpg', { probe: false }), 'https://cdn.example.test/image.jpg');
+  await assert.rejects(() => validateInstagramImageUrl('http://cdn.example.test/image.jpg', { probe: false }), /public HTTPS/);
+  await assert.rejects(() => validateInstagramImageUrl('https://127.0.0.1/image.jpg', { probe: false }), /Private and local/);
+  await assert.rejects(() => validateInstagramImageUrl('https://user:password@cdn.example.test/image.jpg', { probe: false }), /public HTTPS/);
+});
+
+test('stale publication recovery is workspace-scoped and requeues only successfully fenced rows', async () => {
+  const updates = []; const jobs = [];
+  const model = {
+    find: () => ({ select: () => ({ limit: () => ({ lean: async () => [{ _id: 'publication-id', workspace: 'workspace-id' }] }) }) }),
+    updateOne: async (filter) => { updates.push(filter); return { modifiedCount: 1 }; },
+  };
+  const result = await recoverStaleInstagramPublications({ publicationModel: model, enqueue: async (job) => jobs.push(job), now: () => new Date('2026-12-21T10:00:00Z') });
+  assert.equal(result.recovered, 1);
+  assert.equal(String(updates[0].workspace), 'workspace-id');
+  assert.equal(jobs[0].workspace, 'workspace-id');
+  assert.equal(jobs[0].publicationId, 'publication-id');
+});
+
+test('Instagram publication creates a container, checks it, publishes once, and fences terminal persistence', async () => {
+  const calls = []; let claim = true;
+  const publication = { _id: 'publication-id', workspace: 'workspace-id', instagramConnection: 'connection-id', mediaUrl: 'https://cdn.example.test/image.jpg', caption: 'Hello', status: 'PROCESSING', providerContainerId: null };
+  const model = {
+    findOneAndUpdate: (_filter, update) => { calls.push({ kind: 'claim_or_complete', update }); return { lean: async () => { if (claim) { claim = false; return publication; } return { ...publication, status: 'PUBLISHED', instagramMediaId: 'media-id' }; } }; },
+    updateOne: (filter, update) => { calls.push({ kind: 'step', filter, update }); return Promise.resolve({ matchedCount: 1 }); },
+  };
+  const graph = {
+    getAccount: async () => ({ id: 'ig-id', username: 'testusert01', accountType: 'BUSINESS' }),
+    publishingLimit: async () => ({ data: { quota_usage: 0 } }),
+    createMediaContainer: async () => ({ id: 'container-id' }),
+    containerStatus: async () => 'FINISHED',
+    publishContainer: async () => ({ id: 'media-id' }),
+  };
+  const connectionService = { graphService: graph, access: async (_workspace, _connection, operation) => operation({ connection: { instagramAccountId: 'ig-id' }, token: 'token' }) };
+  const result = await publishInstagramPublication({ publicationId: 'publication-id', workspaceId: 'workspace-id', connectionService, publicationModel: model, fetchImpl: async () => response({}, 200, { 'content-type': 'image/jpeg', 'content-length': '100' }), lookupImpl: async () => [{ address: '93.184.216.34' }], now: () => new Date('2026-12-21T10:00:00Z'), sleep: async () => {} });
+  assert.equal(result.status, 'PUBLISHED');
+  assert.equal(result.publication.instagramMediaId, 'media-id');
+  assert.ok(calls.some((call) => call.kind === 'step' && call.update.$set.providerContainerId === 'container-id'));
+  assert.ok(calls.some((call) => call.kind === 'claim_or_complete' && call.update.$set.status === 'PUBLISHED'));
+});
+
+test('retryable Instagram provider failures release the lease for BullMQ retry and duplicate claims remain idempotent', async () => {
+  let released; let claim = true;
+  const publication = { _id: 'publication-id', workspace: 'workspace-id', instagramConnection: 'connection-id', mediaUrl: 'https://cdn.example.test/image.jpg', caption: '', status: 'PROCESSING', providerContainerId: null };
+  const model = {
+    findOneAndUpdate: () => ({ lean: async () => { if (claim) { claim = false; return publication; } return null; } }),
+    updateOne: (_filter, update) => { released = update; return Promise.resolve({ matchedCount: 1 }); },
+    findOne: () => ({ select: () => ({ lean: async () => ({ status: 'PUBLISHED', instagramMediaId: 'existing-media' }) }) }),
+  };
+  const graph = { getAccount: async () => ({ id: 'ig-id' }), publishingLimit: async () => ({ data: { quota_usage: 0 } }), createMediaContainer: async () => { throw Object.assign(new Error('temporary provider failure'), { code: 'provider_unreachable', retryable: true }); } };
+  const connectionService = { graphService: graph, access: async (_workspace, _connection, operation) => operation({ connection: { instagramAccountId: 'ig-id' }, token: 'token' }) };
+  await assert.rejects(() => publishInstagramPublication({ publicationId: 'publication-id', workspaceId: 'workspace-id', connectionService, publicationModel: model, fetchImpl: async () => response({}, 200, { 'content-type': 'image/jpeg' }), lookupImpl: async () => [{ address: '93.184.216.34' }], now: () => new Date('2026-12-21T10:00:00Z'), sleep: async () => {}, attempt: 0 }), /temporary provider failure/);
+  assert.equal(released.$set.status, 'SCHEDULED');
+  const duplicate = await publishInstagramPublication({ publicationId: 'publication-id', workspaceId: 'workspace-id', connectionService, publicationModel: model, now: () => new Date('2026-12-21T10:00:00Z') });
+  assert.equal(duplicate.status, 'PUBLISHED');
+  assert.equal(duplicate.instagramMediaId, 'existing-media');
+});
+
+test('Instagram worker refreshes the Drive proxy URL before creating a Meta container', async () => {
+  const calls = []; let claim = true;
+  const publication = { _id: 'publication-id', workspace: 'workspace-id', instagramConnection: 'connection-id', mediaAsset: 'asset-id', googleConnection: 'google-id', driveFileId: 'drive-file-id', mediaUrl: 'https://api.example.test/expired', caption: 'Hello', status: 'PROCESSING', providerContainerId: null };
+  const model = {
+    findOneAndUpdate: (_filter, update) => { calls.push({ kind: 'claim_or_complete', update }); return { lean: async () => { if (claim) { claim = false; return publication; } return { ...publication, status: 'PUBLISHED', instagramMediaId: 'media-id' }; } }; },
+    updateOne: (filter, update) => { calls.push({ kind: 'update', filter, update }); return Promise.resolve({ matchedCount: 1 }); },
+  };
+  const graph = { getAccount: async () => ({ id: 'ig-id' }), publishingLimit: async () => ({ data: { quota_usage: 0 } }), createMediaContainer: async (_token, _account, input) => { calls.push({ kind: 'container', input }); return { id: 'container-id' }; }, containerStatus: async () => 'FINISHED', publishContainer: async () => ({ id: 'media-id' }) };
+  const connectionService = { graphService: graph, access: async (_workspace, _connection, operation) => operation({ connection: { instagramAccountId: 'ig-id' }, token: 'token' }) };
+  const driveMediaService = { refreshForPublication: async (input) => { assert.deepEqual(input, { workspaceId: 'workspace-id', assetId: 'asset-id', googleConnectionId: 'google-id', driveFileId: 'drive-file-id' }); return { url: 'https://api.example.test/fresh-drive-proxy' }; } };
+  const result = await publishInstagramPublication({ publicationId: 'publication-id', workspaceId: 'workspace-id', connectionService, driveMediaService, publicationModel: model, fetchImpl: async () => response({}, 200, { 'content-type': 'image/jpeg', 'content-length': '100' }), lookupImpl: async () => [{ address: '93.184.216.34' }], now: () => new Date('2026-12-21T10:00:00Z'), sleep: async () => {} });
+  assert.equal(result.status, 'PUBLISHED');
+  assert.equal(calls.find((call) => call.kind === 'container').input.imageUrl, 'https://api.example.test/fresh-drive-proxy');
+  assert.ok(calls.some((call) => call.kind === 'update' && call.update.$set.mediaUrl === 'https://api.example.test/fresh-drive-proxy'));
+});

@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import Business from '../models/Business.js';
+import GoogleConnection from '../models/GoogleConnection.js';
+import WorkspaceMembership from '../models/WorkspaceMembership.js';
+import { GOOGLE_DRIVE_SCOPE, GOOGLE_SCOPE } from '../services/googleOAuthClient.js';
 import { createGoogleDirectoryController, normalizeLocationPhoneNumbers } from '../controllers/googleDirectoryController.js';
 
 const response = () => ({
@@ -29,6 +32,21 @@ test('phone normalization fills only an omitted optional additionalPhones field'
     { name: 'locations/456', phoneNumbers: { primaryPhone: '+91 1234567890', additionalPhones: '+91 2222222222' } },
     { name: 'locations/456', phoneNumbers: { primaryPhone: '+91 1234567890', additionalPhones: ['1', '2', '3'] } },
   ]) assert.deepEqual(normalizeLocationPhoneNumbers(location), location);
+});
+
+test('connection list requires the Drive scope before reporting a Google connection as connected', async (t) => {
+  t.mock.method(WorkspaceMembership, 'exists', async () => true);
+  t.mock.method(GoogleConnection, 'find', () => ({ select: () => ({ lean: async () => [
+    { _id: 'connection-without-drive', credentials: { scopes: [GOOGLE_SCOPE] }, connectedAt: null },
+    { _id: 'connection-with-drive', credentials: { scopes: [GOOGLE_SCOPE, GOOGLE_DRIVE_SCOPE] }, connectedAt: null },
+  ] }) }));
+  const controller = createGoogleDirectoryController({});
+  const res = response();
+  await controller.connections({ user: { _id: 'user-1', activeWorkspace: 'workspace-1' } }, res);
+  assert.deepEqual(res.body.connections.map(({ connectionId, status }) => ({ connectionId, status })), [
+    { connectionId: 'connection-without-drive', status: 'reauthorization_required' },
+    { connectionId: 'connection-with-drive', status: 'connected' },
+  ]);
 });
 
 test('profile GET returns the provider profile directly under location', async (t) => {

@@ -61,7 +61,7 @@ export default function GoogleProvider({ children }) {
     setBusy('connect');
     setActionError('');
     try {
-      const destination = new URL(await googleApi.connect());
+      const destination = new URL(await googleApi.connect(selectedConnectionId));
       if (destination.origin !== 'https://accounts.google.com') {
         setActionError('The API returned an unexpected Google authorization URL.');
         return;

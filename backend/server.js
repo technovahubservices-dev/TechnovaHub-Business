@@ -9,6 +9,7 @@ import helmet from 'helmet';
 import { BRANDING } from './config/branding.js';
 import { connectDatabase, disconnectDatabase, waitForDatabase } from './config/db.js';
 import { readGoogleConfig } from './config/google.js';
+import { readMetaConfig } from './config/meta.js';
 import { readAiConfig } from './config/ai.js';
 import { createGeminiService } from './services/geminiService.js';
 import { readJwtConfig } from './config/jwt.js';
@@ -42,6 +43,10 @@ import createGooglePostSchedulingRoutes from './routes/googlePostSchedulingRoute
 import createGooglePostOneTimeScheduleRoutes from './routes/googlePostOneTimeScheduleRoutes.js';
 import createGoogleDriveMediaRoutes from './routes/googleDriveMediaRoutes.js';
 import { ensureGooglePostGenerationIndexes } from './services/googlePostGenerationService.js';
+import createInstagramRoutes from './routes/instagramRoutes.js';
+import InstagramConnection from './models/InstagramConnection.js';
+import InstagramOAuthState from './models/InstagramOAuthState.js';
+import InstagramPublication from './models/InstagramPublication.js';
 
 installProcessStreamGuards();
 
@@ -71,7 +76,7 @@ function readConfig() {
     throw new Error('CLIENT_URL must be a single HTTP or HTTPS origin, such as http://localhost:5173.');
   }
 
-  return { mongoUri, port, clientOrigin: clientUrl.origin, jwtConfig: readJwtConfig(), googleConfig: readGoogleConfig(), aiConfig: readAiConfig() };
+  return { mongoUri, port, clientOrigin: clientUrl.origin, jwtConfig: readJwtConfig(), googleConfig: readGoogleConfig(), metaConfig: readMetaConfig(), aiConfig: readAiConfig() };
 }
 
 const app = express();
@@ -87,7 +92,7 @@ async function requireDatabaseReadiness(_req, res, next) {
 }
 
 async function start() {
-  const { mongoUri, port, clientOrigin, jwtConfig, googleConfig, aiConfig } = readConfig();
+  const { mongoUri, port, clientOrigin, jwtConfig, googleConfig, metaConfig, aiConfig } = readConfig();
 
   app.use(helmet());
   // Render terminates TLS and forwards one client request through its proxy.
@@ -138,6 +143,7 @@ async function start() {
   app.use('/api/google-post-one-time-schedules', createGooglePostOneTimeScheduleRoutes(jwtConfig));
   app.use('/api/google-post-media', createGoogleDriveMediaRoutes(jwtConfig, googleConfig));
   app.use('/api/google', createGoogleRoutes(jwtConfig, googleConfig));
+  app.use('/api/instagram', createInstagramRoutes(jwtConfig, metaConfig, googleConfig));
 
   app.use((_req, res) => {
     res.status(404).json({ error: 'Route not found.' });
@@ -180,6 +186,11 @@ async function start() {
     await Promise.all([User.init(), Business.init(), SeoAuditSchedule.init()]);
   } catch (error) {
     throw new Error('Unable to initialize authentication collections and indexes.', { cause: error });
+  }
+  try {
+    await Promise.all([InstagramConnection.init(), InstagramOAuthState.init(), InstagramPublication.init()]);
+  } catch (error) {
+    throw new Error('Unable to initialize Instagram collections and indexes.', { cause: error });
   }
   if (googleConfig) {
     try {

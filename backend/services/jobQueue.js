@@ -76,6 +76,19 @@ export async function enqueueSeoAudit({ auditId, workspace }, { queue: suppliedQ
 }
 export async function enqueueGooglePostOneTimeGeneration({ scheduleId, workspace, version = 1, delay = 0 }) { const q = await getJobQueue(); if (!q) return null; const normalizedVersion = Number(version); if (!scheduleId || !workspace || !Number.isInteger(normalizedVersion) || normalizedVersion < 1) throw Object.assign(new Error('Invalid one-time generation identity.'), { code: 'invalid_one_time_generation_identity' }); const jobId = customJobId('google-post-one-time-generation', { scheduleId: String(scheduleId), workspace: String(workspace), version: normalizedVersion }); return q.add('GOOGLE_POST_ONE_TIME_GENERATION', { scheduleId: String(scheduleId), workspace: String(workspace), version: normalizedVersion }, { jobId, delay: Math.max(0, Number(delay) || 0), attempts: 3, backoff: { type: 'exponential', delay: 5000 } }); }
 export async function enqueueAction(action){const q=await getJobQueue();if(!q)return null;const operationVersion=Number(action.operationVersion);if(!Number.isInteger(operationVersion)||operationVersion<1)throw Object.assign(new Error("operationVersion is required."),{code:"invalid_operation_version"});return q.add(action.actionType,{scheduledActionId:String(action._id),workspace:String(action.workspace),resourceType:action.resourceType,resourceId:action.resourceId,operationVersion,version:operationVersion},{jobId:`${String(action._id)}-${operationVersion}`,delay:Math.max(0,new Date(action.scheduledAt)-Date.now())});}
+export const instagramPublicationJobId = ({ publicationId, workspace }) => customJobId('instagram-publication', { publicationId: String(publicationId), workspace: String(workspace) });
+export async function enqueueInstagramPublication({ publicationId, workspace, scheduledAt = 0 }) {
+  const q = await getJobQueue();
+  if (!q) return null;
+  const jobId = instagramPublicationJobId({ publicationId, workspace });
+  const existing = await q.getJob?.(jobId);
+  if (existing) {
+    const state = await existing.getState?.();
+    if (!['completed', 'failed'].includes(state)) return existing;
+    await existing.remove?.();
+  }
+  return q.add('INSTAGRAM_PUBLICATION', { publicationId: String(publicationId), workspace: String(workspace) }, { jobId, delay: Math.max(0, new Date(scheduledAt || 0).getTime() - Date.now()), attempts: 3, backoff: { type: 'exponential', delay: 5000 }, removeOnComplete: 100, removeOnFail: 100 });
+}
 export async function enqueueReviewProcessing({ workspace, accountId, locationId, googleReviewId, googleReviewDocumentId, operationVersion = 'v1' }) {
   const q = await getJobQueue();
   if (!q) return null;

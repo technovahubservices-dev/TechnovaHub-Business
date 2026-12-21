@@ -18,6 +18,7 @@ import ReviewsPage from './pages/ReviewsPage';
 import PhotosPage from './pages/PhotosPage';
 import AnalyticsPage from './pages/AnalyticsPage';
 import SettingsPage from './pages/SettingsPage';
+import InstagramPage from './pages/InstagramPage';
 import CatalogPage from './pages/CatalogPage';
 import ManagementPage from './pages/ManagementPage';
 import SeoReportsPage from './pages/SeoReportsPage';
@@ -74,6 +75,7 @@ export default function App() {
       <Route path="integrations" element={<RedirectTo pathname="/business-profiles" />} />
       <Route path="locations" element={<LocationsPage />} />
       <Route path="posts" element={<PostsPage />} />
+      <Route path="instagram" element={<InstagramPage />} />
       <Route path="reviews" element={<ReviewsPage />} />
       <Route path="photos" element={<PhotosPage />} />
       <Route path="analytics" element={<AnalyticsPage />} />

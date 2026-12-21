@@ -102,12 +102,26 @@ export const aiSettingsApi = {
 
 export const googleApi = {
   status: async (signal, connectionId) => (await api.get('/google/status', { signal, ...(connectionId ? { params: { connectionId } } : {}) })).data,
-  connect: async () => (await api.get('/google/connect', { withCredentials: true })).data.authorizationUrl,
+  connect: async (connectionId) => (await api.get('/google/connect', { withCredentials: true, ...(connectionId ? { params: { connectionId } } : {}) })).data.authorizationUrl,
   disconnect: async () => api.delete('/google/disconnect', { withCredentials: true }),
   connections: async (signal) => (await api.get('/google/connections', { signal })).data,
   accounts: async (params, signal) => (await api.get('/google/accounts', { params, signal, timeout: 30_000 })).data,
   locations: async (params, signal) => (await api.get('/google/locations', { params, signal, timeout: 30_000 })).data,
   location: async (target, connectionId, signal) => (await api.get(googleProfileLocationPath(target), { params: { connectionId }, signal })).data,
+};
+export const instagramApi = {
+  status: async (signal) => (await api.get('/instagram/status', { signal })).data,
+  start: async () => (await api.post('/instagram/oauth/start')).data.authorizationUrl,
+  account: async (connectionId, signal) => (await api.get('/instagram/account', { params: connectionId ? { connectionId } : {}, signal })).data,
+  pendingAccounts: async (connectionId, signal) => (await api.get('/instagram/connection/accounts', { params: { connectionId }, signal })).data,
+  selectAccount: async (connectionId, accountId) => (await api.post('/instagram/connection/select', { connectionId, accountId })).data,
+  disconnect: async (connectionId) => api.delete(`/instagram/connection/${encodeURIComponent(connectionId)}`),
+  uploadMedia: async (file, googleConnectionId, onUploadProgress) => { const form = new FormData(); form.append('file', file); form.append('googleConnectionId', googleConnectionId); return (await api.post('/instagram/media', form, { onUploadProgress, timeout: 90_000 })).data; },
+  publish: async (input) => (await api.post('/instagram/publish', input, { headers: input.idempotencyKey ? { 'Idempotency-Key': input.idempotencyKey } : undefined })).data,
+  schedule: async (input) => (await api.post('/instagram/schedule', input, { headers: input.idempotencyKey ? { 'Idempotency-Key': input.idempotencyKey } : undefined })).data,
+  publications: async (signal) => (await api.get('/instagram/publications', { signal })).data,
+  publication: async (id, signal) => (await api.get(`/instagram/publications/${id}`, { signal })).data,
+  cancel: async (id) => (await api.post(`/instagram/publications/${id}/cancel`)).data,
 };
 export const googlePostAutomationApi = {
   createDraft: async (input) => (await api.post('/google-post-generation/drafts', input)).data,

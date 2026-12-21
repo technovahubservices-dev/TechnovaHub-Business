@@ -9,6 +9,7 @@ import { readAiConfig } from './config/ai.js';
 import { configureReviewPolling } from './services/reviewPollingScheduler.js';
 import { closeJobQueue, getFailedJobDiagnostics, getJobQueue, getJobQueueCounts, getReviewPollingSchedulerMetadata, jobQueueName, redisOptions } from './services/jobQueue.js';
 import { readGoogleConfig } from './config/google.js';
+import { readMetaConfig } from './config/meta.js';
 import { createGoogleConnectionService } from './services/googleConnectionService.js';
 import { googleBusinessProfileClient } from './services/googleBusinessProfileClient.js';
 import { createGooglePostGenerationService, createGooglePostKeywordContextLoader, createGooglePostProfileContextLoader, ensureGooglePostGenerationIndexes } from './services/googlePostGenerationService.js';
@@ -24,6 +25,7 @@ import SeoAuditSchedule from './models/SeoAuditSchedule.js';
 import { publishAutomaticReviewReply, reconcileUncertainAutomaticReviewReply } from './services/automaticReviewPublishingService.js';
 import { reserveAutomaticPublishingOperation } from './services/automaticReviewReplyEligibilityService.js';
 import { enqueueAutomaticPublishingExecution } from './services/jobQueue.js';
+import { enqueueInstagramPublication } from './services/jobQueue.js';
 import { recoverAutomaticReviewPublishingOperations } from './services/automaticReviewPublishingRecoveryService.js';
 import { executeGooglePostPublicationJob, publishGooglePostOperation, synchronizeScheduledAction } from './services/googlePostPublishingService.js';
 import GooglePostPublicationOperation from './models/GooglePostPublicationOperation.js';
@@ -42,12 +44,16 @@ import { executeSeoAudit, seoAuditRecoveryIntervalMs } from './services/seoAudit
 import { recoverStaleSeoAudits } from './services/seoAuditRecoveryService.js';
 import { closeSeoBrowser } from './services/seoBrowserRenderer.js';
 import { enqueueDueSeoAudits } from './services/seoAuditScheduleService.js';
+import { createInstagramConnectionService } from './services/instagramConnectionService.js';
+import { createInstagramDriveMediaService } from './services/instagramDriveMediaService.js';
+import { publishInstagramPublication, recoverStaleInstagramPublications } from './services/instagramPublishingService.js';
 
 installProcessStreamGuards();
 
 dotenv.config({ path: fileURLToPath(new URL('./.env', import.meta.url)), quiet: true });
 const redis = redisOptions();
 const queueName = jobQueueName();
+let metaConfig = null;
 
 export async function configureReviewPollingSafely({ configure = configureReviewPolling, logger = console } = {}) {
   try {
@@ -144,6 +150,7 @@ if (!redis) {
   process.exitCode = 1;
 } else {
   const run = async () => {
+    metaConfig = readMetaConfig();
     console.info('Worker starting', { queue: queueName, redisConfigured: true, runtime: processRuntimeDiagnostics() });
     await connectDatabase(process.env.MONGODB_URI);
     await ensureGooglePostGenerationIndexes();
@@ -177,6 +184,15 @@ if (!redis) {
     }
     const googleConfig = readGoogleConfig();
     const googleConnection = googleConfig ? createGoogleConnectionService(googleConfig) : null;
+    const instagramConnection = metaConfig?.enabled ? createInstagramConnectionService({ config: metaConfig }) : null;
+    const instagramDriveMedia = googleConnection ? createInstagramDriveMediaService({ connectionService: googleConnection }) : null;
+    const instagramRecoveryScheduler = instagramConnection ? setInterval(() => {
+      recoverStaleInstagramPublications({ enqueue: enqueueInstagramPublication }).then((result) => {
+        if (result.recovered) console.warn('Instagram stale publication recovery completed', { recovered: result.recovered, queue: queueName });
+      }).catch((error) => console.error('Instagram stale publication recovery failed', { errorName: error?.name, code: error?.code ?? 'instagram_recovery_failed' }));
+    }, 60_000) : null;
+    instagramRecoveryScheduler?.unref?.();
+    if (instagramConnection) await recoverStaleInstagramPublications({ enqueue: enqueueInstagramPublication }).catch((error) => console.error('Instagram startup recovery failed', { errorName: error?.name, code: error?.code ?? 'instagram_recovery_failed' }));
     const googleDriveMedia = googleConnection ? createGoogleDriveMediaService({ connectionService: googleConnection }) : null;
     if (googleConnection) googleConnection.mediaService = googleDriveMedia;
     const redisClient = await queue.getBackend().client;
@@ -315,6 +331,13 @@ if (!redis) {
       if (job.name === 'POST_PUBLISHED_EMAIL_NOTIFICATION') {
         return deliverPostPublishedEmailNotification(job.data);
       }
+      if (job.name === 'INSTAGRAM_PUBLICATION') {
+        const identity = { queue: queueName, jobId: job.id, workspace: String(job.data?.workspace), publicationId: String(job.data?.publicationId), attemptsMade: job.attemptsMade };
+        console.info('Instagram publication job received', identity);
+        const result = await publishInstagramPublication({ publicationId: job.data?.publicationId, workspaceId: job.data?.workspace, connectionService: instagramConnection, driveMediaService: instagramDriveMedia, attempt: job.attemptsMade });
+        console.info('Instagram publication job completed', { ...identity, status: result?.status, reasonCode: result?.reasonCode, instagramMediaId: result?.instagramMediaId || result?.publication?.instagramMediaId || null });
+        return result;
+      }
       if (job.name === 'SEO_AUDIT') {
         const identity = { queue: queueName, jobId: job.id, jobName: job.name, auditId: String(job.data?.auditId), workspace: String(job.data?.workspace), attemptsMade: job.attemptsMade };
         console.info('SEO audit job received', identity);
@@ -375,7 +398,7 @@ if (!redis) {
       const started = Date.now();
       console.info('Worker shutdown started', { reason, queue: queueName, runtime: processRuntimeDiagnostics() });
       shutdownPromise = (async () => {
-        clearInterval(automaticPublishingRecovery); clearInterval(seoAuditScheduler); clearInterval(seoAuditRecoveryScheduler); postRecoveryScheduler?.stop(); postGenerationScheduler?.stop(); oneTimePostScheduler?.stop(); managementTaskScheduler?.stop(); monthlyReportScheduler?.stop();
+        clearInterval(automaticPublishingRecovery); clearInterval(seoAuditScheduler); clearInterval(seoAuditRecoveryScheduler); clearInterval(instagramRecoveryScheduler); postRecoveryScheduler?.stop(); postGenerationScheduler?.stop(); oneTimePostScheduler?.stop(); managementTaskScheduler?.stop(); monthlyReportScheduler?.stop();
         await worker.close();
         console.info('Worker BullMQ consumer closed', { reason, elapsedMs: Date.now() - started, runtime: processRuntimeDiagnostics() });
         await closeSeoBrowser();

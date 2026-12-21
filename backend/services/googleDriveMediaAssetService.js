@@ -10,7 +10,25 @@ import { BRANDING } from '../config/branding.js';
 const DRIVE_SCOPE = 'https://www.googleapis.com/auth/drive.file';
 const FOLDER_NAME = BRANDING.mediaFolderName;
 const MAX_BYTES = 5 * 1024 * 1024;
+const SUPPORTED_IMAGE_TYPES = new Set(['image/jpeg', 'image/png', 'image/webp']);
 const scopeId = (value) => String(value || '').split('/').filter(Boolean).at(-1) || '';
+
+function validateDriveImageMetadata(file, expectedMimeType) {
+  const actualMimeType = String(file?.mimeType || '').toLowerCase();
+  const expected = String(expectedMimeType || '').toLowerCase();
+  if (!SUPPORTED_IMAGE_TYPES.has(actualMimeType) || (expected && actualMimeType !== expected)) {
+    throw Object.assign(new Error('The Google Drive image content type is no longer valid.'), { code: 'drive_file_invalid', status: 409 });
+  }
+  const size = Number(file?.size);
+  if (!Number.isFinite(size) || size < 0 || size > MAX_BYTES) {
+    throw Object.assign(new Error('The Google Drive image is larger than the application limit.'), { code: 'drive_file_too_large', status: 409 });
+  }
+  return { mimeType: actualMimeType, size };
+}
+
+function isWorkspaceOwnedDriveFile(file, fileId, workspaceId) {
+  return String(file?.id || '') === String(fileId) && String(file?.appProperties?.technovahubWorkspace || '') === String(workspaceId);
+}
 
 const responseData = (response) => response?.data !== undefined ? response.data : response;
 const safeMessage = (error) => String(error?.message || 'Google Drive request failed')
@@ -103,6 +121,49 @@ export function createGoogleDriveMediaAssetService({ connectionService, assetMod
     }
   }
 
+  async function uploadForWorkspace({ workspaceId, connectionId, userId, buffer, filename, mimeType, size, width, height }) {
+    if (!Buffer.isBuffer(buffer) || buffer.length > MAX_BYTES) throw Object.assign(new Error('Image is too large.'), { code: 'media_file_too_large', status: 400 });
+    if (!SUPPORTED_IMAGE_TYPES.has(mimeType)) throw Object.assign(new Error('Only JPEG, PNG or WebP images are supported.'), { code: 'media_file_invalid', status: 400 });
+    const connection = await connectionModel.findOne({ _id: connectionId, workspace: workspaceId }).select('_id user').lean();
+    if (!connection) throw Object.assign(new Error('The selected Google Drive connection is not available in this workspace.'), { code: 'drive_connection_not_found', status: 403 });
+    if (String(connection.user) !== String(userId)) throw Object.assign(new Error('The selected Google Drive connection is not owned by the authenticated user.'), { code: 'drive_connection_not_owned', status: 403 });
+    const folderId = await folder({ workspaceId, connectionId, userId });
+    let file;
+    try {
+      file = await withDrive({ workspaceId, connectionId, userId }, (drive) => drive.files.create({
+        requestBody: { name: filename, parents: [folderId], mimeType, appProperties: { technovahubWorkspace: String(workspaceId), technovahubPurpose: 'instagram_media' } },
+        media: { mimeType, body: Readable.from(buffer) }, fields: 'id,name,mimeType,size',
+      }), 'instagram_file_upload');
+      if (!file?.id) throw Object.assign(new Error('Google Drive did not return a file ID.'), { code: 'drive_file_missing', status: 502 });
+      const asset = await assetModel.create({ workspace: workspaceId, googleConnection: connectionId, folderId, driveFileId: file.id, objectKey: `drive:${file.id}`, uploadedBy: userId, originalFilename: filename, mimeType, size, width, height, status: 'ready' });
+      const url = tokenFor(asset);
+      await assetModel.updateOne?.({ _id: asset._id, workspace: workspaceId }, { $set: { publicUrl: url } });
+      return { ...asset.toObject?.() ?? asset, publicUrl: url, url };
+    } catch (error) {
+      if (file?.id) await withDrive({ workspaceId, connectionId, userId }, (drive) => drive.files.delete({ fileId: file.id }), 'instagram_orphan_cleanup').catch(() => {});
+      error.safeMessage = safeMessage(error);
+      throw error;
+    }
+  }
+
+  async function verifyAsset({ assetId, workspaceId }) {
+    const asset = await assetModel.findOne({ _id: assetId, workspace: workspaceId, status: 'ready' }).lean();
+    if (!asset?.driveFileId || !asset.googleConnection) throw Object.assign(new Error('The Instagram image is not backed by a Google Drive file.'), { code: 'drive_asset_required', status: 409 });
+    const connection = await connectionModel.findOne({ _id: asset.googleConnection, workspace: workspaceId }).select('_id user').lean();
+    if (!connection) throw Object.assign(new Error('The Google Drive connection for this image is unavailable.'), { code: 'drive_connection_not_found', status: 409 });
+    const file = await withDrive({ workspaceId, connectionId: asset.googleConnection, userId: connection.user }, (drive) => drive.files.get({ fileId: asset.driveFileId, fields: 'id,mimeType,size,appProperties' }), 'instagram_file_verify');
+    if (!isWorkspaceOwnedDriveFile(file, asset.driveFileId, workspaceId)) throw Object.assign(new Error('The Google Drive image is not owned by this workspace.'), { code: 'drive_file_scope_mismatch', status: 409 });
+    validateDriveImageMetadata(file, 'image/jpeg');
+    return asset;
+  }
+
+  async function refreshPublicUrl({ assetId, workspaceId }) {
+    const asset = await verifyAsset({ assetId, workspaceId });
+    const url = tokenFor(asset);
+    await assetModel.updateOne({ _id: asset._id, workspace: workspaceId, status: 'ready' }, { $set: { publicUrl: url } });
+    return { asset, url };
+  }
+
   async function list({ workspaceId }) {
     const rows = await assetModel.find({ workspace: workspaceId, status: 'ready' }).sort('-createdAt').lean();
     return { media: rows.map((asset) => ({ ...asset, url: tokenFor(asset) })) };
@@ -115,10 +176,13 @@ export function createGoogleDriveMediaAssetService({ connectionService, assetMod
     if (!asset) throw Object.assign(new Error('Media is no longer available.'), { code: 'media_not_found', status: 404 });
     const connection = await connectionModel.findOne({ _id: asset.googleConnection, workspace: asset.workspace }).select('user').lean();
     if (!connection) throw Object.assign(new Error('Media connection is unavailable.'), { code: 'media_connection_unavailable', status: 404 });
+    const metadata = await withDrive({ workspaceId: asset.workspace, connectionId: asset.googleConnection, userId: connection.user }, (drive) => drive.files.get({ fileId: asset.driveFileId, fields: 'id,mimeType,size,appProperties' }), 'file_metadata');
+    if (!isWorkspaceOwnedDriveFile(metadata, asset.driveFileId, asset.workspace)) throw Object.assign(new Error('Media is no longer available.'), { code: 'media_not_found', status: 404 });
+    const verified = validateDriveImageMetadata(metadata, asset.mimeType);
     const response = await withDrive({ workspaceId: asset.workspace, connectionId: asset.googleConnection, userId: connection.user }, (drive) => drive.files.get({ fileId: asset.driveFileId, alt: 'media' }, { responseType: 'stream' }), 'file_download', true);
     const streamValue = response?.data && typeof response.data.pipe === 'function' ? response.data : response;
     if (!streamValue || typeof streamValue.pipe !== 'function') throw Object.assign(new Error('Google Drive did not return an image stream.'), { code: 'media_stream_invalid', status: 502 });
-    return { stream: streamValue, mimeType: asset.mimeType, size: response?.headers?.['content-length'] || response?.headers?.get?.('content-length') };
+    return { stream: streamValue, mimeType: verified.mimeType, size: verified.size };
   }
 
   async function remove({ id, workspaceId, userId }) {
@@ -129,5 +193,5 @@ export function createGoogleDriveMediaAssetService({ connectionService, assetMod
     return true;
   }
 
-  return { upload, list, stream, remove, verifyToken, tokenFor };
+  return { upload, uploadForWorkspace, list, stream, remove, verifyToken, tokenFor, verifyAsset, refreshPublicUrl };
 }

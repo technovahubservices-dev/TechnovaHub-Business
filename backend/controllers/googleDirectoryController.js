@@ -4,6 +4,7 @@ import GoogleConnection from '../models/GoogleConnection.js';
 import WorkspaceMembership from '../models/WorkspaceMembership.js';
 import Business from '../models/Business.js';
 import { hasLinkedGoogleLocation } from '../middleware/tenantMiddleware.js';
+import { hasRequiredGoogleScopes } from '../services/googleConnectionService.js';
 
 const connectionErrors = {
   busy: [409, 'A Google connection operation is in progress. Try again shortly.'],
@@ -66,7 +67,7 @@ export function createGoogleDirectoryController(connection, profile = googleBusi
     const member = await WorkspaceMembership.exists({ workspace, user: req.user._id, status: 'active' }) || await Business.exists({ _id: workspace, owner: req.user._id });
     if (!member) return res.status(403).json({ error: 'You are not an active member of this workspace.' });
     const rows = await GoogleConnection.find({ workspace }).select('+credentials _id connectedAt reconnectRequired disconnectPending').lean();
-    return res.json({ connections: rows.map((row) => ({ connectionId: String(row._id), status: row.disconnectPending ? 'disconnect_pending' : row.reconnectRequired || !row.credentials ? 'reauthorization_required' : 'connected', connectedAt: row.connectedAt ?? null })) });
+    return res.json({ connections: rows.map((row) => ({ connectionId: String(row._id), status: row.disconnectPending ? 'disconnect_pending' : row.reconnectRequired || !row.credentials || !hasRequiredGoogleScopes(row.credentials.scopes) ? 'reauthorization_required' : 'connected', connectedAt: row.connectedAt ?? null })) });
   }
   function list(resource, maximum, project) {
     return async (req, res) => {

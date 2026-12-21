@@ -25,7 +25,7 @@ const env = {
 };
 const config = readGoogleConfig(env);
 const jwtConfig = { secret: randomBytes(32), expiresIn: 600 };
-const tokenData = () => ({ access_token: 'google-access-value', refresh_token: 'google-refresh-value', expiry_date: Date.now() + 3600_000, scope: GOOGLE_SCOPE });
+const tokenData = () => ({ access_token: 'google-access-value', refresh_token: 'google-refresh-value', expiry_date: Date.now() + 3600_000, scope: `${GOOGLE_SCOPE} ${GOOGLE_DRIVE_SCOPE}` });
 const googleError = (error) => Object.assign(new Error('Provider details'), { response: { data: { error } } });
 const profileError = (status, reason) => Object.assign(new Error('private provider details'), {
   response: { status, data: { error: { details: [{ reason }] } } },
@@ -207,8 +207,9 @@ test('Google OAuth routes and credential lifecycle', async (t) => {
     return fetch(`http://127.0.0.1:${server.address().port}${prefix}${path}`, { method, headers, redirect: 'manual' });
   }
 
-  async function start(user = alice) {
-    const response = await request('/connect', { user });
+  async function start(user = alice, connectionId) {
+    const path = connectionId ? `/connect?connectionId=${encodeURIComponent(connectionId)}` : '/connect';
+    const response = await request(path, { user });
     assert.equal(response.status, 200);
     const setCookie = response.headers.get('set-cookie');
     assert.match(setCookie, /^__Host-technovahub-google=/);
@@ -270,6 +271,23 @@ test('Google OAuth routes and credential lifecycle', async (t) => {
     assert.deepEqual(Object.keys(aliceStatus).sort(), ['connected', 'connectedAt', 'expiresAt', 'status']);
     assert.deepEqual(await status(bob), { connected: false, status: 'disconnected' });
     assert.equal((await request('/connect', { user: alice })).status, 409);
+  });
+
+  await t.test('missing Drive scope is reported and reauthorization updates the same connection', async () => {
+    const connectionId = String(record()._id);
+    record().credentials.scopes = [GOOGLE_SCOPE];
+    assert.deepEqual(await status(), { connected: false, status: 'reauthorization_required' });
+
+    const flow = await start(alice, connectionId);
+    assert.equal(await callback(flow), 'connected');
+    assert.equal(String(record()._id), connectionId);
+    assert.equal(records.size, 2);
+    assert.deepEqual(record().credentials.scopes, [GOOGLE_SCOPE, GOOGLE_DRIVE_SCOPE]);
+    const reconnected = await status();
+    assert.equal(reconnected.connected, true);
+    assert.equal(reconnected.status, 'connected');
+    assert.ok(reconnected.connectedAt);
+    assert.ok(reconnected.expiresAt);
   });
 
   await t.test('directories enforce user association, page size, pagination, and response fields', async () => {

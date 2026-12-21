@@ -1,0 +1,137 @@
+const safeText = (value, fallback = '') => String(value ?? fallback)
+  .replace(/bearer\s+[^\s]+/gi, 'Bearer [redacted]')
+  .replace(/https?:\/\/[^\s]+/gi, '[endpoint]')
+  .slice(0, 240);
+
+export class InstagramGraphError extends Error {
+  constructor(message, details = {}) {
+    super(message);
+    this.name = 'InstagramGraphError';
+    Object.assign(this, details);
+    this.code = this.code || 'instagram_provider_error';
+    this.safeMessage = safeText(message, 'Instagram provider request failed.');
+  }
+}
+
+const providerError = (body, response, fallback) => {
+  const error = body?.error && typeof body.error === 'object' ? body.error : body;
+  const code = error?.code ?? error?.error_subcode ?? 'provider_error';
+  const status = Number(response?.status);
+  const rateLimited = status === 429 || [4, 17, 32, 613].includes(Number(code));
+  const authRequired = status === 401 || Number(code) === 190;
+  return new InstagramGraphError(safeText(error?.message || fallback), {
+    code: 'instagram_provider_error',
+    status: Number.isInteger(status) ? status : 502,
+    providerCode: safeText(code),
+    httpStatus: Number.isInteger(status) ? status : undefined,
+    retryable: rateLimited || status >= 500,
+    rateLimited,
+    authRequired,
+  });
+};
+
+function versionPath(version) {
+  const value = String(version || '').trim().replace(/^v/i, '');
+  if (!/^\d+\.\d+$/.test(value)) throw new Error('A validated Meta Graph API version is required.');
+  return `v${value}`;
+}
+
+function segment(value, name) {
+  const text = String(value ?? '').trim();
+  if (!text || /[/?#]/.test(text)) throw new Error(`${name} is invalid.`);
+  return encodeURIComponent(text);
+}
+
+export function createInstagramGraphService({ config, fetchImpl = globalThis.fetch, timeoutMs = 20_000 } = {}) {
+  if (!config?.enabled) throw new Error('Instagram Unified Login is not configured.');
+  if (typeof fetchImpl !== 'function') throw new Error('Fetch is required for Meta Graph API access.');
+  const base = `https://graph.facebook.com/${versionPath(config.graphApiVersion)}`;
+
+  async function request({ method = 'GET', path, token, query = {}, body, signal }) {
+    const url = new URL(`${base}/${String(path || '').replace(/^\/+/, '')}`);
+    Object.entries(query).forEach(([key, value]) => {
+      if (value !== undefined && value !== null && value !== '') url.searchParams.set(key, String(value));
+    });
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    const abort = () => controller.abort();
+    signal?.addEventListener?.('abort', abort, { once: true });
+    const encodedBody = body
+      ? new URLSearchParams(Object.entries(body).filter(([, value]) => value !== undefined && value !== null).map(([key, value]) => [key, String(value)])).toString()
+      : undefined;
+    try {
+      const response = await fetchImpl(url, {
+        method,
+        headers: { Accept: 'application/json', ...(token ? { Authorization: `Bearer ${token}` } : {}), ...(body ? { 'Content-Type': 'application/x-www-form-urlencoded' } : {}) },
+        ...(encodedBody ? { body: encodedBody } : {}),
+        signal: controller.signal,
+      });
+      const raw = await response.text();
+      let data = null;
+      try { data = raw ? JSON.parse(raw) : null; } catch { data = null; }
+      if (!response.ok) throw providerError(data, response, 'Instagram provider rejected the request.');
+      if (!data || typeof data !== 'object') throw new InstagramGraphError('Instagram provider returned an invalid response.', { status: 502, code: 'provider_invalid_response' });
+      return data;
+    } catch (error) {
+      if (error instanceof InstagramGraphError) throw error;
+      if (error?.name === 'AbortError') throw new InstagramGraphError('Instagram provider request timed out.', { status: 504, code: 'provider_timeout', retryable: true });
+      throw new InstagramGraphError('Unable to reach the Instagram provider.', { status: 502, code: 'provider_unreachable', retryable: true });
+    } finally {
+      clearTimeout(timer);
+      signal?.removeEventListener?.('abort', abort);
+    }
+  }
+
+  async function getMe(token) {
+    return request({ path: 'me', token, query: { fields: 'id,client_business_id' } });
+  }
+
+  async function listAssignedAccounts(token) {
+    const accounts = [];
+    let after;
+    for (let page = 0; page < 10; page += 1) {
+      const data = await request({ path: 'me/assigned_instagram_accounts', token, query: { fields: 'id,username,account_type', limit: 100, after } });
+      if (Array.isArray(data.data)) accounts.push(...data.data);
+      after = data.paging?.cursors?.after;
+      if (!after || !Array.isArray(data.data) || data.data.length === 0) break;
+    }
+    return accounts.filter((account) => account?.id).map((account) => ({
+      id: String(account.id),
+      username: typeof account.username === 'string' ? account.username : '',
+      accountType: typeof account.account_type === 'string' ? account.account_type : 'UNKNOWN',
+    }));
+  }
+
+  async function getAccount(token, accountId) {
+    const data = await request({ path: segment(accountId, 'Instagram account ID'), token, query: { fields: 'id,username,account_type' } });
+    if (!data.id) throw new InstagramGraphError('Instagram did not return an account ID.', { status: 502, code: 'account_invalid_response' });
+    return { id: String(data.id), username: typeof data.username === 'string' ? data.username : '', accountType: typeof data.account_type === 'string' ? data.account_type : 'UNKNOWN' };
+  }
+
+  async function createMediaContainer(token, accountId, { imageUrl, caption }) {
+    const data = await request({ method: 'POST', path: `${segment(accountId, 'Instagram account ID')}/media`, token, body: { image_url: imageUrl, ...(caption ? { caption } : {}) } });
+    if (!data.id) throw new InstagramGraphError('Instagram did not return a media container ID.', { status: 502, code: 'container_invalid_response' });
+    return { id: String(data.id) };
+  }
+
+  async function containerStatus(token, containerId) {
+    const data = await request({ path: segment(containerId, 'Media container ID'), token, query: { fields: 'status_code' } });
+    return typeof data.status_code === 'string' ? data.status_code : '';
+  }
+
+  async function publishContainer(token, accountId, containerId) {
+    const data = await request({ method: 'POST', path: `${segment(accountId, 'Instagram account ID')}/media_publish`, token, body: { creation_id: containerId } });
+    if (!data.id) throw new InstagramGraphError('Instagram did not return a published media ID.', { status: 502, code: 'publication_invalid_response' });
+    return { id: String(data.id) };
+  }
+
+  async function publishingLimit(token, accountId) {
+    return request({ path: `${segment(accountId, 'Instagram account ID')}/content_publishing_limit`, token });
+  }
+
+  async function revoke(token) {
+    return request({ method: 'DELETE', path: 'me/permissions', token });
+  }
+
+  return { request, getMe, listAssignedAccounts, getAccount, createMediaContainer, containerStatus, publishContainer, publishingLimit, revoke, baseUrl: base };
+}

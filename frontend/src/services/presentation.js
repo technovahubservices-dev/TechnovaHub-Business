@@ -1,7 +1,7 @@
 const googleStatuses = {
   connected: ['Connected', 'success', 'The API confirms your Google account is connected.'],
   disconnected: ['Disconnected', 'neutral', 'Connect your Google account to authorize Business Profile access.'],
-  reauthorization_required: ['Reconnect required', 'warning', 'Google access expired or was revoked. Connect again to restore access.'],
+  reauthorization_required: ['Reconnect required', 'warning', 'Google access is missing or expired, including Google Drive image access. Reconnect to restore it.'],
   disconnect_pending: ['Disconnect pending', 'warning', 'Google has yet to confirm revocation. Retry disconnect to complete it.'],
   unavailable: ['Setup required', 'warning', 'Google OAuth is unavailable on this backend.'],
   endpoint_missing: ['API unavailable', 'warning', 'The running backend does not expose the Google connection endpoint.'],
