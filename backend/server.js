@@ -183,10 +183,10 @@ async function start() {
   app.use('/api/ai-settings', createAISettingsRoutes(jwtConfig));
   app.use('/api/google-post-automation', createGooglePostAutomationRoutes(jwtConfig));
   app.use('/api/google-post-generation', createGooglePostGenerationRoutes(jwtConfig, createGeminiService(aiConfig), googleConfig));
-  app.use('/api/google-post-scheduling', createGooglePostSchedulingRoutes(jwtConfig, googleConfig));
+  app.use('/api/google-post-scheduling', createGooglePostSchedulingRoutes(jwtConfig, googleConfig, metaConfig));
   app.use('/api/google-post-one-time-schedules', createGooglePostOneTimeScheduleRoutes(jwtConfig));
   app.use('/api/google-post-media', createGoogleDriveMediaRoutes(jwtConfig, googleConfig));
-  app.use('/api/google', createGoogleRoutes(jwtConfig, googleConfig));
+  app.use('/api/google', createGoogleRoutes(jwtConfig, googleConfig, undefined, undefined, undefined, undefined, undefined, undefined, metaConfig));
   app.use('/api/instagram', createInstagramRoutes(jwtConfig, metaConfig, googleConfig));
 
   app.use((_req, res) => {

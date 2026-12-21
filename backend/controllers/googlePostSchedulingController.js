@@ -11,7 +11,7 @@ import { publishGooglePostOperation } from '../services/googlePostPublishingServ
 const scope = (req) => ({ workspace: req.tenant.businessId, connectionId: req.body?.connectionId || req.query.connectionId, accountId: req.body?.accountId || req.query.accountId, locationId: req.body?.locationId || req.query.locationId });
 const key = (s, d) => createHash('sha256').update(`${s.workspace}:${s.connectionId}:${s.accountId}:${s.locationId}:${d}`).digest('hex');
 
-export function createGooglePostSchedulingController({ connectionService, scheduleAction = createScheduledAction } = {}) {
+export function createGooglePostSchedulingController({ connectionService, crossPublisher = null, scheduleAction = createScheduledAction } = {}) {
   return {
     schedule: async (req, res, next) => {
       try {
@@ -38,23 +38,44 @@ export function createGooglePostSchedulingController({ connectionService, schedu
         // scheduler uses scheduleGeneratedDraft directly and remains
         // consent-gated for automatic drafts.
         if (draft.approvalStatus !== 'APPROVED') return res.status(409).json({ error: 'Approve this draft before scheduling it.', code: 'draft_not_approved' });
+        const cross = draft.instagramCrossPublish?.enabled === true ? draft.instagramCrossPublish : null;
+        if (cross && manualSchedule) return res.status(409).json({ error: 'Instagram cross-publishing requires Automatic Publishing with valid consent.', code: 'instagram_cross_publish_requires_automatic' });
+        let instagramPublication;
+        if (cross) {
+          if (!crossPublisher?.prepare) return res.status(503).json({ error: 'Instagram cross-publishing is not configured.', code: 'instagram_cross_publish_unavailable' });
+          try {
+            const prepared = await crossPublisher.prepare({
+              workspaceId: s.workspace,
+              userId: req.user._id,
+              instagramConnectionId: cross.connection,
+              googleConnectionId: s.connectionId,
+              mediaAssetId: cross.mediaAsset,
+              caption: draft.content,
+              scheduledAt: at,
+              draftId: draft._id,
+            });
+            instagramPublication = prepared.publication;
+          } catch (error) {
+            return res.status(Number(error?.status) || 409).json({ error: error?.message || 'Instagram cross-publishing could not be prepared.', code: error?.code || 'instagram_cross_publish_failed' });
+          }
+        }
         const idempotencyKey = key(s, draft._id);
         const existing = await GooglePostPublicationOperation.findOne({ idempotencyKey }).lean();
-        if (existing) return res.status(200).json({ operation: existing, deduplicated: true });
+        if (existing) return res.status(200).json({ operation: existing, deduplicated: true, ...(instagramPublication ? { instagramPublication } : {}) });
         let operation;
         try {
           operation = await GooglePostPublicationOperation.create({ workspace: s.workspace, googleConnection: s.connectionId, accountId: s.accountId, locationId: s.locationId, draft: draft._id, idempotencyKey, scheduledAt: at, status: 'SCHEDULED', version: 1, operationType: manualSchedule ? 'MANUAL_CREATE' : 'CREATE' });
         } catch (error) {
           if (error?.code !== 11000) throw error;
           const duplicate = await GooglePostPublicationOperation.findOne({ idempotencyKey, workspace: s.workspace, googleConnection: s.connectionId, accountId: s.accountId, locationId: s.locationId }).lean();
-          if (duplicate) return res.status(200).json({ operation: duplicate, deduplicated: true });
+          if (duplicate) return res.status(200).json({ operation: duplicate, deduplicated: true, ...(instagramPublication ? { instagramPublication } : {}) });
           throw error;
         }
         if (manualSchedule) return res.status(201).json({ operation, manualAuthorizationRequired: true });
         try {
           const action = await scheduleAction({ workspace: s.workspace, createdBy: req.user._id, actionType: 'GOOGLE_POST_PUBLICATION', resourceType: 'GooglePostPublicationOperation', resourceId: String(operation._id), operationVersion: operation.version, scheduledAt: at, timezone: settings.timezone });
           const updated = await GooglePostPublicationOperation.findOneAndUpdate({ _id: operation._id, version: operation.version, status: 'SCHEDULED' }, { $set: { status: 'QUEUED', queueJobId: action.queueJobId } }, { new: true }).lean();
-          return res.status(201).json({ operation: updated });
+          return res.status(201).json({ operation: updated, ...(instagramPublication ? { instagramPublication } : {}) });
         } catch (error) {
           await GooglePostPublicationOperation.updateOne({ _id: operation._id, version: operation.version }, { $set: { status: 'BLOCKED', errorReason: 'queue_enqueue_failed' } }).catch(() => {});
           return next(error);

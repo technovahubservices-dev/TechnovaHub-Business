@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { ArrowLeft, CalendarClock, ImagePlus, X } from 'lucide-react';
 import { Link, useNavigate } from 'react-router-dom';
 import { useDrafts, useGoogle } from '../hooks/contexts';
-import { apiMessage, googlePostAutomationApi, mediaApi } from '../services/api';
+import { apiMessage, googlePostAutomationApi, instagramApi, mediaApi } from '../services/api';
 import { googleId, googlePosts, postActions, postTypes, targetComplete } from '../services/googlePosts';
 import PostConfirmation from './PostConfirmation';
 import PostTargetFields from './PostTargetFields';
@@ -30,6 +30,10 @@ function initialize(draft, post, day) {
     allDay: Boolean(event?.start && event.start.length === 10), couponCode: offer?.couponCode ?? '',
     redeemOnlineUrl: offer?.redeemOnlineUrl ?? '', termsConditions: offer?.termsConditions ?? '',
     planned: asLocalInput(draft?.scheduledAt) || (day ? `${day}T09:00` : ''),
+    alsoPublishToInstagram: Boolean(draft?.instagramCrossPublish?.enabled),
+    instagramConnectionId: draft?.instagramCrossPublish?.connection ? String(draft.instagramCrossPublish.connection) : '',
+    instagramMediaAssetId: draft?.instagramCrossPublish?.mediaAsset ? String(draft.instagramCrossPublish.mediaAsset) : '',
+    instagramIdempotencyKey: '',
   };
 }
 
@@ -52,6 +56,8 @@ export default function GooglePostComposer({ draft, post, day, target, setTarget
   const [uploadProgress, setUploadProgress] = useState(0);
   const [uploadedImageUrl, setUploadedImageUrl] = useState('');
   const [uploadedMediaId, setUploadedMediaId] = useState('');
+  const [uploadedMediaMimeType, setUploadedMediaMimeType] = useState('');
+  const [instagramState, setInstagramState] = useState({ loading: !post, error: '', connections: [] });
   const uploadSequence = useRef(0);
   const previewUrls = useRef(new Set());
   const [linked, setLinked] = useState('');
@@ -62,11 +68,26 @@ export default function GooglePostComposer({ draft, post, day, target, setTarget
   const preview = uploadedImageUrl || form.image || media.find(imageUrl) || '';
   const isOffer = form.topicType === 'OFFER';
   const hasEvent = form.topicType !== 'STANDARD';
+  const instagramConnections = instagramState.connections.filter((item) => item.status === 'CONNECTED');
+  const selectedInstagramConnection = instagramConnections.find((item) => item.connectionId === form.instagramConnectionId) || instagramConnections[0];
 
   useEffect(() => () => {
     previewUrls.current.forEach((url) => URL.revokeObjectURL(url));
     previewUrls.current.clear();
   }, []);
+
+  useEffect(() => {
+    if (post) return undefined;
+    let active = true;
+    instagramApi.status().then((value) => {
+      if (!active) return;
+      const connections = Array.isArray(value?.connections) ? value.connections : [];
+      setInstagramState({ loading: false, error: '', connections });
+      const first = connections.find((item) => item.status === 'CONNECTED');
+      if (first) setForm((current) => current.instagramConnectionId ? current : ({ ...current, instagramConnectionId: first.connectionId }));
+    }).catch((failure) => { if (active) setInstagramState({ loading: false, error: apiMessage(failure, 'Unable to load Instagram connection status.'), connections: [] }); });
+    return () => { active = false; };
+  }, [post]);
 
   function change(field) {
     return (event) => setForm((current) => ({ ...current, [field]: event.target.value }));
@@ -88,6 +109,25 @@ export default function GooglePostComposer({ draft, post, day, target, setTarget
     };
   }
 
+  function instagramCrossValues() {
+    return form.alsoPublishToInstagram ? {
+      alsoPublishToInstagram: true,
+      instagramConnectionId: form.instagramConnectionId || selectedInstagramConnection?.connectionId || '',
+      instagramMediaAssetId: uploadedMediaId || form.instagramMediaAssetId || '',
+      instagramIdempotencyKey: form.instagramIdempotencyKey || undefined,
+    } : {};
+  }
+
+  function instagramCrossError() {
+    if (!form.alsoPublishToInstagram) return '';
+    if (instagramState.loading) return 'Wait for Instagram connection status to load.';
+    if (instagramState.error || !selectedInstagramConnection) return 'Connect an Instagram account before cross-publishing.';
+    if (!selectedConnectionId || !connection?.connected) return 'Connect or select Google Drive before cross-publishing.';
+    if (!(uploadedMediaId || form.instagramMediaAssetId)) return 'Upload a JPEG image to Google Drive before cross-publishing.';
+    if (uploadedMediaMimeType && uploadedMediaMimeType !== 'image/jpeg') return 'Instagram cross-publishing requires a JPEG image no larger than 5 MB.';
+    return '';
+  }
+
   function chooseImage(event) {
     setError(null);
     const file = event.target.files[0];
@@ -97,13 +137,17 @@ export default function GooglePostComposer({ draft, post, day, target, setTarget
       setError({ text: 'Choose a JPG, PNG or WebP image no larger than 5 MB.' });
       return;
     }
+    if (form.alsoPublishToInstagram && file.type !== 'image/jpeg') {
+      setError({ text: 'Instagram cross-publishing requires a JPEG image no larger than 5 MB.' });
+      return;
+    }
     const sequence = ++uploadSequence.current;
     if (form.image?.startsWith('blob:')) URL.revokeObjectURL(form.image);
     const previousUploadedUrl = uploadedImageUrl;
     const previousUploadedId = uploadedMediaId;
     if (previousUploadedId) mediaApi.remove(previousUploadedId).catch(() => {});
     if (previousUploadedUrl) setForm((current) => ({ ...current, media: current.media.split(/\r?\n/).filter((value) => value.trim() !== previousUploadedUrl).join('\n') }));
-    setUploadedImageUrl(''); setUploadedMediaId('');
+    setUploadedImageUrl(''); setUploadedMediaId(''); setUploadedMediaMimeType(''); setForm((current) => ({ ...current, instagramMediaAssetId: '' }));
     const previewUrl = URL.createObjectURL(file);
     previewUrls.current.add(previewUrl);
     setForm((current) => ({ ...current, image: previewUrl }));
@@ -112,7 +156,7 @@ export default function GooglePostComposer({ draft, post, day, target, setTarget
     setReading(true);
     if (!complete || !selectedConnectionId) { setForm((current) => ({ ...current, image: '' })); URL.revokeObjectURL(previewUrl); setError({ text: 'Select a connected Google location before uploading an image.' }); setUploading(false); setReading(false); return; }
     mediaApi.upload(file, (progress) => { if (uploadSequence.current === sequence && progress.total) setUploadProgress(Math.round(progress.loaded * 100 / progress.total)); }, { businessId: target.business.id, connectionId: selectedConnectionId, accountId: target.account.id, locationId: target.location.id })
-      .then(({ media: uploadedMedia }) => { if (uploadSequence.current !== sequence) return; URL.revokeObjectURL(previewUrl); previewUrls.current.delete(previewUrl); setUploadedImageUrl(uploadedMedia.url); setUploadedMediaId(uploadedMedia._id || ''); setForm((current) => ({ ...current, media: [current.media, uploadedMedia.url].filter(Boolean).join('\n'), image: '' })); setError(null); })
+      .then(({ media: uploadedMedia }) => { if (uploadSequence.current !== sequence) return; URL.revokeObjectURL(previewUrl); previewUrls.current.delete(previewUrl); setUploadedImageUrl(uploadedMedia.url); setUploadedMediaId(uploadedMedia._id || uploadedMedia.id || ''); setUploadedMediaMimeType(uploadedMedia.mimeType || file.type); setForm((current) => ({ ...current, media: [current.media, uploadedMedia.url].filter(Boolean).join('\n'), image: '', instagramMediaAssetId: uploadedMedia._id || uploadedMedia.id || '' })); setError(null); })
       .catch((failure) => { if (uploadSequence.current === sequence) { setForm((current) => ({ ...current, image: '' })); setError({ text: apiMessage(failure, 'Unable to upload the image.') }); } })
       .finally(() => { if (uploadSequence.current === sequence) { setUploading(false); setReading(false); setUploadProgress(0); } });
   }
@@ -126,11 +170,11 @@ export default function GooglePostComposer({ draft, post, day, target, setTarget
       previewUrls.current.delete(blobPreview);
     }
     if (uploadedMediaId) mediaApi.remove(uploadedMediaId).catch(() => {});
-    setUploadedImageUrl(''); setUploadedMediaId('');
+    setUploadedImageUrl(''); setUploadedMediaId(''); setUploadedMediaMimeType('');
     setUploading(false);
     setReading(false);
     setUploadProgress(0);
-    setForm((current) => ({ ...current, image: '', media: urlToRemove ? current.media.split(/\r?\n/).filter((value) => value.trim() !== urlToRemove).join('\n') : current.media }));
+    setForm((current) => ({ ...current, image: '', instagramMediaAssetId: '', media: urlToRemove ? current.media.split(/\r?\n/).filter((value) => value.trim() !== urlToRemove).join('\n') : current.media }));
   }
 
   async function saveDraft(planned) {
@@ -166,10 +210,12 @@ export default function GooglePostComposer({ draft, post, day, target, setTarget
       if (Number.isFinite(plannedAt.getTime()) && plannedAt > new Date()) return fail('This post has a future date. Use “Schedule for publishing” instead of immediate publish.');
     }
     if (form.image && !media.length) return fail('Upload the selected image or remove it before publishing.');
+    const crossError = instagramCrossError();
+    if (crossError) return fail(crossError);
     if (!hasEvent && !form.content.trim() && !media.length) return fail('Add a description or image to the update.');
     if (hasEvent && (!form.eventTitle.trim() || !form.start || !form.end)) return fail('Enter the event or offer title and its start and end dates.');
     if (!isOffer && form.action && form.action !== 'CALL' && !form.actionUrl.trim()) return fail('Enter a URL for this call to action.');
-    const values = contentValues();
+    const values = { ...contentValues(), ...instagramCrossValues() };
     if (post && !mediaChanged) delete values.media;
     setConfirmation({ values, target });
   }
@@ -181,6 +227,8 @@ export default function GooglePostComposer({ draft, post, day, target, setTarget
     if (uploading) return setError({ text: 'Wait for the image upload to finish before scheduling.' });
     const plannedAt = new Date(form.planned);
     if (!form.planned || !Number.isFinite(plannedAt.getTime()) || plannedAt <= new Date()) return setError({ text: 'Choose a future date and time for publishing.' });
+    const crossError = instagramCrossError();
+    if (crossError) return setError({ text: crossError, code: 'instagram_cross_publish_invalid' });
     if (media.length > 10 || media.some((value) => !imageUrl(value))) return setError({ text: 'Enter up to 10 public HTTPS image URLs, one per line.' });
     if (!hasEvent && !form.content.trim() && !media.length) return setError({ text: 'Add a description or image before scheduling.' });
     if (hasEvent && (!form.eventTitle.trim() || !form.start || !form.end)) return setError({ text: 'Enter the event or offer title and its start and end dates.' });
@@ -194,7 +242,7 @@ export default function GooglePostComposer({ draft, post, day, target, setTarget
       if (settings?.automaticPostsEnabled !== true || settings?.postMode !== 'AUTOMATIC' || settings?.consentStatus !== 'GRANTED' || settings?.consentVersion !== 'v1' || !consentAt || !Number.isFinite(consentAt.getTime()) || consentAt > new Date() || settings?.consentRevokedAt) throw Object.assign(new Error('Enable Automatic Publishing and record valid consent before scheduling a Google post.'), { response: { data: { code: 'automatic_consent_required' } } });
       const accountId = googleId(target.account);
       const locationId = googleId(target.location);
-      const payload = { businessId: target.business.id, connectionId: selectedConnectionId, accountId, locationId, title, content: form.content, topicType: form.topicType, media, suggestedCta: form.action || null, callToAction: form.action ? { actionType: form.action, ...(form.action !== 'CALL' ? { url: form.actionUrl } : {}) } : null, ...(hasEvent ? { event: { title: form.eventTitle, start: form.start, end: form.end } } : {}), ...(isOffer ? { offer: { couponCode: form.couponCode, redeemOnlineUrl: form.redeemOnlineUrl, termsConditions: form.termsConditions } } : {}), scheduledAt: form.planned, scheduledTimezone: 'Asia/Kolkata' };
+      const payload = { businessId: target.business.id, connectionId: selectedConnectionId, accountId, locationId, title, content: form.content, topicType: form.topicType, media, suggestedCta: form.action || null, ...instagramCrossValues(), callToAction: form.action ? { actionType: form.action, ...(form.action !== 'CALL' ? { url: form.actionUrl } : {}) } : null, ...(hasEvent ? { event: { title: form.eventTitle, start: form.start, end: form.end } } : {}), ...(isOffer ? { offer: { couponCode: form.couponCode, redeemOnlineUrl: form.redeemOnlineUrl, termsConditions: form.termsConditions } } : {}), scheduledAt: form.planned, scheduledTimezone: 'Asia/Kolkata' };
       const created = draft?._id
         ? await googlePostAutomationApi.updateDraft(draft._id, payload)
         : await googlePostAutomationApi.createDraft(payload);
@@ -202,7 +250,7 @@ export default function GooglePostComposer({ draft, post, day, target, setTarget
       await googlePostAutomationApi.approveDraft(serverDraft._id, payload);
       const scheduled = await googlePostAutomationApi.schedule(serverDraft._id, { ...payload, scheduledAt: new Date(serverDraft.scheduledAt).toISOString() });
       if (scheduled.manualAuthorizationRequired) throw Object.assign(new Error('Automatic Publishing with valid consent is required for scheduled Google posts.'), { response: { data: { code: 'automatic_consent_required' } } });
-      onSaved({ state: 'SCHEDULED', operation: scheduled.operation }, true);
+      onSaved({ state: 'SCHEDULED', operation: scheduled.operation }, true, scheduled.instagramPublication);
     } catch (failure) {
       setError({ text: apiMessage(failure, 'Unable to schedule this Google post.') });
     } finally { setBusy(''); }
@@ -214,17 +262,25 @@ export default function GooglePostComposer({ draft, post, day, target, setTarget
     setError(null);
     const values = { ...confirmation.values, confirmed: true };
     try {
-      const saved = post ? await googlePosts.update(confirmation.target, post.id, values, selectedConnectionId) : await googlePosts.create(confirmation.target, values, selectedConnectionId);
+      const result = post
+        ? { post: await googlePosts.update(confirmation.target, post.id, values, selectedConnectionId) }
+        : form.alsoPublishToInstagram
+          ? await googlePosts.createResult(confirmation.target, values, selectedConnectionId)
+          : { post: await googlePosts.create(confirmation.target, values, selectedConnectionId) };
+      const saved = result.post;
       let draftKept = Boolean(draft && saved.state === 'REJECTED');
       if (draft && !draftKept) {
         try { remove(draft.id); } catch { draftKept = true; }
       }
-      onSaved(saved, draftKept);
+      onSaved(saved, draftKept, result.instagramPublication);
     } catch (failure) {
       const code = failure.response?.data?.code;
       const uncertain = code === 'mutation_unconfirmed' || !failure.response;
       setUnconfirmed(uncertain);
-      setError({ text: uncertain ? 'Google did not confirm the change. Check the Google posts list before retrying.' : apiMessage(failure, 'Unable to save this Google post.'), code });
+      const instagramPublication = failure.response?.data?.instagramPublication;
+      setError({ text: instagramPublication
+        ? `Google failed, but Instagram remains ${String(instagramPublication.status || 'queued').toLowerCase()} independently.`
+        : uncertain ? 'Google did not confirm the change. Check the Google posts list before retrying.' : apiMessage(failure, 'Unable to save this Google post.'), code });
     } finally { setConfirmation(null); setBusy(''); }
   }
 
@@ -259,7 +315,16 @@ export default function GooglePostComposer({ draft, post, day, target, setTarget
             <Field id="post-action" label="Call to action"><select id="post-action" value={form.action} onChange={change('action')}><option value="">None</option>{Object.entries(postActions).map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></Field>
             {form.action && form.action !== 'CALL' && <Field id="action-url" label="Button link" type="url" value={form.actionUrl} onChange={change('actionUrl')} />}
           </>}
-          <Field id="media-urls" label="Public image URLs (optional)" hint="Enter one public HTTPS image URL per line."><textarea id="media-urls" rows={3} value={form.media} onChange={(event) => { change('media')(event); setMediaChanged(true); }} /></Field>
+          <Field id="media-urls" label="Public image URLs (optional)" hint="Enter one public HTTPS image URL per line."><textarea id="media-urls" rows={3} value={form.media} onChange={(event) => { change('media')(event); setMediaChanged(true); setUploadedMediaId(''); setUploadedMediaMimeType(''); setForm((current) => ({ ...current, instagramMediaAssetId: '' })); }} /></Field>
+          {!post && <>
+            <label className="post-checkbox"><input type="checkbox" checked={form.alsoPublishToInstagram} onChange={(event) => setForm((current) => ({ ...current, alsoPublishToInstagram: event.target.checked, instagramIdempotencyKey: event.target.checked ? (current.instagramIdempotencyKey || globalThis.crypto?.randomUUID?.() || `${Date.now()}-${Math.random()}`) : '' }))} /> Also publish to Instagram</label>
+            {form.alsoPublishToInstagram && <>
+              {instagramConnections.length > 1 && <Field id="instagram-connection" label="Instagram account"><select id="instagram-connection" value={form.instagramConnectionId || selectedInstagramConnection?.connectionId || ''} onChange={change('instagramConnectionId')}><option value="">Select an Instagram account</option>{instagramConnections.map((item) => <option key={item.connectionId} value={item.connectionId}>@{item.instagramUsername || item.instagramAccountId || 'connected account'}</option>)}</select></Field>}
+              <p className="detail-text">Cross-publishing uses the uploaded JPEG stored in the selected Google Drive connection. Google-only posts can still use PNG, WebP, or public image URLs.</p>
+              {instagramState.error && <Notice tone="error">{instagramState.error} <Link className="text-link" to="/instagram">Manage Instagram</Link></Notice>}
+              {!instagramState.loading && !instagramState.error && !selectedInstagramConnection && <Notice tone="warning">Connect Instagram before using cross-publishing. <Link className="text-link" to="/instagram">Manage Instagram</Link></Notice>}
+            </>}
+          </>}
           {!post && <>
           <label className="upload-control" htmlFor="post-image"><ImagePlus size={19} />{uploading ? `Uploading image… ${uploadProgress}%` : reading ? 'Reading image…' : 'Choose and upload an image'}<input id="post-image" type="file" accept={imageTypes.join(',')} onChange={chooseImage} disabled={reading || uploading} /></label>
           <Field id="post-date" label="Schedule date and time (Asia/Kolkata)" type="datetime-local" value={form.planned} onChange={change('planned')} />
@@ -291,6 +356,7 @@ export default function GooglePostComposer({ draft, post, day, target, setTarget
         {confirmation.values.offer.termsConditions && <p>{confirmation.values.offer.termsConditions}</p>}
       </>}
       {confirmation.values.media?.length > 0 && <div className="post-confirm-images">{confirmation.values.media.map((source, index) => <img key={`${source}-${index}`} src={source} alt={`Post image ${index + 1}`} referrerPolicy="no-referrer" />)}</div>}
+      {confirmation.values.alsoPublishToInstagram && <p>Also publish to Instagram: <strong>@{selectedInstagramConnection?.instagramUsername || 'connected account'}</strong></p>}
       <p>Google reviews posts before they appear on Search and Maps.</p>
     </PostConfirmation>}
   </>;

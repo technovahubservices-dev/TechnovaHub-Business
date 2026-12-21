@@ -196,10 +196,11 @@ export default function PostsPage() {
     navigate('/posts?view=google');
   }
 
-  function saved(post, draftKept) {
+  function saved(post, draftKept, instagramPublication) {
     const [status] = postState(post.state);
     const message = post.state === 'REJECTED' ? 'Google rejected the post. Review its content before submitting changes.' : 'Google accepted the request. Current status: ' + status + '.';
-    setFeedback(message + (draftKept ? ' The draft is still saved in this browser.' : ''));
+    const instagramMessage = instagramPublication ? ` Instagram is ${String(instagramPublication.status || 'queued').toLowerCase()} independently; check Instagram history for its final result.` : '';
+    setFeedback(message + instagramMessage + (draftKept ? ' The draft is still saved in this browser.' : ''));
     showGooglePosts();
   }
 

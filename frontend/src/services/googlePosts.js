@@ -38,6 +38,7 @@ export const googlePosts = {
   relink: (target, connectionId) => api.post(`${locationRoute(target)}/relink`, {}, { params: { connectionId }, timeout }),
   list: async (target, pageToken, signal, connectionId) => (await api.get(postRoute(target), { params: { pageToken, connectionId }, signal, timeout })).data,
   create: async (target, values, connectionId) => (await api.post(postRoute(target), values, { params: { connectionId }, timeout })).data.post,
+  createResult: async (target, values, connectionId) => (await api.post(postRoute(target), values, { params: { connectionId }, timeout })).data,
   update: async (target, postId, values, connectionId) => (await api.patch(postRoute(target, postId), values, { params: { connectionId }, timeout })).data.post,
   remove: (target, postId, connectionId) => api.delete(postRoute(target, postId), { params: { connectionId }, timeout, data: { confirmed: true } }),
 };

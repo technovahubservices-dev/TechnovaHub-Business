@@ -17,18 +17,26 @@ import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { unlink } from 'node:fs/promises';
+import { createInstagramConnectionService } from '../services/instagramConnectionService.js';
+import { createInstagramDriveMediaService } from '../services/instagramDriveMediaService.js';
+import { createGoogleInstagramCrossPublishService } from '../services/googleInstagramCrossPublishService.js';
 
 function disabled(_req, res) {
   return res.status(503).json({ error: 'Google OAuth is not configured.' });
 }
 
-export default function createGoogleRoutes(jwtConfig, googleConfig, googleClient, profileClient, postsClient, reviewsClient, photosClient, analyticsClient) {
+export default function createGoogleRoutes(jwtConfig, googleConfig, googleClient, profileClient, postsClient, reviewsClient, photosClient, analyticsClient, metaConfig) {
   const router = Router();
   const authenticate = requireAuth(jwtConfig);
   const connection = googleConfig && createGoogleConnectionService(googleConfig, googleClient);
   const controller = connection && createGoogleController(googleConfig, connection);
   const directory = connection && createGoogleDirectoryController(connection, profileClient);
-  const posts = connection && createGooglePostsController(connection, profileClient, postsClient);
+  const instagramConnection = metaConfig?.enabled ? createInstagramConnectionService({ config: metaConfig }) : null;
+  const instagramDriveMedia = connection && createInstagramDriveMediaService({ connectionService: connection });
+  const crossPublisher = instagramConnection && instagramDriveMedia
+    ? createGoogleInstagramCrossPublishService({ driveMediaService: instagramDriveMedia })
+    : null;
+  const posts = connection && createGooglePostsController(connection, profileClient, postsClient, crossPublisher);
   const reviews = connection && createGoogleReviewsController(connection, reviewsClient);
   const reviewSync = connection && createGoogleReviewSyncController(connection, reviewsClient);
   const reviewSyncOne = connection && createGoogleReviewSyncOneController(connection, reviewsClient);

@@ -7,6 +7,19 @@ test('server draft API exposes load and update operations', async () => {
   assert.match(source, /getDraft: async/); assert.match(source, /updateDraft: async/); assert.match(source, /google-post-generation\/drafts/);
 });
 
+test('Google Post composer keeps Instagram cross-publishing optional and Drive-backed', async () => {
+  const source = await readFile(new URL('../src/components/GooglePostComposer.jsx', import.meta.url), 'utf8');
+  const posts = await readFile(new URL('../src/services/googlePosts.js', import.meta.url), 'utf8');
+  const page = await readFile(new URL('../src/pages/PostsPage.jsx', import.meta.url), 'utf8');
+  assert.match(source, /Also publish to Instagram/);
+  assert.match(source, /alsoPublishToInstagram: false|alsoPublishToInstagram: Boolean/);
+  assert.match(source, /instagramCrossError/);
+  assert.match(source, /instagramMediaAssetId/);
+  assert.match(source, /image\/jpeg/);
+  assert.match(page, /Instagram is .* independently/);
+  assert.match(posts, /createResult: async/);
+});
+
 test('Google Post draft payload preserves supported types and metadata fields', () => {
   const draft = { topicType: 'OFFER', media: ['https://example.test/image.jpg'], suggestedCta: 'LEARN_MORE', scheduledAt: '2027-01-10T10:00:00.000Z', scheduledTimezone: 'America/New_York', approvalStatus: 'PENDING' };
   assert.ok(['STANDARD', 'EVENT', 'OFFER'].includes(draft.topicType));
