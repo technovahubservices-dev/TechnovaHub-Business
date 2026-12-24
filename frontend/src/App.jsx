@@ -24,6 +24,7 @@ import ManagementPage from './pages/ManagementPage';
 import SeoReportsPage from './pages/SeoReportsPage';
 import AttributesPage from './pages/AttributesSyncPage';
 import ChecklistPage from './pages/ChecklistPage';
+import OAuthConsentPage from './pages/OAuthConsentPage';
 import RestaurantRetailPage from './pages/RestaurantRetailPageV2';
 import './App.css';
 
@@ -66,6 +67,7 @@ function MissingPage() {
 
 export default function App() {
   return <BrowserRouter><AuthProvider><Routes>
+    <Route path="oauth/consent" element={<OAuthConsentPage />} />
     <Route element={<PublicOnly />}><Route path="login" element={<AuthPage key="login" />} /><Route path="register" element={<AuthPage key="register" registration />} /></Route>
     <Route element={<ProtectedWorkspace />}>
       <Route index element={<RedirectTo pathname="/dashboard" />} />

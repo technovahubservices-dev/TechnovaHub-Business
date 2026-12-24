@@ -4,6 +4,7 @@ import { fileURLToPath } from 'node:url';
 import cors from 'cors';
 import dotenv from 'dotenv';
 import express from 'express';
+import cookieParser from 'cookie-parser';
 import { rateLimit } from 'express-rate-limit';
 import helmet from 'helmet';
 import { BRANDING } from './config/branding.js';
@@ -13,6 +14,7 @@ import { readMetaConfig } from './config/meta.js';
 import { readAiConfig } from './config/ai.js';
 import { createGeminiService } from './services/geminiService.js';
 import { readJwtConfig } from './config/jwt.js';
+import { readMcpOAuthConfig } from './config/mcpOAuth.js';
 import Business from './models/Business.js';
 import SeoAuditSchedule from './models/SeoAuditSchedule.js';
 import GoogleConnection from './models/GoogleConnection.js';
@@ -42,6 +44,13 @@ import createGooglePostGenerationRoutes from './routes/googlePostGenerationRoute
 import createGooglePostSchedulingRoutes from './routes/googlePostSchedulingRoutes.js';
 import createGooglePostOneTimeScheduleRoutes from './routes/googlePostOneTimeScheduleRoutes.js';
 import createGoogleDriveMediaRoutes from './routes/googleDriveMediaRoutes.js';
+import createOAuthRoutes from './routes/oauthRoutes.js';
+import createMcpRoutes from './routes/mcpRoutes.js';
+import { createOAuthService } from './services/oauthService.js';
+import OAuthClient from './models/OAuthClient.js';
+import OAuthAuthorizationCode from './models/OAuthAuthorizationCode.js';
+import OAuthAccessToken from './models/OAuthAccessToken.js';
+import OAuthRefreshToken from './models/OAuthRefreshToken.js';
 import { ensureGooglePostGenerationIndexes } from './services/googlePostGenerationService.js';
 import createInstagramRoutes from './routes/instagramRoutes.js';
 import InstagramConnection from './models/InstagramConnection.js';
@@ -76,7 +85,7 @@ function readConfig() {
     throw new Error('CLIENT_URL must be a single HTTP or HTTPS origin, such as http://localhost:5173.');
   }
 
-  return { mongoUri, port, clientOrigin: clientUrl.origin, jwtConfig: readJwtConfig(), googleConfig: readGoogleConfig(), metaConfig: readMetaConfig(), aiConfig: readAiConfig() };
+  return { mongoUri, port, clientOrigin: clientUrl.origin, jwtConfig: readJwtConfig(), googleConfig: readGoogleConfig(), metaConfig: readMetaConfig(), aiConfig: readAiConfig(), mcpOAuthConfig: readMcpOAuthConfig() };
 }
 
 const app = express();
@@ -105,7 +114,7 @@ function databaseFailureDetails(error) {
   };
 }
 
-async function initializeDatabaseWithRetry({ mongoUri, googleConfig }) {
+async function initializeDatabaseWithRetry({ mongoUri, googleConfig, mcpOAuthConfig }) {
   if (shuttingDown) return;
   try {
     await connectDatabase(mongoUri);
@@ -116,6 +125,9 @@ async function initializeDatabaseWithRetry({ mongoUri, googleConfig }) {
       await GoogleConnection.createCollection();
       await GoogleConnection.createIndexes();
     }
+    if (mcpOAuthConfig?.enabled) {
+      await Promise.all([OAuthClient.init(), OAuthAuthorizationCode.init(), OAuthAccessToken.init(), OAuthRefreshToken.init()]);
+    }
     console.info('Database initialization completed');
   } catch (error) {
     console.error('Database initialization failed; API remains available in degraded mode', {
@@ -125,7 +137,7 @@ async function initializeDatabaseWithRetry({ mongoUri, googleConfig }) {
     if (!shuttingDown && !databaseRetryTimer) {
       databaseRetryTimer = setTimeout(() => {
         databaseRetryTimer = undefined;
-        databaseInitializationPromise = initializeDatabaseWithRetry({ mongoUri, googleConfig });
+        databaseInitializationPromise = initializeDatabaseWithRetry({ mongoUri, googleConfig, mcpOAuthConfig });
       }, databaseRetryDelayMs);
       databaseRetryTimer.unref?.();
     }
@@ -133,7 +145,7 @@ async function initializeDatabaseWithRetry({ mongoUri, googleConfig }) {
 }
 
 async function start() {
-  const { mongoUri, port, clientOrigin, jwtConfig, googleConfig, metaConfig, aiConfig } = readConfig();
+  const { mongoUri, port, clientOrigin, jwtConfig, googleConfig, metaConfig, aiConfig, mcpOAuthConfig } = readConfig();
 
   app.use(helmet());
   // Render terminates TLS and forwards one client request through its proxy.
@@ -144,7 +156,9 @@ async function start() {
   // Instagram OAuth starts cross-origin from the Vercel frontend and must be
   // allowed to persist the short-lived HttpOnly browser-binding cookie.
   app.use('/api/instagram', cors({ origin: [clientOrigin], credentials: true }));
+  app.use('/api/oauth', cors({ origin: [clientOrigin], credentials: true }));
   app.use(cors({ origin: [clientOrigin] }));
+  app.use(cookieParser());
   const draftStatusRequest = (req) => req.method === 'GET' && req.path === '/review-replies/location';
   app.use('/api', rateLimit({
     windowMs: 15 * 60 * 1000,
@@ -163,6 +177,22 @@ async function start() {
     message: { error: 'Too many draft status requests. Try again later.' },
   }));
   app.use(express.json({ limit: '100kb' }));
+  app.use(express.urlencoded({ extended: false, limit: '20kb' }));
+  const oauthService = createOAuthService({ config: mcpOAuthConfig });
+  app.get('/.well-known/oauth-authorization-server', (req, res) => {
+    if (!oauthService) return res.status(404).json({ error: 'OAuth is disabled.' });
+    return res.json({ issuer: mcpOAuthConfig.issuer, authorization_endpoint: `${mcpOAuthConfig.issuer}/api/oauth/authorize`, token_endpoint: `${mcpOAuthConfig.issuer}/api/oauth/token`, revocation_endpoint: `${mcpOAuthConfig.issuer}/api/oauth/revoke`, response_types_supported: ['code'], grant_types_supported: ['authorization_code', 'refresh_token'], code_challenge_methods_supported: ['S256'], scopes_supported: ['gmbot:media.upload'], token_endpoint_auth_methods_supported: ['none'] });
+  });
+  app.get('/.well-known/oauth-protected-resource', (req, res) => {
+    if (!oauthService) return res.status(404).json({ error: 'OAuth is disabled.' });
+    return res.json({ resource: mcpOAuthConfig.resourceUri, authorization_servers: [mcpOAuthConfig.issuer], scopes_supported: ['gmbot:media.upload'], bearer_methods_supported: ['header'] });
+  });
+  app.get('/.well-known/oauth-protected-resource/mcp', (req, res) => {
+    if (!oauthService) return res.status(404).json({ error: 'OAuth is disabled.' });
+    return res.json({ resource: mcpOAuthConfig.resourceUri, authorization_servers: [mcpOAuthConfig.issuer], scopes_supported: ['gmbot:media.upload'], bearer_methods_supported: ['header'] });
+  });
+  app.use('/api/oauth', createOAuthRoutes({ oauthService, config: mcpOAuthConfig, clientOrigin, jwtConfig }));
+  app.use('/api/mcp', createMcpRoutes({ oauthService, googleConfig }));
   app.use('/api', healthRoutes);
   app.use('/api/auth', requireDatabaseReadiness, createAuthRoutes(jwtConfig));
   app.use('/api/workspaces', createWorkspaceRoutes(jwtConfig));
@@ -224,7 +254,7 @@ async function start() {
   await once(server, 'listening');
   console.info(`${BRANDING.displayName} API listening on port ${port}`);
 
-  databaseInitializationPromise = initializeDatabaseWithRetry({ mongoUri, googleConfig });
+  databaseInitializationPromise = initializeDatabaseWithRetry({ mongoUri, googleConfig, mcpOAuthConfig });
   await databaseInitializationPromise;
   if (shuttingDown) {
     return;

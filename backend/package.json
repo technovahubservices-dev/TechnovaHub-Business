@@ -13,7 +13,8 @@
     "migrate:workspace": "node scripts/migrateWorkspaceFoundation.js",
     "migrate:client-report-indexes": "node scripts/migrateClientReportIndexes.js",
     "migrate:google-review-indexes": "node scripts/migrateGoogleReviewIndexes.js",
-    "migrate:review-processing-claim-indexes": "node scripts/migrateReviewProcessingClaimIndexes.js"
+    "migrate:review-processing-claim-indexes": "node scripts/migrateReviewProcessingClaimIndexes.js",
+    "register:mcp-oauth-client": "node scripts/registerMcpOAuthClient.js"
   },
   "keywords": [],
   "author": "",
