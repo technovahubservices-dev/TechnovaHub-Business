@@ -472,9 +472,17 @@ td:first-child a:hover { text-decoration: underline; }
 .post-media-library { display: grid; gap: 14px; min-width: 0; padding: 16px; background: #fbfaff; border: 1px solid #e7e1f6; border-radius: 11px; }
 .post-media-library .post-automation-heading { padding-bottom: 12px; }
 .post-media-list { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin: 0; padding: 0; list-style: none; }
-.post-media-item { display: flex; align-items: center; justify-content: space-between; gap: 10px; min-width: 0; padding: 9px 10px; background: #fff; border: 1px solid #ebe7f5; border-radius: 8px; }
+.post-media-item { display: grid; grid-template-columns: 62px minmax(0, 1fr) auto; align-items: center; gap: 10px; min-width: 0; padding: 9px 10px; background: #fff; border: 1px solid #ebe7f5; border-radius: 8px; }
+.post-media-thumbnail { display: block; width: 62px; height: 62px; object-fit: cover; border-radius: 7px; background: #f1eff8; }
+.post-media-thumbnail-empty { display: grid; place-items: center; padding: 5px; color: var(--muted); font-size: 9px; text-align: center; }
+.post-media-details { display: grid; gap: 4px; min-width: 0; }
+.post-media-date { color: var(--muted); font-size: 10px; }
+.post-media-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; }
 .post-media-filename { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ink); font-size: 12px; }
 .post-media-status { flex: 0 0 auto; color: var(--muted); font-size: 10px; font-weight: 700; text-transform: uppercase; }
+.post-media-status-pending_review { color: #9a7215; }
+.post-media-status-available { color: #287a52; }
+.post-media-status-rejected { color: #a34646; }
 .post-media-empty { margin: 0; color: var(--muted); font-size: 12px; }
 .post-operations .table-scroll { max-width: 100%; }
 .post-operations .table-scroll table { min-width: 650px; }
@@ -486,6 +494,13 @@ td:first-child a:hover { text-decoration: underline; }
   .post-scheduler-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .post-weekday-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); }
   .post-automation-options { grid-template-columns: 1fr; }
+  .post-media-list { grid-template-columns: 1fr; }
+}
+@media (max-width: 520px) {
+  .post-media-item { grid-template-columns: 52px minmax(0, 1fr); }
+  .post-media-thumbnail { width: 52px; height: 52px; }
+  .post-media-actions { grid-column: 1 / -1; justify-content: stretch; }
+  .post-media-actions .button { flex: 1 1 0; }
 }
 .post-operations .badge { border-radius: 999px; }
 .post-operations .detail-text { line-height: 1.45; }

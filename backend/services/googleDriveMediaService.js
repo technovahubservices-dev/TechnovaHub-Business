@@ -205,6 +205,17 @@ export function createGoogleDriveMediaService({ connectionService, mediaModel = 
     return { stream, mimeType: media.mimeType, size: response?.headers?.['content-length'] || response?.headers?.get?.('content-length') };
   }
 
+  async function streamPreview({ workspaceId, mediaId }) {
+    const media = await mediaModel.findOne({ _id: mediaId, workspace: workspaceId }).lean();
+    if (!media) throw Object.assign(new Error('Media was not found in this workspace.'), { code: 'media_not_found', status: 404 });
+    const connection = await connectionModel.findOne({ _id: media.googleConnection, workspace: workspaceId }).select('user').lean();
+    if (!connection) throw Object.assign(new Error('Media connection is unavailable.'), { code: 'media_connection_unavailable', status: 404 });
+    const response = await download({ driveFileId: media.driveFileId, userId: connection.user, workspaceId, connectionId: media.googleConnection });
+    const stream = response?.data && typeof response.data.pipe === 'function' ? response.data : response;
+    if (!stream || typeof stream.pipe !== 'function') throw Object.assign(new Error('Drive did not return an image stream.'), { code: 'drive_preview_stream_invalid', status: 502 });
+    return { stream, mimeType: media.mimeType, size: response?.headers?.['content-length'] || response?.headers?.get?.('content-length') };
+  }
+
   async function reserve({ workspaceId, publicationId, now = new Date() }) {
     const existing = await mediaModel.findOneAndUpdate({ workspace: workspaceId, publicationId, status: 'RESERVED' }, { $set: { reservedAt: now } }, { new: true }).lean();
     if (existing) return existing;
@@ -233,5 +244,5 @@ export function createGoogleDriveMediaService({ connectionService, mediaModel = 
     return `${proxyOrigin()}/api/google-post-media/proxy/${signProxyToken(media)}`;
   }
 
-  return { ensureFolder, uploadBatch, uploadSingle, list, listPending, approve, reject, download, streamProxy, publishSource, verifyProxyToken, reserve, release, consume };
+  return { ensureFolder, uploadBatch, uploadSingle, list, listPending, approve, reject, download, streamProxy, streamPreview, publishSource, verifyProxyToken, reserve, release, consume };
 }

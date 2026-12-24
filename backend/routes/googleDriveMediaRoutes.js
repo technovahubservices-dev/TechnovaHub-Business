@@ -33,6 +33,8 @@ export default function createGoogleDriveMediaRoutes(jwtConfig, googleConfig) {
   router.use(requireAuth(jwtConfig), resolveWorkspace, requireTenantAccess({ getBusinessId: (req) => req.user.activeWorkspace }));
   router.get('/', controller.list);
   router.get('/pending', controller.pending);
+  router.get('/library', controller.library);
+  router.get('/preview/:id', controller.preview);
   router.post('/batch', uploadFiles, controller.upload);
   router.post('/single', uploadSingle, controller.uploadSingle);
   router.patch('/:id/approve', controller.approve);

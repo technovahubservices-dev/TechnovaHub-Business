@@ -1,8 +1,10 @@
 import fs from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
+import mongoose from 'mongoose';
 import GoogleConnection from '../models/GoogleConnection.js';
 import GoogleLocationLink from '../models/GoogleLocationLink.js';
 import { createGoogleDriveMediaService, driveProviderDiagnostics } from '../services/googleDriveMediaService.js';
+import { recordAudit } from '../services/auditService.js';
 
 export function normalizeGoogleScopeId(value) {
   if (typeof value !== 'string') return '';
@@ -41,13 +43,34 @@ export function mediaErrorResponse(error) {
   return { status: error?.status || 502, code: typeof error?.code === 'string' ? error.code : 'drive_media_failed', error: 'Google Drive media request failed.' };
 }
 
-export function createGoogleDriveMediaController({ connectionService }) {
-  const service = connectionService ? createGoogleDriveMediaService({ connectionService }) : null;
+export function createGoogleDriveMediaController({ connectionService, mediaService, auditRecorder = recordAudit } = {}) {
+  const service = mediaService || (connectionService ? createGoogleDriveMediaService({ connectionService }) : null);
   const fail = (res, error, requestId) => {
     const mapped = mediaErrorResponse(error);
     const correlationId = requestId || error?.driveRequestId;
     if (error?.response || error?.driveStage) console.warn('Google Drive media provider request failed', driveProviderDiagnostics(error, error?.driveStage || 'drive_request', correlationId));
     return res.status(mapped.status).json({ error: mapped.error, code: mapped.code, ...(correlationId ? { requestId: String(correlationId) } : {}) });
+  };
+  const requireValidMediaId = (id) => {
+    if (!mongoose.isObjectIdOrHexString(id)) throw Object.assign(new Error('A valid media ID is required.'), { status: 400, code: 'invalid_media_id' });
+  };
+  const requireReviewAccess = (req) => {
+    if (req.tenant.role !== 'business_owner' && req.tenant.role !== 'administrator') throw Object.assign(new Error('Administrator access is required to review media.'), { status: 403, code: 'admin_required' });
+  };
+  const auditReview = (media, req, action) => {
+    if (!auditRecorder || !media?._id) return;
+    void Promise.resolve().then(() => auditRecorder({
+      workspace: req.tenant.businessId,
+      actor: req.user._id,
+      action,
+      resourceType: 'google_drive_media',
+      resourceId: String(media._id),
+      metadata: {
+        status: media.status,
+        filename: media.filename,
+        ...(media.rejectionReason ? { rejectionReason: media.rejectionReason } : {}),
+      },
+    })).catch(() => {});
   };
   return {
     proxy: async (req, res) => {
@@ -60,7 +83,19 @@ export function createGoogleDriveMediaController({ connectionService }) {
         return result.stream.pipe(res);
       } catch (error) { return fail(res, error); }
     },
+    preview: async (req, res) => {
+      try {
+        if (!service) throw Object.assign(new Error('Google Drive is not configured.'), { status: 503, code: 'google_not_configured' });
+        requireValidMediaId(req.params.id);
+        const result = await service.streamPreview({ workspaceId: req.tenant.businessId, mediaId: req.params.id });
+        res.status(200).set('Content-Type', result.mimeType).set('Cache-Control', 'private, max-age=300');
+        if (result.size) res.set('Content-Length', String(result.size));
+        result.stream.on('error', () => { if (!res.headersSent) res.status(502).end(); else res.destroy(); });
+        return result.stream.pipe(res);
+      } catch (error) { return fail(res, error); }
+    },
     list: async (req, res) => { try { if (!service) throw Object.assign(new Error('Google Drive is not configured.'), { status: 503, code: 'google_not_configured' }); const values = scope(req); await assertScope(values); return res.json(await service.list(values)); } catch (error) { return fail(res, error); } },
+    library: async (req, res) => { try { if (!service) throw Object.assign(new Error('Google Drive is not configured.'), { status: 503, code: 'google_not_configured' }); return res.json(await service.list({ workspaceId: req.tenant.businessId })); } catch (error) { return fail(res, error); } },
     upload: async (req, res) => {
       const values = scope(req); const files = req.files || [];
       const requestId = req.id || randomUUID();
@@ -82,7 +117,26 @@ export function createGoogleDriveMediaController({ connectionService }) {
       finally { if (file?.path) await fs.unlink(file.path).catch(() => {}); }
     },
     pending: async (req, res) => { try { if (!service) throw Object.assign(new Error('Google Drive is not configured.'), { status: 503, code: 'google_not_configured' }); return res.json({ media: await service.listPending({ workspaceId: req.tenant.businessId }) }); } catch (error) { return fail(res, error); } },
-    approve: async (req, res) => { try { if (!service) throw Object.assign(new Error('Google Drive is not configured.'), { status: 503, code: 'google_not_configured' }); if (req.tenant.role !== 'business_owner' && req.tenant.role !== 'administrator') throw Object.assign(new Error('Administrator access is required to review media.'), { status: 403, code: 'admin_required' }); return res.json({ media: await service.approve({ workspaceId: req.tenant.businessId, mediaId: req.params.id, userId: req.user._id }) }); } catch (error) { return fail(res, error); } },
-    reject: async (req, res) => { try { if (!service) throw Object.assign(new Error('Google Drive is not configured.'), { status: 503, code: 'google_not_configured' }); if (req.tenant.role !== 'business_owner' && req.tenant.role !== 'administrator') throw Object.assign(new Error('Administrator access is required to review media.'), { status: 403, code: 'admin_required' }); return res.json({ media: await service.reject({ workspaceId: req.tenant.businessId, mediaId: req.params.id, userId: req.user._id, reason: req.body?.reason }) }); } catch (error) { return fail(res, error); } },
+    approve: async (req, res) => {
+      try {
+        if (!service) throw Object.assign(new Error('Google Drive is not configured.'), { status: 503, code: 'google_not_configured' });
+        requireReviewAccess(req);
+        requireValidMediaId(req.params.id);
+        const media = await service.approve({ workspaceId: req.tenant.businessId, mediaId: req.params.id, userId: req.user._id });
+        auditReview(media, req, 'google_drive_media.approved');
+        return res.json({ media });
+      } catch (error) { return fail(res, error); }
+    },
+    reject: async (req, res) => {
+      try {
+        if (!service) throw Object.assign(new Error('Google Drive is not configured.'), { status: 503, code: 'google_not_configured' });
+        requireReviewAccess(req);
+        requireValidMediaId(req.params.id);
+        if (req.body?.reason !== undefined && typeof req.body.reason !== 'string') throw Object.assign(new Error('The rejection reason must be text.'), { status: 400, code: 'invalid_rejection_reason' });
+        const media = await service.reject({ workspaceId: req.tenant.businessId, mediaId: req.params.id, userId: req.user._id, reason: req.body?.reason });
+        auditReview(media, req, 'google_drive_media.rejected');
+        return res.json({ media });
+      } catch (error) { return fail(res, error); }
+    },
   };
 }

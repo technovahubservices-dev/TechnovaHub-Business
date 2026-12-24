@@ -76,7 +76,7 @@ test('Google Posts automation keeps the Drive library visible before a complete 
   assert.match(panel, /if \(!complete\).*GooglePostMediaLibrary/s);
   assert.match(panel, /const targetAccountId = googleId/);
   assert.match(panel, /const targetLocationId = googleId/);
-  assert.match(library, /if \(!complete\) return <section className="post-media-library"/);
+  assert.match(library, /if \(!workspaceId\) return <section className="post-media-library"/);
 });
 
 test('Google Posts automation exposes an owner-authorized repair for an unlinked location', async () => {

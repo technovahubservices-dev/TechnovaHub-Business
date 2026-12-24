@@ -45,7 +45,7 @@ function formFromSettings(value = {}) {
   };
 }
 
-export default function GooglePostAutomationPanel({ workspaceId, target, setTarget, connection, selectedConnectionId, onChanged }) {
+export default function GooglePostAutomationPanel({ workspaceId, target, setTarget, connection, selectedConnectionId, workspaceRole, onChanged }) {
   const targetAccountId = googleId(target?.account);
   const targetLocationId = googleId(target?.location);
   const complete = Boolean(workspaceId && connection?.connected === true && selectedConnectionId && targetAccountId && targetLocationId);
@@ -199,7 +199,7 @@ export default function GooglePostAutomationPanel({ workspaceId, target, setTarg
     try { const result = await googlePostAutomationApi.cancelOneTimeSchedule(schedule._id, scope); setOneTimeSchedules((current) => current.map((item) => item._id === schedule._id ? result.schedule : item)); } catch (error) { setState((current) => ({ ...current, error: apiMessage(error, 'Unable to cancel one-time schedule.') })); }
   }
 
-  if (!complete) return <section className="card post-automation-panel" aria-label="Google Posts automation"><div className="section-intro"><h2>Google Posts Automation</h2><p>Select a connected Google account and location to configure automation.</p></div><PostTargetFields target={target} onChange={setTarget} /><GooglePostMediaLibrary workspaceId={workspaceId} target={target} selectedConnectionId={selectedConnectionId} /></section>;
+  if (!complete) return <section className="card post-automation-panel" aria-label="Google Posts automation"><div className="section-intro"><h2>Google Posts Automation</h2><p>Select a connected Google account and location to configure automation.</p></div><PostTargetFields target={target} onChange={setTarget} /><GooglePostMediaLibrary workspaceId={workspaceId} target={target} selectedConnectionId={selectedConnectionId} workspaceRole={workspaceRole} /></section>;
   const automatic = form.automaticPostsEnabled && form.postMode === 'AUTOMATIC';
   const inconsistent = form.automaticPostsEnabled !== (form.postMode === 'AUTOMATIC') || (automatic && !consent);
   return <section className="card post-automation-panel" aria-label="Google Posts automation">
@@ -241,7 +241,7 @@ export default function GooglePostAutomationPanel({ workspaceId, target, setTarg
       </div>
       <div className="post-automation-actions"><button className="button button-primary" type="submit" disabled={state.saving || state.loading}><Save size={16} /> {state.saving ? 'Saving...' : 'Save settings'}</button><button className="button button-secondary" type="button" onClick={generateWeekly} disabled={state.generating || state.loading}><CalendarClock size={16} /> {state.generating ? 'Generating...' : 'Generate weekly drafts'}</button><button className="button button-quiet" type="button" onClick={generateTestDraft} disabled={state.generating || state.loading}>Generate one test draft</button>{consent && <button className="button button-quiet" type="button" onClick={revoke} disabled={state.saving}><RefreshCw size={16} /> Revoke consent</button>}</div>
     </form>
-    <GooglePostMediaLibrary workspaceId={workspaceId} target={target} selectedConnectionId={selectedConnectionId} />
+    <GooglePostMediaLibrary workspaceId={workspaceId} target={target} selectedConnectionId={selectedConnectionId} workspaceRole={workspaceRole} />
     <form onSubmit={scheduleOneTime} className="post-automation-form" aria-label="Schedule one-time Google Post">
       <div className="section-intro"><h3>Schedule one-time post</h3><p>Automatic Publishing and recorded consent are required. AI content is generated immediately after scheduling.</p></div>
       <div className="post-automation-fields"><label className="field"><span>Publication date</span><input type="date" value={oneTime.localDate} onChange={(event) => setOneTime((current) => ({ ...current, localDate: event.target.value }))} /></label><label className="field"><span>Publication time</span><input type="time" value={oneTime.localTime} onChange={(event) => setOneTime((current) => ({ ...current, localTime: event.target.value }))} /></label><label className="field"><span>Content category</span><select value={oneTime.category} onChange={(event) => setOneTime((current) => ({ ...current, category: event.target.value }))}><option value="STANDARD">Updates</option><option value="EVENT">Events</option><option value="OFFER">Offers</option></select></label><label className="field"><span>AI instructions (optional)</span><input maxLength={1000} value={oneTime.instructions} onChange={(event) => setOneTime((current) => ({ ...current, instructions: event.target.value }))} /></label></div>

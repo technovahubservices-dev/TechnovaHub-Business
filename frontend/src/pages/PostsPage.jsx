@@ -209,7 +209,7 @@ export default function PostsPage() {
 
   return <>
     <PageHeading title="Posts" description="Draft updates and manage Google Business Profile posts by location."><Link className="button button-primary" to="/posts?compose=1"><Plus size={18} /> Create post</Link></PageHeading>
-    <GooglePostAutomationPanel workspaceId={activeWorkspace?.id} target={target} setTarget={updateTarget} connection={connection} selectedConnectionId={selectedConnectionId} />
+    <GooglePostAutomationPanel workspaceId={activeWorkspace?.id} target={target} setTarget={updateTarget} connection={connection} selectedConnectionId={selectedConnectionId} workspaceRole={activeWorkspace?.role} />
     {postId && !draft && <Notice tone="warning">This draft is unavailable in this browser.</Notice>}
     {published && feedback && <Notice tone={feedback.startsWith('Google rejected') ? 'warning' : 'success'} action={<button className="button button-quiet button-small" onClick={() => setFeedback('')}>Dismiss</button>}>{feedback}</Notice>}
     <section className="card table-card">

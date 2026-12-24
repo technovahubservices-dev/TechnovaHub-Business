@@ -148,6 +148,10 @@ export const googlePostAutomationApi = {
   cancelOneTimeSchedule: async (id, input) => (await api.post(`/google-post-one-time-schedules/${id}/cancel`, input)).data,
   rescheduleOneTimeSchedule: async (id, input) => (await api.post(`/google-post-one-time-schedules/${id}/reschedule`, input)).data,
   media: async (params = {}, signal) => (await api.get('/google-post-media', { params, signal })).data,
+  mediaLibrary: async (workspaceId, signal) => (await api.get('/google-post-media/library', { params: { workspaceId }, signal })).data,
+  mediaPreview: async (id) => api.get(`/google-post-media/preview/${encodeURIComponent(id)}`, { responseType: 'blob' }),
+  approveMedia: async (id) => (await api.patch(`/google-post-media/${encodeURIComponent(id)}/approve`)).data,
+  rejectMedia: async (id, reason = '') => (await api.patch(`/google-post-media/${encodeURIComponent(id)}/reject`, { reason })).data,
   uploadMedia: async (input, files, onUploadProgress) => { const form = new FormData(); Object.entries(input).forEach(([key, value]) => form.append(key, value)); files.forEach((file) => form.append('files', file)); return (await api.post(`/google-post-media/batch?businessId=${encodeURIComponent(input.businessId)}`, form, { onUploadProgress })).data; },
 };
 

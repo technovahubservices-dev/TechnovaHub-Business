@@ -201,13 +201,16 @@ test('media approval and rejection are explicit pending-only transitions', async
       return { lean: async () => ({ _id: filter._id, status: update.$set.status }) };
     },
   };
-  const service = createGoogleDriveMediaService({ connectionService: { withAccessToken: async () => ({}) }, mediaModel });
+  const service = createGoogleDriveMediaService({ connectionService: { withAccessToken: async () => ({}) }, mediaModel, now: () => Date.parse('2026-12-24T12:00:00.000Z') });
   const approved = await service.approve({ workspaceId: 'workspace-1', mediaId: 'media-1', userId: 'owner-1' });
   const rejected = await service.reject({ workspaceId: 'workspace-1', mediaId: 'media-2', userId: 'owner-1', reason: 'Needs revision' });
   assert.equal(approved.status, 'AVAILABLE');
   assert.equal(rejected.status, 'REJECTED');
   assert.equal(updates[0].filter.status, 'PENDING_REVIEW');
   assert.equal(updates[1].filter.status, 'PENDING_REVIEW');
+  assert.equal(updates[0].update.$set.reviewedBy, 'owner-1');
+  assert.equal(updates[0].update.$set.reviewedAt.toISOString(), '2026-12-24T12:00:00.000Z');
+  assert.equal(updates[1].update.$set.rejectionReason, 'Needs revision');
 });
 
 test('reservation continues to select only approved AVAILABLE media', async () => {
