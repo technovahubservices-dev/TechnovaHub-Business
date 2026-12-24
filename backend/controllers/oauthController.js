@@ -34,7 +34,17 @@ export function createOAuthController({ oauthService, config, clientOrigin }) {
       try {
         const browserBinding = randomBytes(32).toString('base64url');
         res.cookie(cookieName, browserBinding, cookieOptions);
-        const result = await oauthService.beginAuthorization({ ...req.query, browserBinding });
+        const result = await oauthService.beginAuthorization({
+          clientId: req.query.client_id,
+          redirectUri: req.query.redirect_uri,
+          responseType: req.query.response_type,
+          scope: req.query.scope,
+          state: req.query.state,
+          codeChallenge: req.query.code_challenge,
+          codeChallengeMethod: req.query.code_challenge_method,
+          resource: req.query.resource,
+          browserBinding,
+        });
         const target = new URL('/oauth/consent', clientOrigin);
         target.searchParams.set('transaction', result.transaction);
         return res.redirect(target.toString());
