@@ -1,10 +1,12 @@
 import { createHmac, randomUUID, timingSafeEqual } from 'node:crypto';
 import { createReadStream } from 'node:fs';
+import { Readable } from 'node:stream';
 import { google } from 'googleapis';
 import GoogleDriveMedia from '../models/GoogleDriveMedia.js';
 import GoogleConnection from '../models/GoogleConnection.js';
 import { mediaProxyExpirySeconds } from './mediaProxyPolicy.js';
 import { BRANDING } from '../config/branding.js';
+import sharp from 'sharp';
 
 export const DRIVE_FOLDER_NAME = BRANDING.mediaFolderName;
 export const IMAGE_BATCH_SIZE = 10;
@@ -105,10 +107,66 @@ export function createGoogleDriveMediaService({ connectionService, mediaModel = 
     }
   }
 
+  async function assertConnectionScope(scope) {
+    const connection = await connectionModel.findOne({ _id: scope.connectionId, workspace: scope.workspaceId, user: scope.userId }).select('_id').lean();
+    if (!connection) throw Object.assign(new Error('The Google Drive connection is not owned by this workspace user.'), { code: 'drive_connection_not_owned', status: 403 });
+  }
+
+  async function validateSingleImage(file) {
+    if (!file || !SUPPORTED_IMAGE_TYPES.has(file.mimetype) || Number(file.size) > MAX_IMAGE_BYTES) {
+      throw Object.assign(new Error('Only JPEG, PNG or WebP images up to 10 MB are supported.'), { code: 'media_file_invalid', status: 400 });
+    }
+    const metadata = await sharp(file.path || file.buffer).metadata().catch(() => null);
+    const formatMime = { jpeg: 'image/jpeg', png: 'image/png', webp: 'image/webp' }[metadata?.format];
+    if (!formatMime || formatMime !== file.mimetype) {
+      throw Object.assign(new Error('The uploaded file is not a valid JPEG, PNG or WebP image.'), { code: 'media_file_invalid', status: 400 });
+    }
+  }
+
+  async function uploadSingle({ file, requestId, ...scope }) {
+    await validateSingleImage(file);
+    await assertConnectionScope(scope);
+    const folderId = await ensureFolder(scope, requestId);
+    const filename = String(file.originalname || 'gmbot-promotion').replace(/[^A-Za-z0-9._-]/g, '_').slice(0, 255) || 'gmbot-promotion';
+    const created = responseData(await withDrive(scope, (drive) => drive.files.create({
+      requestBody: { name: filename, parents: [folderId], mimeType: file.mimetype },
+      media: { mimeType: file.mimetype, body: file.path ? createReadStream(file.path) : Readable.from(file.buffer) },
+      fields: 'id,name,mimeType',
+    }), 'file_upload', requestId));
+    if (!created?.id) throw new Error('Google Drive did not return a file ID.');
+    const media = await mediaModel.create({
+      workspace: scope.workspaceId,
+      googleConnection: scope.connectionId,
+      folderId,
+      driveFileId: created.id,
+      filename,
+      mimeType: file.mimetype,
+      batchId: `gmbot-${randomUUID()}`,
+      status: 'PENDING_REVIEW',
+    });
+    return { media: media.toObject?.() ?? media, reviewStatus: 'PENDING_REVIEW' };
+  }
+
   async function list({ workspaceId }) {
     const rows = await mediaModel.find({ workspace: workspaceId }).sort({ uploadedAt: 1 }).lean();
     const available = rows.filter((row) => row.status === 'AVAILABLE').length;
-    return { media: rows, counts: { total: rows.length, available, reserved: rows.filter((row) => row.status === 'RESERVED').length, consumed: rows.filter((row) => ['CONSUMED', 'DELETION_FAILED'].includes(row.status)).length } };
+    return { media: rows, counts: { total: rows.length, available, pendingReview: rows.filter((row) => row.status === 'PENDING_REVIEW').length, rejected: rows.filter((row) => row.status === 'REJECTED').length, reserved: rows.filter((row) => row.status === 'RESERVED').length, consumed: rows.filter((row) => ['CONSUMED', 'DELETION_FAILED'].includes(row.status)).length } };
+  }
+
+  async function listPending({ workspaceId }) {
+    return mediaModel.find({ workspace: workspaceId, status: 'PENDING_REVIEW' }).sort({ uploadedAt: 1 }).lean();
+  }
+
+  async function approve({ workspaceId, mediaId, userId }) {
+    const media = await mediaModel.findOneAndUpdate({ _id: mediaId, workspace: workspaceId, status: 'PENDING_REVIEW' }, { $set: { status: 'AVAILABLE', reviewedBy: userId, reviewedAt: new Date(now()) }, $unset: { rejectionReason: 1 } }, { new: true }).lean();
+    if (!media) throw Object.assign(new Error('Only pending review media can be approved.'), { code: 'media_review_conflict', status: 409 });
+    return media;
+  }
+
+  async function reject({ workspaceId, mediaId, userId, reason = '' }) {
+    const media = await mediaModel.findOneAndUpdate({ _id: mediaId, workspace: workspaceId, status: 'PENDING_REVIEW' }, { $set: { status: 'REJECTED', reviewedBy: userId, reviewedAt: new Date(now()), rejectionReason: String(reason).trim().slice(0, 500) } }, { new: true }).lean();
+    if (!media) throw Object.assign(new Error('Only pending review media can be rejected.'), { code: 'media_review_conflict', status: 409 });
+    return media;
   }
 
   async function download({ driveFileId, ...scope }) {
@@ -175,5 +233,5 @@ export function createGoogleDriveMediaService({ connectionService, mediaModel = 
     return `${proxyOrigin()}/api/google-post-media/proxy/${signProxyToken(media)}`;
   }
 
-  return { ensureFolder, uploadBatch, list, download, streamProxy, publishSource, verifyProxyToken, reserve, release, consume };
+  return { ensureFolder, uploadBatch, uploadSingle, list, listPending, approve, reject, download, streamProxy, publishSource, verifyProxyToken, reserve, release, consume };
 }

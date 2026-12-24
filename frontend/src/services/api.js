@@ -87,6 +87,9 @@ export const authApi = {
   register: async (input) => (await api.post('/auth/register', input, { publicRequest: true, timeout: 45_000 })).data,
   me: async (signal) => (await api.get('/auth/me', { signal })).data.user,
 };
+export const oauthApi = {
+  approve: async (transaction, workspaceId) => (await api.post('/oauth/authorize/approve', { transaction, workspaceId }, { withCredentials: true })).data,
+};
 export const workspaceApi = {
   list: async (signal) => (await api.get('/workspaces', { signal })).data,
   activate: async (workspaceId) => (await api.post(`/workspaces/${workspaceId}/activate`)).data,

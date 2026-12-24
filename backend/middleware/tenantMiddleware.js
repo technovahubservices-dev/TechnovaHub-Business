@@ -12,6 +12,13 @@ export function businessMembershipFilter(userId) {
   ] };
 }
 
+export async function defaultWorkspaceId(userId) {
+  const owned = await Business.findOne({ owner: userId }).select('_id').sort({ createdAt: 1 }).lean();
+  if (owned?._id) return owned._id;
+  const membership = await WorkspaceMembership.findOne({ user: userId, status: 'active' }).select('workspace').sort({ createdAt: 1 }).lean();
+  return membership?.workspace || null;
+}
+
 export function locationAllowed(access, locationId) {
   if (!access) return false;
   if (!locationId || access?.role === USER_ROLES.BUSINESS_OWNER) return true;

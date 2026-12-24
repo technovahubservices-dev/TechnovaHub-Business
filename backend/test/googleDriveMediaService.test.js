@@ -156,3 +156,70 @@ test('new media batches require at least ten validated images', async () => {
   const service = createGoogleDriveMediaService({ connectionService: { withAccessToken: async () => ({}) }, mediaModel: {} });
   await assert.rejects(() => service.uploadBatch({ workspaceId: 'workspace-1', connectionId: 'connection-1', userId: 'user-1', files: [] }), { code: 'media_batch_minimum' });
 });
+
+test('single GMBOT upload validates content, stores pending review, and uses the workspace connection', async () => {
+  const rows = [];
+  const drive = {
+    files: {
+      list: async () => ({ data: { files: [{ id: 'folder-1' }] } }),
+      create: async () => ({ data: { id: 'file-1', mimeType: 'image/png' } }),
+    },
+  };
+  const service = createGoogleDriveMediaService({
+    connectionService: { withAccessToken: async (_user, operation) => ({ data: await operation('token') }) },
+    connectionModel: { findOne: () => ({ select: () => ({ lean: async () => ({ _id: 'connection-1' }) }) }) },
+    driveFactory: () => drive,
+    mediaModel: {
+      create: async (row) => { const value = { _id: 'media-1', ...row, toObject: () => ({ _id: 'media-1', ...row }) }; rows.push(value); return value; },
+    },
+  });
+  const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64');
+  const file = { originalname: 'promo.png', mimetype: 'image/png', size: png.length, buffer: png };
+  const result = await service.uploadSingle({ file, workspaceId: 'workspace-1', connectionId: 'connection-1', userId: 'user-1' });
+  assert.equal(result.reviewStatus, 'PENDING_REVIEW');
+  assert.equal(rows[0].status, 'PENDING_REVIEW');
+  assert.equal(rows[0].workspace, 'workspace-1');
+  assert.equal(rows[0].googleConnection, 'connection-1');
+});
+
+test('single GMBOT upload rejects invalid content and connections outside the workspace', async () => {
+  const service = createGoogleDriveMediaService({
+    connectionService: { withAccessToken: async () => ({}) },
+    connectionModel: { findOne: () => ({ select: () => ({ lean: async () => null }) }) },
+    mediaModel: {},
+  });
+  await assert.rejects(() => service.uploadSingle({ file: { originalname: 'bad.png', mimetype: 'image/png', size: 3, buffer: Buffer.from('bad') }, workspaceId: 'workspace-1', connectionId: 'connection-1', userId: 'user-1' }), { code: 'media_file_invalid' });
+  const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64');
+  await assert.rejects(() => service.uploadSingle({ file: { originalname: 'good.png', mimetype: 'image/png', size: png.length, buffer: png }, workspaceId: 'workspace-1', connectionId: 'connection-1', userId: 'user-1' }), { code: 'drive_connection_not_owned' });
+});
+
+test('media approval and rejection are explicit pending-only transitions', async () => {
+  const updates = [];
+  const mediaModel = {
+    findOneAndUpdate: (filter, update) => {
+      updates.push({ filter, update });
+      return { lean: async () => ({ _id: filter._id, status: update.$set.status }) };
+    },
+  };
+  const service = createGoogleDriveMediaService({ connectionService: { withAccessToken: async () => ({}) }, mediaModel });
+  const approved = await service.approve({ workspaceId: 'workspace-1', mediaId: 'media-1', userId: 'owner-1' });
+  const rejected = await service.reject({ workspaceId: 'workspace-1', mediaId: 'media-2', userId: 'owner-1', reason: 'Needs revision' });
+  assert.equal(approved.status, 'AVAILABLE');
+  assert.equal(rejected.status, 'REJECTED');
+  assert.equal(updates[0].filter.status, 'PENDING_REVIEW');
+  assert.equal(updates[1].filter.status, 'PENDING_REVIEW');
+});
+
+test('reservation continues to select only approved AVAILABLE media', async () => {
+  const filters = [];
+  const mediaModel = {
+    findOneAndUpdate: (filter) => {
+      filters.push(filter);
+      return { lean: async () => filters.length === 1 ? null : { _id: 'media-available', status: 'RESERVED' } };
+    },
+  };
+  const service = createGoogleDriveMediaService({ connectionService: { withAccessToken: async () => ({}) }, mediaModel });
+  await service.reserve({ workspaceId: 'workspace-1', publicationId: 'post-1' });
+  assert.equal(filters[1].status, 'AVAILABLE');
+  assert.notEqual(filters[1].status, 'PENDING_REVIEW');
+});
