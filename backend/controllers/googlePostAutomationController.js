@@ -111,6 +111,9 @@ export function createGooglePostAutomationController() {
       if (body.consentVersion !== undefined && body.consentVersion !== 'v1') return res.status(400).json({ error: 'Unsupported consent version.', code: 'consent_version_invalid' });
       if (body.consentAcceptedAt !== undefined && Number.isNaN(new Date(body.consentAcceptedAt).getTime())) return res.status(400).json({ error: 'Invalid consent timestamp.', code: 'consent_timestamp_invalid' });
       const current = await findAutomationSettings(values);
+      const effectiveFrequency = body.postingFrequency ?? current?.postingFrequency ?? 'WEEKLY';
+      const effectiveMode = body.postMode ?? current?.postMode ?? 'SUGGESTIONS_ONLY';
+      if (effectiveFrequency === 'CUSTOM' && ['AUTOMATIC', 'SUGGESTIONS_ONLY'].includes(effectiveMode)) return res.status(400).json({ error: 'Recurring AI generation supports WEEKLY frequency only.', code: 'recurring_frequency_weekly_required' });
       if (body.automaticPostsEnabled === true && (!current || current.consentStatus !== 'GRANTED' || current.consentVersion !== 'v1' || !current.consentAcceptedAt || current.consentRevokedAt)) return res.status(400).json({ error: 'Use the explicit consent action before enabling automatic publishing.', code: 'consent_required' });
       if ((body.automaticPostsEnabled === true || body.postMode === 'AUTOMATIC' || current?.automaticPostsEnabled === true) && (calendarInvalid({ ...current, ...body }, true))) { const strictError = calendarInvalid({ ...current, ...body }, true); return res.status(strictError.status).json({ error: strictError.error, code: strictError.code }); }
       const updateValues = { updatedBy: req.user._id, googleConnection: values.googleConnection, accountId: values.accountId, locationId: values.locationId };

@@ -3,6 +3,20 @@ import assert from 'node:assert/strict';
 import { googlePostSchedulerIntervalMs, normalizeGooglePostSchedulerIntervalMs, startGooglePostGenerationScheduler, runWeeklyGooglePostGeneration, calculateGooglePostScheduleStatus, inspectGenerationConnection } from '../services/googlePostGenerationScheduler.js';
 import { createGooglePostProfileContextLoader } from '../services/googlePostGenerationService.js';
 
+function testWeeklyModel() {
+  let row;
+  return {
+    findOneAndUpdate: (_filter, update) => ({
+      lean: async () => {
+        if (update.$setOnInsert) row ??= { _id: 'weekly-test', workspace: 'workspace', weekKey: '2027-W01', generationSlotKey: 'slot', textState: 'NOT_STARTED', imageState: 'NOT_STARTED' };
+        if (update.$set) row = { ...row, ...update.$set };
+        return row;
+      },
+    }),
+    findById: () => ({ lean: async () => row }),
+  };
+}
+
 test('generation profile context accepts the direct Google location response shape', async () => {
   const loader = createGooglePostProfileContextLoader({
     connectionService: { withAccessToken: async (_user, fn) => fn('access-token') },
@@ -283,7 +297,7 @@ test('weekly slot uses the saved timezone weekday and date across the UTC day bo
   Draft.create = async (value) => ({ _id: 'generated', ...value });
   Business.findById = () => ({ select: () => ({ lean: async () => ({ businessName: 'Test business', owner: 'owner' }) }) });
   try {
-    const service = createGooglePostGenerationService({ gemini: { model: 'mock', generate: async () => JSON.stringify({ content: 'Weekly update' }) } });
+    const service = createGooglePostGenerationService({ gemini: { model: 'mock', generate: async () => JSON.stringify({ content: 'Weekly update' }) }, weeklyModel: testWeeklyModel() });
     const settings = { postingFrequency: 'WEEKLY', preferredPostingDays: [2], preferredPostingTimes: ['10:00'], timezone: 'Asia/Kolkata', enabledContentCategories: [] };
     const generated = await service.weekly({ workspace: 'workspace', googleConnection: 'connection', accountId: 'account', locationId: 'location', settings, userId: 'user', leadTimeMs: 7 * 24 * 60 * 60 * 1000 });
     assert.equal(generated.length, 1);
@@ -427,6 +441,7 @@ test('manual and automatic Google Post generation use relevant keywords once wit
       gemini: { model: 'mock', generate: async (prompt) => { prompts.push(prompt); return JSON.stringify({ content: 'A factual update' }); } },
       businessContextLoader: async () => ({ title: 'Main location', categories: { primaryCategory: { displayName: 'Bakery' } }, profile: { description: 'Independent bakery serving the neighborhood.' }, serviceItems: [{ freeFormServiceItem: { label: 'Custom cakes' } }] }),
       keywordContextLoader: async (scope) => { keywordLoads += 1; assert.equal(scope.workspace, 'workspace'); assert.equal(scope.connectionId, 'connection'); assert.equal(scope.locationId, 'location'); return [{ keyword: 'custom cakes', value: '12' }, { keyword: 'bakery near me', value: '8' }, { keyword: 'plumbing services', value: '100' }]; },
+      weeklyModel: testWeeklyModel(),
     });
     await service.generate({ workspace: 'workspace', googleConnection: 'connection', accountId: 'account', locationId: 'location', category: 'seasonal', userId: 'user' });
     const generated = await service.weekly({ workspace: 'workspace', googleConnection: 'connection', accountId: 'account', locationId: 'location', settings: { postingFrequency: 'WEEKLY', preferredPostingDays: [1], preferredPostingTimes: ['10:00'], timezone: 'UTC', enabledContentCategories: ['seasonal'] }, userId: 'user', now: new Date('2027-01-04T00:00:00.000Z'), leadTimeMs: 24 * 60 * 60 * 1000 });

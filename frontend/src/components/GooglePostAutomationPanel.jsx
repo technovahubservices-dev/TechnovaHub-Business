@@ -220,7 +220,7 @@ export default function GooglePostAutomationPanel({ workspaceId, target, setTarg
     <form onSubmit={save} className="post-automation-form">
       <div className="post-automation-fields">
         <label className="field"><span>Mode</span><select value={form.postMode} onChange={(event) => update('postMode', event.target.value)}><option value="SUGGESTIONS_ONLY">Suggestions only</option><option value="AUTOMATIC">Automatic publishing</option></select></label>
-        <label className="field"><span>Posting frequency</span><select value={form.postingFrequency} onChange={(event) => update('postingFrequency', event.target.value)}><option value="WEEKLY">Weekly</option><option value="CUSTOM">Custom</option></select></label>
+        <label className="field"><span>Posting frequency</span><select value={form.postingFrequency} onChange={(event) => update('postingFrequency', event.target.value)}><option value="WEEKLY">Weekly</option>{form.postingFrequency === 'CUSTOM' && <option value="CUSTOM" disabled>Custom (unsupported for recurring AI)</option>}</select></label>
         <label className="field"><span>IANA timezone</span><input value={form.timezone} onChange={(event) => update('timezone', event.target.value)} placeholder="America/New_York" /></label>
         <div className="field post-times-field"><span>Posting times <small>({form.timezone} local time)</small></span><div className="post-time-list">{form.preferredPostingTimes.map((value, index) => {
           const parts = timePartsFrom24Hour(value) ?? { hour: '10', minute: '00', period: 'AM' };
