@@ -67,7 +67,8 @@ export function calculateGooglePostScheduleStatus(settings, now = new Date(), le
   }
 }
 
-export async function scheduleGeneratedDraft({ draft, settings, workspace, userId, oneTimeSchedule, mediaAsset, operationModel = GooglePostPublicationOperation, scheduleAction = createScheduledAction, draftModel = ContentDraft, mediaModel = GoogleDriveMedia }) {
+export async function scheduleGeneratedDraft({ draft, settings, workspace, userId, oneTimeSchedule, mediaAsset, operationModel = GooglePostPublicationOperation, scheduleAction = createScheduledAction, draftModel = ContentDraft, mediaModel = GoogleDriveMedia, crossPublisher = null, mediaService = null }) {
+  if (settings?.publishToGoogle === false) return { operation: null, created: false, queued: false, googleDisabled: true, reasonCode: 'google_publishing_disabled' };
   const scope = { workspace, googleConnection: settings.googleConnection, accountId: settings.accountId, locationId: settings.locationId };
   const existing = await operationModel.findOne({ workspace, draft: draft._id }).lean();
   if (existing) return { operation: existing, created: false, deduplicated: true };
@@ -97,6 +98,34 @@ export async function scheduleGeneratedDraft({ draft, settings, workspace, userI
     if (duplicate) return { operation: duplicate, created: false, deduplicated: true };
     throw error;
   }
+  let instagramPublication;
+  let instagramReason;
+  if (settings?.publishToInstagram === true && crossPublisher?.prepare && mediaService?.reserve && mediaService?.publishSource && selectedMediaAsset && settings.instagramConnection) {
+    try {
+      const mediaQuery = mediaModel.findOne({ _id: selectedMediaAsset, workspace, status: 'AVAILABLE' });
+      const media = typeof mediaQuery?.select === 'function' ? await mediaQuery.select('status mimeType').lean() : await mediaQuery;
+      if (media?.mimeType !== 'image/jpeg') instagramReason = media ? 'instagram_requires_jpeg' : 'instagram_media_not_available';
+      else {
+        const reserved = await mediaService.reserve({ workspaceId: workspace, publicationId: operation._id, mediaId: selectedMediaAsset });
+        if (!reserved) instagramReason = 'instagram_media_reservation_failed';
+        else {
+          try {
+            const prepared = await crossPublisher.prepare({ workspaceId: workspace, userId, instagramConnectionId: settings.instagramConnection, googleConnectionId: settings.googleConnection, mediaAssetId: reserved._id, caption: draft.content, scheduledAt: draft.scheduledAt, draftId: draft._id, mediaUrl: mediaService.publishSource(reserved), googlePostOperationId: operation._id });
+            instagramPublication = prepared.publication;
+            await operationModel.updateOne({ _id: operation._id, workspace, status: 'SCHEDULED' }, { $set: { instagramPublication: prepared.publication.id } });
+          } catch (error) {
+            instagramReason = error?.code || 'instagram_cross_publish_failed';
+            await mediaService.release({ workspaceId: workspace, publicationId: operation._id }).catch(() => {});
+          }
+        }
+      }
+    } catch (error) {
+      instagramReason = error?.code || 'instagram_cross_publish_failed';
+      await mediaService.release({ workspaceId: workspace, publicationId: operation._id }).catch(() => {});
+    }
+  } else if (settings?.publishToInstagram === true) {
+    instagramReason = !settings.instagramConnection ? 'instagram_connection_required' : 'instagram_cross_publish_unavailable';
+  }
   try {
     const action = await scheduleAction({
       workspace,
@@ -117,7 +146,7 @@ export async function scheduleGeneratedDraft({ draft, settings, workspace, userI
       { _id: draft._id, workspace, status: 'DRAFT' },
       { $set: { status: 'SCHEDULED' } },
     );
-    return { operation: queued ?? operation, created: true, queued: true };
+    return { operation: queued ?? operation, created: true, queued: true, ...(instagramPublication ? { instagramPublication } : {}), ...(instagramReason ? { instagramReason } : {}) };
   } catch (error) {
     // MongoDB and BullMQ are not transactional. Keep the operation recoverable;
     // the recovery scheduler can reconstruct the current-version job later.
@@ -125,11 +154,11 @@ export async function scheduleGeneratedDraft({ draft, settings, workspace, userI
       { _id: operation._id, version: operation.version, status: 'SCHEDULED' },
       { $set: { queueJobId: null, errorReason: 'queue_enqueue_failed' } },
     ).catch(() => {});
-    return { operation: { ...operation.toObject(), errorReason: 'queue_enqueue_failed' }, created: true, queued: false, reasonCode: error?.code ?? 'queue_enqueue_failed' };
+    return { operation: { ...operation.toObject(), errorReason: 'queue_enqueue_failed' }, created: true, queued: false, ...(instagramPublication ? { instagramPublication } : {}), ...(instagramReason ? { instagramReason } : {}), reasonCode: error?.code ?? 'queue_enqueue_failed' };
   }
 }
 
-export async function runWeeklyGooglePostGeneration({ gemini, redis, logger = console, limit = 50, now = new Date(), generationLeadTimeMs = 24 * 60 * 60 * 1000, intervalMs = googlePostSchedulerIntervalMs(), settingsModel = GooglePostAutomationSettings, connectionModel = GoogleConnection, linkModel = GoogleLocationLink, operationModel = GooglePostPublicationOperation, draftModel = ContentDraft, mediaModel = GoogleDriveMedia, generationService, scheduleAction = createScheduledAction }) {
+export async function runWeeklyGooglePostGeneration({ gemini, redis, logger = console, limit = 50, now = new Date(), generationLeadTimeMs = 24 * 60 * 60 * 1000, intervalMs = googlePostSchedulerIntervalMs(), settingsModel = GooglePostAutomationSettings, connectionModel = GoogleConnection, linkModel = GoogleLocationLink, operationModel = GooglePostPublicationOperation, draftModel = ContentDraft, mediaModel = GoogleDriveMedia, generationService, scheduleAction = createScheduledAction, crossPublisher = null, mediaService = null }) {
   const schedulerIntervalMs = normalizeGooglePostSchedulerIntervalMs(intervalMs);
   const pageSize = Math.min(100, Math.max(1, Number(limit) || 50));
   logger.info?.('Google Post weekly generation started', { settingsPageSize: pageSize });
@@ -247,7 +276,7 @@ export async function runWeeklyGooglePostGeneration({ gemini, redis, logger = co
               continue;
             }
           }
-          scheduled.push(await scheduleGeneratedDraft({ draft, settings, workspace: settings.workspace, userId: connection.user, operationModel, scheduleAction, draftModel, mediaModel }));
+          scheduled.push(await scheduleGeneratedDraft({ draft, settings, workspace: settings.workspace, userId: connection.user, operationModel, scheduleAction, draftModel, mediaModel, crossPublisher, mediaService }));
         }
       }
       const operations = settings.postMode === 'AUTOMATIC' && typeof operationModel.find === 'function' ? await operationModel.find({ workspace: settings.workspace, googleConnection: settings.googleConnection, accountId: settings.accountId, locationId: settings.locationId, status: { $in: ['SCHEDULED', 'QUEUED'] } }).sort({ scheduledAt: 1 }).limit(1).lean() : [];
@@ -259,7 +288,7 @@ export async function runWeeklyGooglePostGeneration({ gemini, redis, logger = co
       logger.info?.('Google Post weekly generation completed', result);
       results.push(result);
     } catch (error) {
-      logger.warn?.('Google Post weekly generation failed', { workspace, errorName: error?.name, code: error?.code ?? 'weekly_generation_failed' });
+      logger.warn?.('Google Post weekly generation failed', { workspace, errorName: error?.name, code: error?.code ?? 'weekly_generation_failed', errorMessage: String(error?.message ?? 'weekly generation failed').slice(0, 200) });
       await writeStatus({ lastResult: 'FAILED', lastError: error?.code ?? 'weekly_generation_failed' });
       results.push({ workspace, generated: 0, status: 'FAILED', reasonCode: error?.code ?? 'weekly_generation_failed' });
     } finally { await releaseRecoveryLock(redis, lockKey, token).catch(() => {}); }

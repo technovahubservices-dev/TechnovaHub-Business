@@ -82,6 +82,8 @@ test('cross-publishing rejects non-JPEG and oversized Drive assets before queuei
   await assert.rejects(() => pngService.prepare(input()), (error) => error.code === 'image_format_invalid');
   const { service: largeService } = setup({ asset: { _id: mediaAsset, workspace, googleConnection, driveFileId: 'drive-file', mimeType: 'image/jpeg', size: 5 * 1024 * 1024 + 1, status: 'ready' } });
   await assert.rejects(() => largeService.prepare(input()), (error) => error.code === 'image_file_too_large');
+  const { service: unknownSizeService } = setup({ asset: { _id: mediaAsset, workspace, googleConnection, driveFileId: 'drive-file', mimeType: 'image/jpeg', status: 'ready' } });
+  await assert.rejects(() => unknownSizeService.prepare(input()), (error) => error.code === 'image_file_too_large');
 });
 
 test('a Google retry reuses the same Instagram publication instead of publishing it again', async () => {

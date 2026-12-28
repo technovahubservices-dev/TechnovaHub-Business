@@ -3,7 +3,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { CalendarClock, Plus, RefreshCw, Save, X } from 'lucide-react';
 import { Badge, Notice } from './ui';
 import PostTargetFields from './PostTargetFields';
-import { apiMessage, googlePostAutomationApi } from '../services/api';
+import { apiMessage, googlePostAutomationApi, instagramApi } from '../services/api';
 import { googleId, googlePosts } from '../services/googlePosts';
 import { formatConfiguredTime, formatZonedDateTime, timePartsFrom24Hour, timeTo24Hour } from '../services/googlePostTime';
 import GooglePostMediaLibrary from './GooglePostMediaLibrary';
@@ -35,6 +35,9 @@ function validTimezone(value) {
 
 function formFromSettings(value = {}) {
   return {
+    publishToGoogle: value.publishToGoogle !== false,
+    publishToInstagram: value.publishToInstagram === true,
+    instagramConnection: value.instagramConnection ? String(value.instagramConnection) : '',
     automaticPostsEnabled: value.automaticPostsEnabled === true,
     imageAutomationEnabled: value.imageAutomationEnabled === true,
     postMode: value.postMode ?? 'SUGGESTIONS_ONLY',
@@ -51,13 +54,16 @@ export default function GooglePostAutomationPanel({ workspaceId, target, setTarg
   const targetLocationId = googleId(target?.location);
   const complete = Boolean(workspaceId && connection?.connected === true && selectedConnectionId && targetAccountId && targetLocationId);
   const [settings, setSettings] = useState(null);
-  const [form, setForm] = useState({ automaticPostsEnabled: false, imageAutomationEnabled: false, postMode: 'SUGGESTIONS_ONLY', postingFrequency: 'WEEKLY', preferredPostingDays: [], preferredPostingTimes: ['10:00'], timezone: 'UTC', enabledContentCategories: [] });
+  const [form, setForm] = useState({ publishToGoogle: true, publishToInstagram: false, instagramConnection: '', automaticPostsEnabled: false, imageAutomationEnabled: false, postMode: 'SUGGESTIONS_ONLY', postingFrequency: 'WEEKLY', preferredPostingDays: [], preferredPostingTimes: ['10:00'], timezone: 'UTC', enabledContentCategories: [] });
+  const [instagramState, setInstagramState] = useState({ loading: false, error: '', connections: [] });
   const [state, setState] = useState({ loading: false, saving: false, generating: false, error: '', errorCode: '', message: '' });
   const [consent, setConsent] = useState(false);
   const [oneTimeSchedules, setOneTimeSchedules] = useState([]);
   const [oneTime, setOneTime] = useState({ localDate: '', localTime: '', category: 'STANDARD', instructions: '', mediaId: '' });
   const selectOneTimeMedia = useCallback((mediaId) => setOneTime((current) => ({ ...current, mediaId })), []);
   const scope = useMemo(() => scopeFor({ workspaceId, target, connection: { ...connection, connectionId: selectedConnectionId } }), [workspaceId, targetAccountId, targetLocationId, selectedConnectionId]);
+  const instagramConnections = instagramState.connections.filter((item) => item.status === 'CONNECTED' && item.instagramAccountId);
+  const selectedInstagramConnection = instagramConnections.find((item) => item.connectionId === form.instagramConnection) || instagramConnections[0];
 
   async function load() {
     if (!complete) { setSettings(null); return; }
@@ -93,6 +99,21 @@ export default function GooglePostAutomationPanel({ workspaceId, target, setTarg
     return () => clearInterval(timer);
   }, [complete, scope.businessId, scope.connectionId, scope.accountId, scope.locationId]);
 
+  useEffect(() => {
+    if (!complete) { setInstagramState({ loading: false, error: '', connections: [] }); return undefined; }
+    const controller = new AbortController();
+    setInstagramState((current) => ({ ...current, loading: true, error: '' }));
+    instagramApi.status(controller.signal).then((value) => {
+      const connections = Array.isArray(value?.connections) ? value.connections : [];
+      setInstagramState({ loading: false, error: '', connections });
+      setForm((current) => current.instagramConnection || !connections.length ? current : ({ ...current, instagramConnection: connections.find((item) => item.status === 'CONNECTED')?.connectionId || '' }));
+    }).catch((error) => {
+      if (error?.code === 'ERR_CANCELED' || error?.name === 'CanceledError' || controller.signal.aborted) return;
+      setInstagramState({ loading: false, error: apiMessage(error, 'Unable to load Instagram connection status.'), connections: [] });
+    });
+    return () => controller.abort();
+  }, [complete, workspaceId]);
+
   function update(field, value) { setForm((current) => ({ ...current, [field]: value })); }
 
   function updatePostingTime(index, part, value) {
@@ -116,6 +137,10 @@ export default function GooglePostAutomationPanel({ workspaceId, target, setTarg
       setState((current) => ({ ...current, error: 'Explicit consent is required before enabling Automatic publishing.', message: '' }));
       return;
     }
+    if (form.publishToInstagram && (!selectedInstagramConnection || !form.publishToGoogle)) {
+      setState((current) => ({ ...current, error: !form.publishToGoogle ? 'Instagram publishing requires Google Business Profile publishing to remain enabled for the shared Drive media.' : 'Connect an Instagram Professional account before enabling Instagram publishing.', message: '' }));
+      return;
+    }
     setState((current) => ({ ...current, saving: true, error: '', message: '' }));
     try {
       const needsConsent = form.automaticPostsEnabled && !(settings?.consentStatus === 'GRANTED' && settings?.consentVersion === 'v1');
@@ -127,6 +152,9 @@ export default function GooglePostAutomationPanel({ workspaceId, target, setTarg
         preferredPostingTimes: form.preferredPostingTimes,
         enabledContentCategories: form.enabledContentCategories,
         imageAutomationEnabled: form.imageAutomationEnabled,
+         publishToGoogle: form.publishToGoogle,
+         publishToInstagram: form.publishToInstagram,
+         instagramConnection: form.publishToInstagram ? (form.instagramConnection || selectedInstagramConnection?.connectionId) : form.instagramConnection,
         consent,
       });
       let persisted = result.settings ?? null;
@@ -237,7 +265,10 @@ export default function GooglePostAutomationPanel({ workspaceId, target, setTarg
       <fieldset className="post-weekday-field"><legend>Posting weekday{automatic ? '' : 's'}</legend><div className="post-weekday-grid">{weekdays.map(([value, label]) => <label className="post-weekday-option" key={value}><input type={automatic ? 'radio' : 'checkbox'} name={automatic ? 'automatic-weekday' : undefined} checked={form.preferredPostingDays.includes(value)} onChange={(event) => update('preferredPostingDays', automatic ? [value] : (event.target.checked ? [...form.preferredPostingDays, value] : form.preferredPostingDays.filter((day) => day !== value)))} /><span>{label}</span></label>)}</div></fieldset>
       <label className="field post-categories-field"><span>Content categories</span><input value={form.enabledContentCategories.join(', ')} onChange={(event) => update('enabledContentCategories', event.target.value.split(',').map((value) => value.trim()).filter(Boolean))} placeholder="Updates, Events, Offers" /></label>
       <div className="post-automation-options">
-        <label className="post-checkbox-row"><input type="checkbox" checked={form.automaticPostsEnabled} onChange={(event) => update('automaticPostsEnabled', event.target.checked)} /><span><strong>Enable Automatic Publishing</strong><small>Requires explicit consent and a valid linked Google location.</small></span></label>
+         <label className="post-checkbox-row"><input type="checkbox" checked={form.automaticPostsEnabled} onChange={(event) => update('automaticPostsEnabled', event.target.checked)} /><span><strong>Enable Automatic Publishing</strong><small>Requires explicit consent and a valid linked Google location.</small></span></label>
+         <label className="post-checkbox-row"><input type="checkbox" checked={form.publishToGoogle} onChange={(event) => update('publishToGoogle', event.target.checked)} /><span><strong>Publish to Google Business Profile</strong><small>Keep the existing Google publication destination enabled.</small></span></label>
+         <label className="post-checkbox-row"><input type="checkbox" checked={form.publishToInstagram} onChange={(event) => update('publishToInstagram', event.target.checked)} /><span><strong>Also publish to Instagram</strong><small>Uses the same approved caption and eligible JPEG Drive image; requires a connected Professional account.</small></span></label>
+         {form.publishToInstagram && <div className="post-automation-instagram-option">{instagramConnections.length > 1 && <label className="field"><span>Instagram account</span><select value={form.instagramConnection || selectedInstagramConnection?.connectionId || ''} onChange={(event) => update('instagramConnection', event.target.value)}><option value="">Select an Instagram account</option>{instagramConnections.map((item) => <option value={item.connectionId} key={item.connectionId}>@{item.instagramUsername || item.instagramAccountId}</option>)}</select></label>}{instagramState.error && <Notice tone="error">{instagramState.error}</Notice>}{!instagramState.loading && !instagramState.error && !selectedInstagramConnection && <Notice tone="warning">Connect an Instagram Professional account before enabling this option.</Notice>}</div>}
         <label className="post-checkbox-row"><input type="checkbox" checked={consent} onChange={(event) => setConsent(event.target.checked)} /><span><strong>Consent to automatic Google Post publishing</strong><small>Consent version: {settings?.consentVersion ?? 'not recorded'}</small></span></label>
         <label className="post-checkbox-row"><input type="checkbox" checked={form.imageAutomationEnabled} onChange={(event) => update('imageAutomationEnabled', event.target.checked)} /><span><strong>Use rotating Drive images</strong><small>Requires a batch of at least 10 images and an approved HTTPS media proxy.</small></span></label>
       </div>

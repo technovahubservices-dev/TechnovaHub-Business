@@ -516,5 +516,33 @@ export function createGoogleDriveMediaService({ connectionService, mediaModel = 
     return `${proxyOrigin()}/api/google-post-media/proxy/${signProxyToken(media)}`;
   }
 
-  return { ensureFolder, uploadBatch, uploadSingle, uploadGeneratedImage, list, listPending, listAvailable, approve, reject, download, driveMetadata, streamProxy, streamPreview, publishSource, verifyProxyToken, reserve, release, consume };
+  // Instagram scheduled publications reuse the same Drive file and the same
+  // signed publishing proxy as Google. The reservation owner is supplied by
+  // the caller: a shared Google operation owns the reservation when both
+  // platforms are enabled; an Instagram publication owns it for Instagram-
+  // only callers. This keeps the existing proxy authorization boundary intact.
+  async function refreshForPublication({ workspaceId, assetId, googleConnectionId, driveFileId, publicationId }) {
+    let media = await mediaModel.findOne({ _id: assetId, workspace: workspaceId }).lean();
+    if (!media?.driveFileId || String(media.googleConnection) !== String(googleConnectionId) || (driveFileId && String(media.driveFileId) !== String(driveFileId))) {
+      throw Object.assign(new Error('The Instagram image is not linked to the publication Google Drive connection.'), { code: 'drive_asset_scope_mismatch', status: 409 });
+    }
+    const reservationId = publicationId ? String(publicationId) : '';
+    if (media.status !== 'RESERVED' || (reservationId && String(media.publicationId) !== reservationId)) {
+      if (!reservationId || media.status !== 'AVAILABLE') throw Object.assign(new Error('The Google Drive image is not reserved for this publication.'), { code: 'drive_asset_not_reserved', status: 409 });
+      media = await mediaModel.findOneAndUpdate(
+        { _id: media._id, workspace: workspaceId, status: 'AVAILABLE' },
+        { $set: { status: 'RESERVED', publicationId: reservationId, reservationToken: `${reservationId}:${randomUUID()}`, reservedAt: new Date(now()) } },
+        { new: true },
+      ).lean();
+      if (!media) throw Object.assign(new Error('The Google Drive image reservation changed before Instagram publication.'), { code: 'drive_asset_reservation_conflict', status: 409 });
+    }
+    const connection = await mediaConnection(media, workspaceId, undefined, { allowSignedLegacy: true });
+    if (!connection) throw Object.assign(new Error('The Google Drive connection for this image is unavailable.'), { code: 'drive_connection_not_found', status: 409 });
+    const metadata = await driveMetadata({ driveFileId: media.driveFileId, userId: connection.user, workspaceId, connectionId: media.googleConnection, legacyConnection: !connection.workspace });
+    if (metadata.trashed === true || (metadata.id && String(metadata.id) !== String(media.driveFileId))) throw Object.assign(new Error('The Google Drive image is no longer available.'), { code: 'drive_file_not_found', status: 409 });
+    resolvedImageMimeType(media, metadata);
+    return { asset: media, url: publishSource(media) };
+  }
+
+  return { ensureFolder, uploadBatch, uploadSingle, uploadGeneratedImage, list, listPending, listAvailable, approve, reject, download, driveMetadata, streamProxy, streamPreview, publishSource, refreshForPublication, verifyProxyToken, reserve, release, consume };
 }

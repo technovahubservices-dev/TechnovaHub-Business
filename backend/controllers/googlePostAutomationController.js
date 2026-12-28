@@ -8,6 +8,7 @@ import { assertTimezone } from '../services/postTimezone.js';
 import { calculateGooglePostScheduleStatus } from '../services/googlePostGenerationScheduler.js';
 import GooglePostWeeklyGeneration from '../models/GooglePostWeeklyGeneration.js';
 import { automaticWeeklyWeekKey } from '../services/googlePostWeeklyGenerationGuard.js';
+import InstagramConnection from '../models/InstagramConnection.js';
 
 async function checkScope(req, values) {
   if (!values.googleConnection || !values.accountId || !values.locationId) return null;
@@ -42,6 +43,13 @@ const calendarInvalid = (body, strictWeekly = false) => {
 };
 const hasTarget = (values) => values.googleConnection || values.accountId || values.locationId;
 const completeTarget = (values) => values.googleConnection && values.accountId && values.locationId;
+const validObjectId = (value) => value && mongoose.isObjectIdOrHexString(value);
+async function validateInstagramTarget({ workspace, connectionId }) {
+  if (!validObjectId(connectionId)) return { status: 400, code: 'instagram_connection_required', error: 'Connect a valid Instagram Professional account before enabling Instagram publishing.' };
+  const connection = await InstagramConnection.findOne({ _id: connectionId, workspace, status: 'CONNECTED' }).select('_id instagramAccountId').lean();
+  if (!connection || !String(connection.instagramAccountId || '').trim()) return { status: 409, code: 'instagram_connection_unavailable', error: 'The selected Instagram account is not connected or no longer eligible for publishing.' };
+  return null;
+}
 async function findAutomationSettings(values) {
   if (completeTarget(values)) { const exact = await GooglePostAutomationSettings.findOne(targetFilter(values)).lean(); if (exact) return exact; }
   return GooglePostAutomationSettings.findOne({ workspace: values.workspace }).lean();
@@ -113,11 +121,16 @@ export function createGooglePostAutomationController() {
       const current = await findAutomationSettings(values);
       const effectiveFrequency = body.postingFrequency ?? current?.postingFrequency ?? 'WEEKLY';
       const effectiveMode = body.postMode ?? current?.postMode ?? 'SUGGESTIONS_ONLY';
+      const effectiveInstagramPublishing = body.publishToInstagram ?? current?.publishToInstagram ?? false;
       if (effectiveFrequency === 'CUSTOM' && ['AUTOMATIC', 'SUGGESTIONS_ONLY'].includes(effectiveMode)) return res.status(400).json({ error: 'Recurring AI generation supports WEEKLY frequency only.', code: 'recurring_frequency_weekly_required' });
       if (body.automaticPostsEnabled === true && (!current || current.consentStatus !== 'GRANTED' || current.consentVersion !== 'v1' || !current.consentAcceptedAt || current.consentRevokedAt)) return res.status(400).json({ error: 'Use the explicit consent action before enabling automatic publishing.', code: 'consent_required' });
+      if (effectiveInstagramPublishing) {
+        const instagramError = await validateInstagramTarget({ workspace: values.workspace, connectionId: body.instagramConnection ?? current?.instagramConnection });
+        if (instagramError) return res.status(instagramError.status).json({ error: instagramError.error, code: instagramError.code });
+      }
       if ((body.automaticPostsEnabled === true || body.postMode === 'AUTOMATIC' || current?.automaticPostsEnabled === true) && (calendarInvalid({ ...current, ...body }, true))) { const strictError = calendarInvalid({ ...current, ...body }, true); return res.status(strictError.status).json({ error: strictError.error, code: strictError.code }); }
       const updateValues = { updatedBy: req.user._id, googleConnection: values.googleConnection, accountId: values.accountId, locationId: values.locationId };
-      for (const field of ['postingFrequency', 'preferredPostingDays', 'preferredPostingTimes', 'timezone', 'enabledContentCategories', 'imageAutomationEnabled']) if (body[field] !== undefined) updateValues[field] = body[field];
+      for (const field of ['postingFrequency', 'preferredPostingDays', 'preferredPostingTimes', 'timezone', 'enabledContentCategories', 'imageAutomationEnabled', 'publishToGoogle', 'publishToInstagram', 'instagramConnection']) if (body[field] !== undefined) updateValues[field] = body[field];
       if (body.postMode !== undefined) updateValues.postMode = body.postMode;
       if (body.automaticPostsEnabled !== undefined) updateValues.automaticPostsEnabled = body.automaticPostsEnabled;
       if (body.automaticPostsEnabled === true) updateValues.postMode = 'AUTOMATIC';

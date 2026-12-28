@@ -2,6 +2,8 @@ import { lookup } from 'node:dns/promises';
 import net from 'node:net';
 import { randomUUID } from 'node:crypto';
 import InstagramPublication from '../models/InstagramPublication.js';
+import GooglePostPublicationOperation from '../models/GooglePostPublicationOperation.js';
+import GoogleConnection from '../models/GoogleConnection.js';
 import { InstagramGraphError } from './instagramGraphService.js';
 
 const LEASE_MS = 120_000;
@@ -69,6 +71,25 @@ async function releaseOrFail(model, publication, leaseId, error, { retry, now })
   return details;
 }
 
+async function finalizeDriveMedia({ publication, workspaceId, connection, driveMediaService }) {
+  if (publication?.mediaProvider !== 'GOOGLE_DRIVE' || !driveMediaService?.consume) return;
+  const owner = connection?.user
+    ? connection
+    : await GoogleConnection.findOne({ _id: publication.googleConnection, workspace: workspaceId }).select('user').lean().catch(() => null);
+  if (!owner?.user) return;
+  let reservationId = publication.googlePostOperation || publication._id;
+  if (publication.googlePostOperation) {
+    const googleOperation = await GooglePostPublicationOperation.findOne({ _id: publication.googlePostOperation, workspace: workspaceId }).select('status').lean().catch(() => null);
+    if (googleOperation && ['SCHEDULED', 'QUEUED', 'PUBLISHING'].includes(googleOperation.status)) return;
+    reservationId = publication.googlePostOperation;
+  }
+  await driveMediaService.consume({
+    workspaceId,
+    publicationId: reservationId,
+    driveScope: { userId: owner.user, workspaceId, connectionId: publication.googleConnection, legacyConnection: false },
+  }).catch(() => {});
+}
+
 async function waitForReady(graph, token, containerId, sleep) {
   for (let attempt = 0; attempt < 5; attempt += 1) {
     const status = await graph.containerStatus(token, containerId);
@@ -99,7 +120,13 @@ export async function publishInstagramPublication({ publicationId, workspaceId, 
       let imageUrl = publication.mediaUrl;
       if (publication.mediaAsset) {
         if (!driveMediaService?.refreshForPublication) throw Object.assign(new Error('Google Drive media storage is not configured for this Instagram publication.'), { code: 'instagram_drive_not_configured', status: 503 });
-        const refreshed = await driveMediaService.refreshForPublication({ workspaceId, assetId: publication.mediaAsset, googleConnectionId: publication.googleConnection, driveFileId: publication.driveFileId });
+        const refreshed = await driveMediaService.refreshForPublication({
+          workspaceId,
+          assetId: publication.mediaAsset,
+          googleConnectionId: publication.googleConnection,
+          driveFileId: publication.driveFileId,
+          ...(publication.googlePostOperation ? { publicationId: publication.googlePostOperation } : {}),
+        });
         imageUrl = refreshed.url;
         const persistedUrl = await publicationModel.updateOne({ _id: publication._id, workspace: workspaceId, leaseId, status: 'PROCESSING' }, { $set: { mediaUrl: imageUrl } });
         if (persistedUrl?.matchedCount !== undefined && persistedUrl.matchedCount !== 1) throw Object.assign(new Error('The Instagram publication lease was lost before media validation.'), { code: 'publication_lease_lost', status: 409 });
@@ -129,14 +156,16 @@ export async function publishInstagramPublication({ publicationId, workspaceId, 
         if (error?.authRequired || error?.rateLimited || error?.retryable || !optionalStatusUnavailable) throw error;
       }
       const published = await graph.publishContainer(token, connection.instagramAccountId, containerId);
-      return { containerId, mediaId: published.id };
+      return { containerId, mediaId: published.id, connection };
     });
     const updated = await publicationModel.findOneAndUpdate({ _id: publication._id, workspace: workspaceId, leaseId, status: 'PROCESSING' }, { $set: { status: 'PUBLISHED', providerContainerId: result.containerId, instagramMediaId: result.mediaId, publishedAt: now(), heartbeatAt: null }, $unset: { leaseId: 1, leaseExpiresAt: 1, error: 1 } }, { new: true }).lean();
     if (!updated) return { status: 'STALE', reasonCode: 'publication_lease_lost' };
+    await finalizeDriveMedia({ publication: updated, workspaceId, connection: result.connection || { user: null }, driveMediaService });
     return { status: 'PUBLISHED', publication: updated };
   } catch (error) {
     const retry = Boolean(error?.retryable) && retryAllowed;
     const details = await releaseOrFail(publicationModel, publication, leaseId, error, { retry, now: current });
+    if (!retry) await finalizeDriveMedia({ publication, workspaceId, driveMediaService });
     if (retry) throw Object.assign(new Error(details.message), { code: details.code, retryable: true, providerCode: details.providerCode, status: details.httpStatus });
     return { status: 'FAILED', reasonCode: details.code, error: details };
   }

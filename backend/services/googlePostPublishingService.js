@@ -10,6 +10,7 @@ import { classifyGooglePostFailure, retryBackoff } from './googlePostRetryPolicy
 import { enqueueGooglePostPublicationRetry, enqueueGooglePostPublicationReconciliation, enqueuePostPublishedEmailNotification } from './jobQueue.js';
 import { notifySafely } from './notificationService.js';
 import GooglePostOneTimeSchedule from '../models/GooglePostOneTimeSchedule.js';
+import InstagramPublication from '../models/InstagramPublication.js';
 import { readStoredDraftPayload } from './googlePostPayload.js';
 import { queueOrDeliverPostPublishedEmail } from './postPublishedEmailService.js';
 const parent=(a,l)=>`accounts/${a}/locations/${l}`;
@@ -184,7 +185,14 @@ export async function publishGooglePostOperation({
     if (draftUpdate.matchedCount === 0) throw Object.assign(new Error('Draft publication could not be persisted.'), { code: 'draft_publish_persist_failed' });
     const operationUpdate = await GooglePostPublicationOperation.updateOne({ _id: op._id, status: 'PUBLISHING', version: expectedVersion }, { $set: { status: 'PUBLISHED', googlePostId: id, providerStatus: 200, publishedAt: now, completedAt: now } });
     if (operationUpdate.matchedCount === 0) throw Object.assign(new Error('Publication operation state changed before completion.'), { code: 'operation_publish_persist_failed' });
-    if (reservedMedia) await mediaService.consume({ workspaceId, publicationId: op._id, now, driveScope: { userId: connection.user, workspaceId, connectionId: op.googleConnection } });
+    if (reservedMedia) {
+      let instagram = op.instagramPublication
+        ? await InstagramPublication.findOne({ _id: op.instagramPublication, workspace: workspaceId }).select('status').lean().catch(() => null)
+        : null;
+      if (!instagram) instagram = await InstagramPublication.findOne({ googlePostOperation: op._id, workspace: workspaceId }).select('status').lean().catch(() => null);
+      const instagramStillNeedsMedia = instagram && !['PUBLISHED', 'FAILED', 'CANCELLED'].includes(instagram.status);
+      if (!instagramStillNeedsMedia) await mediaService.consume({ workspaceId, publicationId: op._id, now, driveScope: { userId: connection.user, workspaceId, connectionId: op.googleConnection } });
+    }
     await synchronizeScheduledAction({ operation: op, status: 'PUBLISHED', googlePostId: id, providerStatus: 200 });
     await syncOneTime(op, 'PUBLISHED', undefined, id);
     void notify({ workspace: workspaceId, recipient: connection?.user, type: 'POST_PUBLISHED', title: 'Google Post published', message: 'Google confirmed a scheduled post was published.', relatedResourceType: 'google_post_operation', relatedResourceId: String(op._id) });

@@ -54,6 +54,10 @@ test('Google Posts automation panel exposes persisted settings, consent and week
   assert.match(panel, /preferredPostingTimes/);
   assert.match(panel, /timezone/);
   assert.match(panel, /Generate weekly drafts/);
+  assert.match(panel, /publishToGoogle/);
+  assert.match(panel, /publishToInstagram/);
+  assert.match(panel, /Also publish to Instagram/);
+  assert.match(panel, /instagramApi\.status/);
 });
 
 test('Google Posts automation exposes the Drive rotation library and ten-image batch upload', async () => {

@@ -2,6 +2,11 @@ import mongoose from 'mongoose';
 
 const schema = new mongoose.Schema({
   workspace: { type: mongoose.Schema.Types.ObjectId, ref: 'Business', required: true, unique: true, index: true },
+  // Google remains enabled for existing settings. The explicit flag lets the
+  // scheduler keep platform selection separate from consent/mode controls.
+  publishToGoogle: { type: Boolean, default: true },
+  publishToInstagram: { type: Boolean, default: false },
+  instagramConnection: { type: mongoose.Schema.Types.ObjectId, ref: 'InstagramConnection' },
   automaticPostsEnabled: { type: Boolean, default: false },
   imageAutomationEnabled: { type: Boolean, default: false },
   postMode: { type: String, enum: ['AUTOMATIC', 'SUGGESTIONS_ONLY'], default: 'SUGGESTIONS_ONLY' },

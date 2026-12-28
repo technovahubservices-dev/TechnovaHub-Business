@@ -16,6 +16,7 @@ const schema = new mongoose.Schema({
   mediaAsset: { type: mongoose.Schema.Types.ObjectId, ref: 'MediaAsset' },
   mediaProvider: { type: String, enum: ['GOOGLE_DRIVE', 'EXTERNAL_URL'], default: 'EXTERNAL_URL' },
   googleConnection: { type: mongoose.Schema.Types.ObjectId, ref: 'GoogleConnection', index: true },
+  googlePostOperation: { type: mongoose.Schema.Types.ObjectId, ref: 'GooglePostPublicationOperation', index: true },
   driveFileId: String,
   mediaUrl: { type: String, required: true, maxlength: 2048 },
   providerContainerId: String,

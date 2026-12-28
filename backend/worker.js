@@ -53,6 +53,7 @@ import { enqueueDueSeoAudits } from './services/seoAuditScheduleService.js';
 import { createInstagramConnectionService } from './services/instagramConnectionService.js';
 import { createInstagramDriveMediaService } from './services/instagramDriveMediaService.js';
 import { publishInstagramPublication, recoverStaleInstagramPublications } from './services/instagramPublishingService.js';
+import { createGoogleInstagramCrossPublishService } from './services/googleInstagramCrossPublishService.js';
 
 installProcessStreamGuards();
 
@@ -203,6 +204,9 @@ if (!redis) {
     if (instagramConnection) await recoverStaleInstagramPublications({ enqueue: enqueueInstagramPublication }).catch((error) => console.error('Instagram startup recovery failed', { errorName: error?.name, code: error?.code ?? 'instagram_recovery_failed' }));
     const googleDriveMedia = googleConnection ? createGoogleDriveMediaService({ connectionService: googleConnection }) : null;
     if (googleConnection) googleConnection.mediaService = googleDriveMedia;
+    const weeklyCrossPublisher = instagramConnection && googleDriveMedia
+      ? createGoogleInstagramCrossPublishService({ assetModel: GoogleDriveMedia, assetReadyStatuses: ['AVAILABLE', 'RESERVED'], allowUnknownSize: true, driveMediaService: googleDriveMedia })
+      : null;
     const redisClient = await queue.getBackend().client;
     const monthlyReportService = createMonthlyAnalyticsReportService({ connectionService: googleConnection });
     const monthlyReportScheduler = startMonthlyReportScheduler({ run: () => enqueuePreviousMonthReports({ queue }), logger: console });
@@ -215,7 +219,7 @@ if (!redis) {
       redisClient,
       recover: recoverAllGooglePostWorkspaces,
       generationIntervalMs: postGenerationIntervalMs,
-      generate: () => runWeeklyGooglePostGeneration({ gemini: ai, redis: redisClient, generationService, intervalMs: postGenerationIntervalMs }),
+      generate: () => runWeeklyGooglePostGeneration({ gemini: ai, redis: redisClient, generationService, intervalMs: postGenerationIntervalMs, crossPublisher: weeklyCrossPublisher, mediaService: googleDriveMedia }),
     });
     const postRecoveryScheduler = postSchedulers.recovery;
     const postGenerationScheduler = postSchedulers.generation;

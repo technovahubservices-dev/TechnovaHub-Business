@@ -40,6 +40,8 @@ export function createGoogleInstagramCrossPublishService({
   googleConnectionModel = GoogleConnection,
   assetModel = MediaAsset,
   publicationModel = InstagramPublication,
+  assetReadyStatuses = ['ready'],
+  allowUnknownSize = false,
   driveMediaService,
   enqueue = enqueueInstagramPublication,
   now = () => new Date(),
@@ -54,6 +56,8 @@ export function createGoogleInstagramCrossPublishService({
     scheduledAt = now(),
     draftId,
     idempotencyKey,
+    mediaUrl,
+    googlePostOperationId,
   } = {}) {
     if (!mongoose.isObjectIdOrHexString(workspaceId)) throw failure('A workspace is required for Instagram cross-publishing.', 'workspace_required', 400);
     if (!mongoose.isObjectIdOrHexString(userId)) throw failure('An authenticated user is required for Instagram cross-publishing.', 'user_required', 403);
@@ -67,24 +71,26 @@ export function createGoogleInstagramCrossPublishService({
     const [instagramConnection, googleConnection, asset] = await Promise.all([
       instagramConnectionModel.findOne({ _id: instagramConnectionId, workspace: workspaceId, status: 'CONNECTED' }).select('_id workspace status').lean(),
       googleConnectionModel.findOne({ _id: googleConnectionId, workspace: workspaceId, user: userId }).select('_id workspace user').lean(),
-      assetModel.findOne({ _id: mediaAssetId, workspace: workspaceId, status: 'ready' }).select('_id workspace googleConnection driveFileId mimeType size').lean(),
+      assetModel.findOne({ _id: mediaAssetId, workspace: workspaceId, status: { $in: assetReadyStatuses } }).select('_id workspace googleConnection driveFileId mimeType size status').lean(),
     ]);
     if (!instagramConnection) throw failure('The selected Instagram account is not connected to this workspace.', 'instagram_connection_missing');
     if (!googleConnection) throw failure('The selected Google Drive connection is not available in this workspace.', 'drive_connection_not_found', 403);
     if (!asset?.driveFileId || String(asset.googleConnection) !== String(googleConnectionId)) throw failure('Upload the image through the selected Google Drive connection.', 'drive_asset_scope_mismatch');
     if (asset.mimeType !== 'image/jpeg') throw failure('Instagram cross-publishing requires a JPEG image.', 'image_format_invalid', 400);
-    if (!Number.isFinite(Number(asset.size)) || Number(asset.size) > MAX_IMAGE_BYTES) throw failure('The Instagram image must be no larger than 5 MB.', 'image_file_too_large', 400);
+    if ((!allowUnknownSize && !Number.isFinite(Number(asset.size))) || (Number.isFinite(Number(asset.size)) && Number(asset.size) > MAX_IMAGE_BYTES)) throw failure('The Instagram image must be no larger than 5 MB.', 'image_file_too_large', 400);
     if (!driveMediaService?.refreshForPublication) throw failure('Google Drive media storage is not configured for Instagram.', 'instagram_drive_not_configured', 503);
 
     // This verifies the current Drive metadata and permission before Google
     // publication starts. The worker refreshes the URL again immediately
     // before creating the Meta container for future scheduled posts.
-    const refreshed = await driveMediaService.refreshForPublication({
-      workspaceId,
-      assetId: asset._id,
-      googleConnectionId,
-      driveFileId: asset.driveFileId,
-    });
+    const refreshed = mediaUrl
+      ? { url: mediaUrl }
+      : await driveMediaService.refreshForPublication({
+        workspaceId,
+        assetId: asset._id,
+        googleConnectionId,
+        driveFileId: asset.driveFileId,
+      });
     if (!refreshed?.url) throw failure('Google Drive did not provide a public media URL.', 'drive_media_url_missing', 503);
 
     const key = String(idempotencyKey || crossPublicationKey({ workspaceId, draftId, instagramConnectionId, mediaAssetId, caption, scheduledAt: at })).slice(0, 200);
@@ -101,6 +107,7 @@ export function createGoogleInstagramCrossPublishService({
         mediaAsset: asset._id,
         mediaProvider: 'GOOGLE_DRIVE',
         googleConnection: googleConnectionId,
+        ...(googlePostOperationId ? { googlePostOperation: googlePostOperationId } : {}),
         driveFileId: asset.driveFileId,
         mediaUrl: refreshed.url,
         scheduledAt: at,
