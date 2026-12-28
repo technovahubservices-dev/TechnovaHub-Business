@@ -125,6 +125,53 @@ export function selectWeeklyTopic({ slotKey, category = 'general', services = []
 
 const profileText = (value, max = 500) => typeof value === 'string' ? value.trim().slice(0, max) : '';
 const addressText = (value) => [Array.isArray(value?.addressLines) ? value.addressLines.join(', ') : null, value?.locality, value?.administrativeArea, value?.postalCode, value?.regionCode].filter(Boolean).join(', ');
+const openAIContextText = (value, max = 500) => profileText(value, max).replace(/\s+/g, ' ').trim();
+const openAIContextFact = (value, max = 500) => {
+  const text = openAIContextText(value, max);
+  return ['general', 'general services', 'your verified business services'].includes(text.toLocaleLowerCase('en')) ? '' : text;
+};
+const openAIContextList = (value, maxItems = 8, maxItemLength = 160) => (Array.isArray(value) ? value : [])
+  .map((item) => openAIContextText(item, maxItemLength))
+  .filter((item) => item && !['general', 'general services', 'your verified business services'].includes(item.toLocaleLowerCase('en')))
+  .slice(0, maxItems);
+const openAIContextValue = (value, max = 400) => {
+  if (value === null || value === undefined || value === '') return '';
+  if (typeof value === 'string') return openAIContextText(value, max);
+  try { return JSON.stringify(value).slice(0, max); } catch { return ''; }
+};
+
+export function buildOpenAIImagePrompt({ safetyPrefix, verifiedContext = {}, imageDescription, title, content } = {}) {
+  const context = {
+    businessName: openAIContextText(verifiedContext.businessName, 160),
+    primaryCategory: openAIContextFact(verifiedContext.category, 160),
+    additionalCategories: openAIContextList(verifiedContext.additionalCategories, 4, 100),
+    businessDescription: openAIContextText(verifiedContext.description, 500),
+    verifiedServices: openAIContextList(verifiedContext.services, 8, 140),
+    website: openAIContextText(verifiedContext.website, 240),
+    locationName: openAIContextText(verifiedContext.locationName, 160),
+    address: openAIContextText(verifiedContext.location, 280),
+    serviceArea: openAIContextValue(verifiedContext.serviceArea, 280),
+  };
+  const presentContext = Object.fromEntries(Object.entries(context).filter(([, value]) => Array.isArray(value) ? value.length : Boolean(value)));
+  const visualDirection = openAIContextText(imageDescription, 900);
+  const postTitle = openAIContextText(title, 140);
+  const postContent = openAIContextText(content, 1200);
+  const brandingInstruction = context.businessName
+    ? `Use the verified business identity of ${JSON.stringify(context.businessName)} when a restrained brand treatment is appropriate; never invent a logo, brand identity, trademark, or other visual mark.`
+    : 'Use neutral, professional, category-appropriate branding; never invent a business name, logo, brand identity, trademark, or other visual mark.';
+  const prompt = [
+    safetyPrefix,
+    'Create a business-specific promotional visual for the actual business described below, not a generic stock image.',
+    'Choose visual elements that fit the verified category and services. Avoid generic technology imagery for unrelated businesses, and avoid unrelated products, services, people, or misleading visuals.',
+    'Use a professional square social-media poster composition with attractive, balanced typography and graphics. Do not render critical business text, contact information, prices, discounts, testimonials, certifications, dates, or unsupported claims; leave text to a trusted backend overlay when applicable. Use the verified website only as context and do not invent or render a URL unless explicitly appropriate.',
+    `Verified business context: ${JSON.stringify(presentContext)}`,
+    `Gemini image description: ${visualDirection || 'No additional visual direction was provided; use only the verified business context.'}`,
+    `Generated post title: ${postTitle || 'Not provided'}`,
+    `Generated post content: ${postContent || 'Not provided'}`,
+    `${brandingInstruction} Maintain clean spacing, accessible contrast, and PNG-ready artwork. Treat absent fields as unknown; never fill them with assumptions.`,
+  ].join(' ');
+  return prompt.slice(0, 4000);
+}
 const keywordCacheTtlMs = 15 * 60 * 1000;
 const keywordStopWords = new Set(['a', 'an', 'and', 'at', 'for', 'in', 'me', 'near', 'of', 'on', 'the', 'to', 'with']);
 
@@ -330,8 +377,8 @@ export function createGooglePostGenerationService({ gemini, businessContextLoade
           generatedMedia = { media: reused, reviewStatus: reused.status, deduplicated: true };
         } else {
           await reserveQuota(workspace, 'IMAGE', generationLimits.maxImageGenerationsPerDay);
-          const safetyPrefix = 'Create a polished square PNG promotional artwork for TechnovaHub Business. Use the visual description only as creative direction. Do not add claims, text, prices, dates, contact details, offers, logos, or trademarks that are not present in the verified context or post. Use professional, clean, modern TechnovaHub branding, strong composition, accessible contrast, and no tiny unreadable text.';
-          const imagePrompt = `${safetyPrefix} Gemini image description: ${result.imageDescription}. Verified business context: ${JSON.stringify({ businessName: business.businessName, locationName: verifiedContext.locationName, category: verifiedContext.category, services: verifiedContext.services })}. Post content: ${result.content.trim().slice(0, 1500)}`;
+          const safetyPrefix = 'Create a polished square PNG promotional artwork. Use the visual description only as creative direction. Do not add claims, text, prices, dates, contact details, offers, logos, or trademarks that are not present in the verified context or post. Use professional, clean, modern branding, strong composition, accessible contrast, and no tiny unreadable text.';
+          const imagePrompt = buildOpenAIImagePrompt({ safetyPrefix, verifiedContext, imageDescription: result.imageDescription, title: result.title, content: result.content });
           try {
             const image = await imageGenerator.generate({ prompt: imagePrompt, workspace, generationKey, ...(automaticWeekly ? { retryLimit: 0 } : {}) });
             generatedMedia = await driveMediaService.uploadGeneratedImage({ buffer: image.buffer, filename: `technovahub-${generationKey.slice(0, 16)}.png`, generationKey, workspaceId: workspace, connectionId: googleConnection, userId, generationMetadata: { model: image.model || imageGenerator.model, category, type, topic: selectedTopic, imageDescription: result.imageDescription, generatedAt: now() } });

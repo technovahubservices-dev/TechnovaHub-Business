@@ -3,7 +3,7 @@ import test from 'node:test';
 import { readOpenAIConfig } from '../config/openai.js';
 import { reserveAIGenerationQuota } from '../services/aiGenerationQuotaService.js';
 import { createOpenAIImageGenerationService, validateGeneratedPng } from '../services/openaiImageGenerationService.js';
-import { createGooglePostGenerationService, selectWeeklyTopic } from '../services/googlePostGenerationService.js';
+import { buildOpenAIImagePrompt, createGooglePostGenerationService, selectWeeklyTopic } from '../services/googlePostGenerationService.js';
 import { scheduleGeneratedDraft } from '../services/googlePostGenerationScheduler.js';
 import { runOneTimeGooglePostScheduleRecovery } from '../services/googlePostOneTimeScheduleService.js';
 import { createGoogleDriveMediaService } from '../services/googleDriveMediaService.js';
@@ -205,6 +205,112 @@ test('weekly topic selection is deterministic, category-specific and avoids prio
   assert.equal(first, repeated);
   assert.match(first, /Google Business Profile optimization/);
   assert.notEqual(same, first);
+});
+
+test('OpenAI prompt gives a software business relevant verified context and Gemini direction', () => {
+  const prompt = buildOpenAIImagePrompt({
+    safetyPrefix: 'Create a square PNG.',
+    verifiedContext: {
+      businessName: 'TechnovaHub Business',
+      category: 'Software company',
+      additionalCategories: ['Marketing agency'],
+      description: 'Business software and Google Business Profile automation for local companies.',
+      services: ['Google Business Profile automation', 'Business analytics dashboards'],
+      website: 'https://technovahub.example',
+      locationName: 'Bengaluru office',
+      location: 'Bengaluru, Karnataka, IN',
+      serviceArea: 'India',
+    },
+    imageDescription: 'A clean dashboard-inspired promotional scene with local business growth motifs.',
+    title: 'Smarter local business automation',
+    content: 'Automate your profile workflow and understand business performance with practical tools.',
+  });
+  assert.match(prompt, /TechnovaHub Business/);
+  assert.match(prompt, /Software company/);
+  assert.match(prompt, /Google Business Profile automation/);
+  assert.match(prompt, /Bengaluru/);
+  assert.match(prompt, /Gemini image description: A clean dashboard-inspired promotional scene/);
+  assert.match(prompt, /Smarter local business automation/);
+  assert.match(prompt, /Avoid generic technology imagery for unrelated businesses/);
+});
+
+test('OpenAI prompt selects restaurant-specific context without unrelated technology assumptions', () => {
+  const prompt = buildOpenAIImagePrompt({
+    safetyPrefix: 'Create a square PNG.',
+    verifiedContext: {
+      businessName: 'Spice Garden',
+      category: 'Indian restaurant',
+      description: 'A neighborhood restaurant serving regional vegetarian dishes.',
+      services: ['Dine-in', 'Vegetarian regional cuisine'],
+      locationName: 'Indiranagar',
+    },
+    imageDescription: 'Warm plated regional cuisine in a welcoming dining setting.',
+    content: 'Discover our carefully prepared vegetarian regional dishes.',
+  });
+  assert.match(prompt, /Indian restaurant/);
+  assert.match(prompt, /Vegetarian regional cuisine/);
+  assert.match(prompt, /Warm plated regional cuisine/);
+  assert.doesNotMatch(prompt, /software dashboard/i);
+});
+
+test('OpenAI prompt omits unavailable business facts and stays within the provider limit', () => {
+  const prompt = buildOpenAIImagePrompt({
+    safetyPrefix: 'Create a square PNG.',
+    verifiedContext: {
+      businessName: 'Local Services',
+      category: 'general',
+      description: null,
+      services: ['general services'],
+      website: undefined,
+      locationName: null,
+      location: undefined,
+      serviceArea: null,
+    },
+    imageDescription: 'A simple professional service illustration.',
+    title: 'A useful service update',
+    content: 'Learn more about our available service options.',
+  });
+  assert.doesNotMatch(prompt, /general services/);
+  assert.doesNotMatch(prompt, /undefined|null/);
+  assert.match(prompt, /A simple professional service illustration/);
+  assert.ok(prompt.length <= 4000);
+
+  const oversized = buildOpenAIImagePrompt({
+    safetyPrefix: 'Create a square PNG.',
+    verifiedContext: { businessName: 'A'.repeat(1000), description: 'B'.repeat(2000), services: ['C'.repeat(1000)] },
+    imageDescription: 'D'.repeat(2000),
+    content: 'E'.repeat(2000),
+  });
+  assert.ok(oversized.length <= 4000);
+});
+
+test('OpenAI prompt uses the verified business identity without inventing brand assets', () => {
+  const technovahubPrompt = buildOpenAIImagePrompt({
+    safetyPrefix: 'Create a square PNG.',
+    verifiedContext: { businessName: 'TechnovaHub Business', category: 'Software company' },
+    imageDescription: 'A clean business software workflow visual.',
+  });
+  assert.match(technovahubPrompt, /TechnovaHub Business/);
+  assert.match(technovahubPrompt, /never invent a logo, brand identity, trademark/i);
+
+  const restaurantPrompt = buildOpenAIImagePrompt({
+    safetyPrefix: 'Create a square PNG.',
+    verifiedContext: { businessName: 'Spice Garden', category: 'Indian restaurant' },
+    imageDescription: 'A warm restaurant dining visual.',
+  });
+  assert.match(restaurantPrompt, /Spice Garden/);
+  assert.doesNotMatch(restaurantPrompt, /TechnovaHub/i);
+});
+
+test('OpenAI prompt uses neutral branding when the business name is unavailable', () => {
+  const prompt = buildOpenAIImagePrompt({
+    safetyPrefix: 'Create a square PNG.',
+    verifiedContext: { category: 'Restaurant' },
+    imageDescription: 'A professional dining visual.',
+  });
+  assert.match(prompt, /neutral, professional, category-appropriate branding/i);
+  assert.doesNotMatch(prompt, /TechnovaHub/i);
+  assert.match(prompt, /never invent a business name/i);
 });
 
 test('Gemini imageDescription is validated, persisted and passed directly to OpenAI', async () => {
