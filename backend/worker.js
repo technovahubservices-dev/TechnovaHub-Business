@@ -6,6 +6,8 @@ import ScheduledAction from './models/ScheduledAction.js';
 import { REVIEW_DRAFT_BACKFILL, processReviewDraftJob } from './services/reviewReplyBackfillService.js';
 import { createReviewGemini } from './services/reviewGeminiGate.js';
 import { readAiConfig } from './config/ai.js';
+import { readOpenAIConfig } from './config/openai.js';
+import { createOpenAIImageGenerationService } from './services/openaiImageGenerationService.js';
 import { configureReviewPolling } from './services/reviewPollingScheduler.js';
 import { closeJobQueue, getFailedJobDiagnostics, getJobQueue, getJobQueueCounts, getReviewPollingSchedulerMetadata, jobQueueName, redisOptions } from './services/jobQueue.js';
 import { readGoogleConfig } from './config/google.js';
@@ -39,6 +41,8 @@ import { createMonthlyAnalyticsReportService, MONTHLY_REPORT_JOB } from './servi
 import { googlePerformanceClient } from './services/googlePerformanceClient.js';
 import { enqueuePreviousMonthReports, startMonthlyReportScheduler } from './services/monthlyReportScheduler.js';
 import { createGoogleDriveMediaService } from './services/googleDriveMediaService.js';
+import AIGenerationUsage from './models/AIGenerationUsage.js';
+import GoogleDriveMedia from './models/GoogleDriveMedia.js';
 import { deliverPostPublishedEmailNotification } from './services/postPublishedEmailService.js';
 import { executeSeoAudit, seoAuditRecoveryIntervalMs } from './services/seoAuditJobService.js';
 import { recoverStaleSeoAudits } from './services/seoAuditRecoveryService.js';
@@ -155,7 +159,7 @@ if (!redis) {
     await connectDatabase(process.env.MONGODB_URI);
     await ensureGooglePostGenerationIndexes();
      await SeoAuditSchedule.init();
-    await Promise.all([ReviewProcessingClaim.init(), ReviewReplyDraft.init()]);
+    await Promise.all([ReviewProcessingClaim.init(), ReviewReplyDraft.init(), GoogleDriveMedia.init(), AIGenerationUsage.init()]);
      const queue = await getJobQueue();
      const seoAuditScheduler = setInterval(() => { enqueueDueSeoAudits({ queue }).catch((error) => console.warn('SEO audit scheduler failed', { errorName: error?.name, code: error?.code ?? 'seo_schedule_failed' })); }, 60_000);
      seoAuditScheduler.unref?.();
@@ -172,8 +176,10 @@ if (!redis) {
     }, 60_000);
     automaticPublishingRecovery.unref?.();
     const reviewAiConfig = readAiConfig();
+    const openAIConfig = readOpenAIConfig();
     const ai = createReviewGemini(reviewAiConfig, await queue.getBackend().client);
-    console.info('Review suggestion worker configuration', { model: reviewAiConfig.model, geminiKeyConfigured: Boolean(reviewAiConfig.apiKey) });
+    const imageGenerator = createOpenAIImageGenerationService({ config: openAIConfig });
+    console.info('Review suggestion worker configuration', { model: reviewAiConfig.model, geminiKeyConfigured: Boolean(reviewAiConfig.apiKey), openAIImageModel: openAIConfig.imageModel, openAIImageKeyConfigured: Boolean(openAIConfig.apiKey) });
     await configureReviewPollingSafely();
     try {
       const scheduler = await getReviewPollingSchedulerMetadata();
@@ -200,7 +206,7 @@ if (!redis) {
     const monthlyReportScheduler = startMonthlyReportScheduler({ run: () => enqueuePreviousMonthReports({ queue }), logger: console });
     console.info('Monthly analytics report scheduler initialized', { intervalMs: Number(process.env.MONTHLY_REPORT_INTERVAL_MS || 60 * 60 * 1000) });
     const recoverAllGooglePostWorkspaces = createGooglePostRecoveryRunner({ googleConnection, redisClient, recover: (options) => recoverStaleGooglePostOperations({ ...options, queue }) });
-    const generationService = createGooglePostGenerationService({ gemini: ai, businessContextLoader: createGooglePostProfileContextLoader({ connectionService: googleConnection, profileClient: googleBusinessProfileClient }), keywordContextLoader: createGooglePostKeywordContextLoader({ connectionService: googleConnection, performanceClient: googlePerformanceClient }) });
+    const generationService = createGooglePostGenerationService({ gemini: ai, imageGenerator, driveMediaService: googleDriveMedia, usageModel: AIGenerationUsage, generationLimits: openAIConfig, businessContextLoader: createGooglePostProfileContextLoader({ connectionService: googleConnection, profileClient: googleBusinessProfileClient }), keywordContextLoader: createGooglePostKeywordContextLoader({ connectionService: googleConnection, performanceClient: googlePerformanceClient }) });
     const postGenerationIntervalMs = googlePostSchedulerIntervalMs();
     const postSchedulers = initializeGooglePostSchedulers({
       googleConnection,

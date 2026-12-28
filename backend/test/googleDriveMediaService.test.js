@@ -109,6 +109,19 @@ test('Drive media reservations are atomic and idempotent for a publication', asy
   assert.equal(calls[1].filter.status, 'AVAILABLE');
 });
 
+test('a selected Drive image reservation is constrained to that exact AVAILABLE media ID', async () => {
+  const calls = [];
+  let invocation = 0;
+  const mediaModel = {
+    findOneAndUpdate: (filter) => { calls.push(filter); invocation += 1; return { lean: async () => invocation === 1 ? null : ({ _id: 'asset-selected', driveFileId: 'file-selected', status: 'RESERVED' }) }; },
+  };
+  const service = createGoogleDriveMediaService({ connectionService: { withAccessToken: async (_user, operation) => ({ data: await operation('token') }) }, mediaModel, driveFactory: () => ({}) });
+  const result = await service.reserve({ workspaceId: 'workspace-1', publicationId: 'operation-1', mediaId: 'asset-selected' });
+  assert.equal(result._id, 'asset-selected');
+  assert.deepEqual(calls[0], { workspace: 'workspace-1', publicationId: 'operation-1', status: 'RESERVED', _id: 'asset-selected' });
+  assert.deepEqual(calls[1], { workspace: 'workspace-1', status: 'AVAILABLE', _id: 'asset-selected' });
+});
+
 test('reserved media receives an expiring signed HTTPS proxy URL', () => {
   const old = { secret: process.env.GOOGLE_POST_MEDIA_PROXY_SECRET, origin: process.env.PUBLIC_API_URL };
   process.env.GOOGLE_POST_MEDIA_PROXY_SECRET = 'x'.repeat(32);

@@ -10,6 +10,7 @@ import { useDrafts, useGoogle } from '../hooks/contexts';
 import { useAuth } from '../hooks/contexts';
 import GooglePostWeeklyCalendar from '../components/GooglePostRecurringSlots';
 import GooglePostAutomationPanel from '../components/GooglePostAutomationPanel';
+import { MediaThumbnail } from '../components/GooglePostMediaLibrary';
 import { googleId, persistGooglePostTarget, postState, readGooglePostTarget, targetComplete } from '../services/googlePosts';
 import { apiMessage, googlePostAutomationApi } from '../services/api';
 import { formatZonedDateTime } from '../services/googlePostTime';
@@ -97,6 +98,31 @@ function ServerDraftList({ drafts, target, workspaceId, connectionId, onSchedule
     {message && <tr><td colSpan="4"><Notice tone="success">{message}</Notice></td></tr>}
     {drafts.map((draft) => { const id = draft._id ?? draft.id; if (!id) return null; const oneTimeTest = Boolean(draft.generationSlotKey) && !draft.scheduledAt && draft.aiGenerated === true; const approved = draft.approvalStatus === 'APPROVED' || approvedIds.has(id); const alreadyScheduled = scheduledIds.has(id); return <tr key={id}><td><Link to={`/posts?post=${id}`}>{draft.title || 'Untitled Google Post'}</Link></td><td>{draft.scheduledAt ? formatZonedDateTime(draft.scheduledAt, draft.scheduledTimezone || 'UTC') : 'Not scheduled'}</td><td><Badge tone={draft.approvalStatus === 'REJECTED' || draft.status === 'REJECTED' ? 'warning' : approved ? 'success' : 'neutral'}>{approved ? 'Approved' : draft.approvalStatus === 'REJECTED' || draft.status === 'REJECTED' ? 'Rejected' : draft.status || 'DRAFT'}</Badge></td><td><Badge tone="purple">AI generated</Badge>{oneTimeTest && !approved && draft.approvalStatus === 'PENDING' && <button className="button button-secondary button-small" disabled={busy === id} onClick={() => approveTestDraft(draft)}>{busy === id ? 'Approving…' : 'Review & approve'}</button>}{oneTimeTest && approved && <button className="button button-secondary button-small" disabled={busy === id || alreadyScheduled} onClick={() => scheduleTestDraft(draft)}>{busy === id ? 'Scheduling…' : alreadyScheduled ? 'Scheduled' : 'Schedule test in 5 min'}</button>}</td></tr>; })}
   </tbody></table></div>;
+}
+
+function GeneratedDraftReviewQueue({ drafts, target, workspaceId, connectionId }) {
+  const [queue, setQueue] = useState(() => drafts.filter((draft) => draft.aiGenerated === true && draft.status === 'DRAFT' && draft.approvalStatus === 'PENDING'));
+  const [busy, setBusy] = useState('');
+  const [error, setError] = useState('');
+  useEffect(() => { setQueue(drafts.filter((draft) => draft.aiGenerated === true && draft.status === 'DRAFT' && draft.approvalStatus === 'PENDING')); }, [drafts]);
+  if (!queue.length) return null;
+  async function review(draft, action) {
+    const id = draft._id ?? draft.id;
+    const accountId = googleId(target?.account);
+    const locationId = googleId(target?.location);
+    if (!id || !workspaceId || !connectionId || !accountId || !locationId) return;
+    const prompt = action === 'approve' ? `Approve this AI-generated Google Post?\n\n${String(draft.content || '').trim()}` : `Reject this AI-generated Google Post?\n\n${String(draft.content || '').trim()}`;
+    if (!window.confirm(prompt)) return;
+    setBusy(id); setError('');
+    try {
+      const input = { businessId: workspaceId, connectionId, accountId, locationId };
+      if (action === 'approve') await googlePostAutomationApi.approveDraft(id, input);
+      else await googlePostAutomationApi.rejectDraft(id, input);
+      setQueue((current) => current.filter((item) => String(item._id ?? item.id) !== String(id)));
+    } catch (failure) { setError(apiMessage(failure, `Unable to ${action} this AI draft.`)); }
+    finally { setBusy(''); }
+  }
+  return <section className="card table-card" aria-label="AI generated draft review queue"><div className="section-intro"><h3>AI-generated draft review</h3><p>Review generated content and its matching Drive image before approval. Image approval is managed in the media library above.</p></div>{error && <Notice tone="error">{error}</Notice>}<div className="activity-list">{queue.map((draft) => { const id = draft._id ?? draft.id; const mediaId = typeof draft.mediaAsset === 'object' ? draft.mediaAsset?._id : draft.mediaAsset; return <article className="activity-item" key={id}><div className="activity-item-main"><strong>{draft.title || 'Untitled Google Post'}</strong><p>{draft.content}</p>{mediaId && <MediaThumbnail media={{ _id: mediaId, filename: 'Generated promotional image' }} />}</div><div className="table-tools"><button type="button" className="button button-primary button-small" disabled={busy === id} onClick={() => void review(draft, 'approve')}>{busy === id ? 'Saving…' : 'Approve draft'}</button><button type="button" className="button button-quiet button-small" disabled={busy === id} onClick={() => void review(draft, 'reject')}>Reject draft</button></div></article>; })}</div></section>;
 }
 
 function OperationHistory({ target, workspaceId, connectionId }) {
@@ -223,7 +249,7 @@ export default function PostsPage() {
         <div className="directory-state"><PostTargetFields target={target} onChange={(selected) => { updateTarget(selected); setFeedback(''); }} /></div>
         {targetComplete(target) && connection?.connected && <PublishedGooglePosts key={[target.business.id, target.account.id, target.location.id].join('/')} target={target}
           onEdit={(post) => { setEditing(post); setFeedback(''); navigate('/posts?view=google&edit=google'); }} />}
-      </> : <>{!planned && <ServerDraftList drafts={serverDrafts} target={target} workspaceId={activeWorkspace?.id} connectionId={connectionId} onScheduled={(_draft, result) => { setOperationRefresh((value) => value + 1); setFeedback(result.manualAuthorizationRequired ? 'Test draft scheduled as a manual operation; automatic queueing requires valid Automatic Publishing consent.' : 'Test draft queued for background publication.'); }} />}<DraftList key={String(planned)} drafts={visible} planned={planned} /></>}
+      </> : <>{!planned && <><ServerDraftList drafts={serverDrafts} target={target} workspaceId={activeWorkspace?.id} connectionId={connectionId} onScheduled={(_draft, result) => { setOperationRefresh((value) => value + 1); setFeedback(result.manualAuthorizationRequired ? 'Test draft scheduled as a manual operation; automatic queueing requires valid Automatic Publishing consent.' : 'Test draft queued for background publication.'); }} /><GeneratedDraftReviewQueue drafts={serverDrafts} target={target} workspaceId={activeWorkspace?.id} connectionId={connectionId} /></>}<DraftList key={String(planned)} drafts={visible} planned={planned} /></>}
     </section>
     {connection?.connected && <GooglePostWeeklyCalendar target={target} connectionId={connectionId} workspaceId={activeWorkspace?.id} onEdit={(draft) => { const id = draft._id ?? draft.id; if (id) navigate(`/posts?post=${id}`); }} />}
     <OperationHistory key={operationRefresh} target={target} workspaceId={activeWorkspace?.id} connectionId={connectionId} />

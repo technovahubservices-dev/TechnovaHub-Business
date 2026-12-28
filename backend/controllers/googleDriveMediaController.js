@@ -96,6 +96,7 @@ export function createGoogleDriveMediaController({ connectionService, mediaServi
     },
     list: async (req, res) => { try { if (!service) throw Object.assign(new Error('Google Drive is not configured.'), { status: 503, code: 'google_not_configured' }); const values = scope(req); await assertScope(values); return res.json(await service.list(values)); } catch (error) { return fail(res, error); } },
     library: async (req, res) => { try { if (!service) throw Object.assign(new Error('Google Drive is not configured.'), { status: 503, code: 'google_not_configured' }); return res.json(await service.list({ workspaceId: req.tenant.businessId })); } catch (error) { return fail(res, error); } },
+    available: async (req, res) => { try { if (!service) throw Object.assign(new Error('Google Drive is not configured.'), { status: 503, code: 'google_not_configured' }); return res.json({ media: await service.listAvailable({ workspaceId: req.tenant.businessId }) }); } catch (error) { return fail(res, error); } },
     upload: async (req, res) => {
       const values = scope(req); const files = req.files || [];
       const requestId = req.id || randomUUID();

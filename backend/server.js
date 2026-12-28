@@ -12,6 +12,7 @@ import { connectDatabase, disconnectDatabase, waitForDatabase } from './config/d
 import { readGoogleConfig } from './config/google.js';
 import { readMetaConfig } from './config/meta.js';
 import { readAiConfig } from './config/ai.js';
+import { readOpenAIConfig } from './config/openai.js';
 import { createGeminiService } from './services/geminiService.js';
 import { readJwtConfig } from './config/jwt.js';
 import { readMcpOAuthConfig } from './config/mcpOAuth.js';
@@ -56,6 +57,8 @@ import createInstagramRoutes from './routes/instagramRoutes.js';
 import InstagramConnection from './models/InstagramConnection.js';
 import InstagramOAuthState from './models/InstagramOAuthState.js';
 import InstagramPublication from './models/InstagramPublication.js';
+import GoogleDriveMedia from './models/GoogleDriveMedia.js';
+import AIGenerationUsage from './models/AIGenerationUsage.js';
 
 installProcessStreamGuards();
 
@@ -85,7 +88,7 @@ function readConfig() {
     throw new Error('CLIENT_URL must be a single HTTP or HTTPS origin, such as http://localhost:5173.');
   }
 
-  return { mongoUri, port, clientOrigin: clientUrl.origin, jwtConfig: readJwtConfig(), googleConfig: readGoogleConfig(), metaConfig: readMetaConfig(), aiConfig: readAiConfig(), mcpOAuthConfig: readMcpOAuthConfig() };
+  return { mongoUri, port, clientOrigin: clientUrl.origin, jwtConfig: readJwtConfig(), googleConfig: readGoogleConfig(), metaConfig: readMetaConfig(), aiConfig: readAiConfig(), openAIConfig: readOpenAIConfig(), mcpOAuthConfig: readMcpOAuthConfig() };
 }
 
 const app = express();
@@ -125,6 +128,7 @@ async function initializeDatabaseWithRetry({ mongoUri, googleConfig, mcpOAuthCon
       await GoogleConnection.createCollection();
       await GoogleConnection.createIndexes();
     }
+    await Promise.all([GoogleDriveMedia.init(), AIGenerationUsage.init()]);
     if (mcpOAuthConfig?.enabled) {
       await Promise.all([OAuthClient.init(), OAuthAuthorizationCode.init(), OAuthAccessToken.init(), OAuthRefreshToken.init()]);
     }
@@ -145,7 +149,7 @@ async function initializeDatabaseWithRetry({ mongoUri, googleConfig, mcpOAuthCon
 }
 
 async function start() {
-  const { mongoUri, port, clientOrigin, jwtConfig, googleConfig, metaConfig, aiConfig, mcpOAuthConfig } = readConfig();
+  const { mongoUri, port, clientOrigin, jwtConfig, googleConfig, metaConfig, aiConfig, openAIConfig, mcpOAuthConfig } = readConfig();
 
   app.use(helmet());
   // Render terminates TLS and forwards one client request through its proxy.
@@ -212,7 +216,7 @@ async function start() {
   app.use('/api/ai', createAiRoutes(jwtConfig, aiConfig, googleConfig));
   app.use('/api/ai-settings', createAISettingsRoutes(jwtConfig));
   app.use('/api/google-post-automation', createGooglePostAutomationRoutes(jwtConfig));
-  app.use('/api/google-post-generation', createGooglePostGenerationRoutes(jwtConfig, createGeminiService(aiConfig), googleConfig));
+  app.use('/api/google-post-generation', createGooglePostGenerationRoutes(jwtConfig, createGeminiService(aiConfig), googleConfig, openAIConfig));
   app.use('/api/google-post-scheduling', createGooglePostSchedulingRoutes(jwtConfig, googleConfig, metaConfig));
   app.use('/api/google-post-one-time-schedules', createGooglePostOneTimeScheduleRoutes(jwtConfig));
   app.use('/api/google-post-media', createGoogleDriveMediaRoutes(jwtConfig, googleConfig));

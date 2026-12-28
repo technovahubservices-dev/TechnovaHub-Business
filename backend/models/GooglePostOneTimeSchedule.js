@@ -10,6 +10,7 @@ const schema = new mongoose.Schema({
   timezone: { type: String, required: true },
   category: { type: String, enum: ['STANDARD', 'EVENT', 'OFFER'], default: 'STANDARD' },
   instructions: { type: String, maxlength: 1000 },
+  mediaAsset: { type: mongoose.Schema.Types.ObjectId, ref: 'GoogleDriveMedia' },
   status: { type: String, enum: ['SCHEDULED', 'GENERATING', 'DRAFT_READY', 'QUEUED', 'PUBLISHED', 'FAILED', 'CANCELLED'], default: 'SCHEDULED', index: true },
   draft: { type: mongoose.Schema.Types.ObjectId, ref: 'ContentDraft' },
   operation: { type: mongoose.Schema.Types.ObjectId, ref: 'GooglePostPublicationOperation' },

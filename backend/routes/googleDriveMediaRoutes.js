@@ -34,6 +34,7 @@ export default function createGoogleDriveMediaRoutes(jwtConfig, googleConfig) {
   router.get('/', controller.list);
   router.get('/pending', controller.pending);
   router.get('/library', controller.library);
+  router.get('/available', controller.available);
   router.get('/preview/:id', controller.preview);
   router.post('/batch', uploadFiles, controller.upload);
   router.post('/single', uploadSingle, controller.uploadSingle);

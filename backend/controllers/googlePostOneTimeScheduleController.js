@@ -1,10 +1,11 @@
 import { inspectGooglePostScope } from '../services/googlePostScope.js';
+import mongoose from 'mongoose';
 import GooglePostOneTimeSchedule from '../models/GooglePostOneTimeSchedule.js';
 import { createOneTimeGooglePostSchedule, parseOneTimePublicationAt } from '../services/googlePostOneTimeScheduleService.js';
 import { cancelGooglePostOperation, rescheduleGooglePostOperation } from '../services/googlePostReschedulingService.js';
 
 const scope = (req) => ({ workspace: req.tenant.businessId, googleConnection: req.body?.connectionId || req.query.connectionId, accountId: req.body?.accountId || req.query.accountId, locationId: req.body?.locationId || req.query.locationId });
-const safeCodes = new Set(['invalid_schedule', 'invalid_timezone', 'ambiguous_local_time', 'nonexistent_local_time', 'insufficient_generation_lead_time', 'automatic_consent_required', 'location_not_linked', 'location_scope_required', 'category_invalid']);
+const safeCodes = new Set(['invalid_schedule', 'invalid_timezone', 'ambiguous_local_time', 'nonexistent_local_time', 'insufficient_generation_lead_time', 'automatic_consent_required', 'location_not_linked', 'location_scope_required', 'category_invalid', 'invalid_media_id', 'media_not_available']);
 const fail = (res, next, error) => { const status = Number.isInteger(error?.status) && error.status >= 400 && error.status < 500 ? error.status : null; if (!status || !safeCodes.has(error?.code)) return fail(res, next, error); console.warn('Google one-time schedule request rejected', { status, code: error.code }); return res.status(status).json({ error: error.message, code: error.code }); };
 export function createGooglePostOneTimeScheduleController({ scheduleModel = GooglePostOneTimeSchedule, inspectScope = inspectGooglePostScope, createSchedule = createOneTimeGooglePostSchedule } = {}) {
   return {
@@ -15,9 +16,11 @@ export function createGooglePostOneTimeScheduleController({ scheduleModel = Goog
         if (!inspection?.scope) return res.status(403).json({ error: 'A linked Google location is required.', code: inspection?.reasonCode || 'location_scope_required' });
         if (!['STANDARD', 'EVENT', 'OFFER'].includes(req.body.category || 'STANDARD')) return res.status(400).json({ error: 'Choose a supported content category.', code: 'category_invalid' });
         if (!req.body.localDate || !req.body.localTime) return res.status(400).json({ error: 'Publication date and time are required.', code: 'invalid_schedule' });
+        const mediaId = typeof req.body.mediaId === 'string' ? req.body.mediaId.trim() : req.body.mediaId;
+        if (mediaId && !mongoose.isObjectIdOrHexString(mediaId)) return res.status(400).json({ error: 'A valid media ID is required.', code: 'invalid_media_id' });
         const timezone = String(req.body.timezone || 'UTC');
         const publicationAt = parseOneTimePublicationAt({ scheduledAt: req.body.scheduledAt, localDate: req.body.localDate, localTime: req.body.localTime, timezone });
-        const result = await createSchedule({ ...s, publicationAt, timezone, category: req.body.category || 'STANDARD', instructions: req.body.instructions, createdBy: req.user._id, scheduleModel });
+        const result = await createSchedule({ ...s, publicationAt, timezone, category: req.body.category || 'STANDARD', instructions: req.body.instructions, mediaId: mediaId || undefined, createdBy: req.user._id, scheduleModel });
         return res.status(result.deduplicated ? 200 : 201).json(result);
       } catch (error) { return fail(res, next, error); }
     },

@@ -23,7 +23,7 @@ function query(value) {
   };
 }
 
-function fixtures(t, { consent = {}, draftOverrides = {}, claim = true } = {}) {
+function fixtures(t, { consent = {}, draftOverrides = {}, operationOverrides = {}, claim = true } = {}) {
   const operation = {
     _id: operationId,
     workspace,
@@ -34,6 +34,7 @@ function fixtures(t, { consent = {}, draftOverrides = {}, claim = true } = {}) {
     status: 'PUBLISHING',
     version: 4,
     attemptCount: 1,
+    ...operationOverrides,
   };
   const draft = {
     _id: draftId,
@@ -109,6 +110,40 @@ test('scheduled worker publication invokes the same Google Local Posts create cl
   assert.deepEqual(scopes.connection, { _id: connectionId, workspace });
   assert.equal(scopes.location.locationResource, 'accounts/account-123/locations/location-456');
   assert.equal(scopes.draft.locationId, 'location-456');
+});
+
+test('one-time selected Drive media is reserved, delivered through the signed proxy, and consumed after publication', async (t) => {
+  const mediaAsset = '507f1f77bcf86cd799439896';
+  fixtures(t, { operationOverrides: { mediaAsset } });
+  let reserveInput;
+  let consumed = 0;
+  let payload;
+  const result = await runPublish({
+    operationId, workspaceId: workspace, expectedVersion: 4, now, connectionService: connectionService(),
+    mediaService: {
+      reserve: async (input) => { reserveInput = input; return { _id: mediaAsset, driveFileId: 'drive-selected', publicationId: operationId, reservationToken: 'reservation-selected', status: 'RESERVED' }; },
+      publishSource: (media) => { assert.equal(media._id, mediaAsset); return 'https://api.example.test/api/google-post-media/proxy/signed-selected'; },
+      consume: async () => { consumed += 1; },
+    },
+    posts: { create: async (_token, _parent, data) => { payload = data; return { name: 'selected-media-post' }; } },
+  });
+  assert.equal(result.status, 'PUBLISHED');
+  assert.equal(reserveInput.mediaId, mediaAsset);
+  assert.deepEqual(payload.media, [{ mediaFormat: 'PHOTO', sourceUrl: 'https://api.example.test/api/google-post-media/proxy/signed-selected' }]);
+  assert.equal(consumed, 1);
+});
+
+test('one-time selected Drive media does not fall back to another image when it is unavailable', async (t) => {
+  fixtures(t, { operationOverrides: { mediaAsset: '507f1f77bcf86cd799439895' } });
+  let providerCalls = 0;
+  const result = await runPublish({
+    operationId, workspaceId: workspace, expectedVersion: 4, now, connectionService: connectionService(),
+    mediaService: { reserve: async () => null, publishSource: () => assert.fail('unavailable selected media must not produce a source') },
+    posts: { create: async () => { providerCalls += 1; return { name: 'unexpected' }; } },
+  });
+  assert.equal(result.status, 'BLOCKED');
+  assert.equal(result.reasonCode, 'selected_media_unavailable');
+  assert.equal(providerCalls, 0);
 });
 
 test('scheduled worker preserves one Calendar-selected image through execution', async (t) => {

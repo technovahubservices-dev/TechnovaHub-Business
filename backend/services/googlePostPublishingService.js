@@ -141,16 +141,18 @@ export async function publishGooglePostOperation({
     return { status: 'PUBLISHED', reasonCode: 'already_published' };
   }
   let reservedMedia = null;
-  if (shouldReserveAutomatedMedia({ settings, draft })) {
+  const hasSelectedMedia = Boolean(op.mediaAsset);
+  if (hasSelectedMedia || shouldReserveAutomatedMedia({ settings, draft })) {
     if (!mediaService?.reserve || !mediaService?.publishSource) {
       await GooglePostPublicationOperation.updateOne({ _id: op._id, status: 'PUBLISHING', version: expectedVersion }, { $set: { status: 'BLOCKED', errorReason: 'media_service_unavailable' } });
       return { status: 'BLOCKED', reasonCode: 'media_service_unavailable' };
     }
-    reservedMedia = await mediaService.reserve({ workspaceId: workspaceId, publicationId: op._id, now });
+    reservedMedia = await mediaService.reserve({ workspaceId: workspaceId, publicationId: op._id, ...(hasSelectedMedia ? { mediaId: op.mediaAsset } : {}), now });
     if (!reservedMedia) {
-      await GooglePostPublicationOperation.updateOne({ _id: op._id, status: 'PUBLISHING', version: expectedVersion }, { $set: { status: 'BLOCKED', errorReason: 'media_batch_exhausted' } });
-      void notify({ workspace: workspaceId, recipient: connection?.user, type: 'POST_MEDIA_EXHAUSTED', title: 'New Google Post images required', message: 'Image-based post automation is paused until a new batch of at least 10 images is uploaded.', relatedResourceType: 'google_post_operation', relatedResourceId: String(op._id) });
-      return { status: 'BLOCKED', reasonCode: 'media_batch_exhausted' };
+      const reasonCode = hasSelectedMedia ? 'selected_media_unavailable' : 'media_batch_exhausted';
+      await GooglePostPublicationOperation.updateOne({ _id: op._id, status: 'PUBLISHING', version: expectedVersion }, { $set: { status: 'BLOCKED', errorReason: reasonCode } });
+      void notify({ workspace: workspaceId, recipient: connection?.user, type: hasSelectedMedia ? 'POST_SELECTED_MEDIA_UNAVAILABLE' : 'POST_MEDIA_EXHAUSTED', title: hasSelectedMedia ? 'Selected Google Post image unavailable' : 'New Google Post images required', message: hasSelectedMedia ? 'The selected Google Drive image is no longer available for publication.' : 'Image-based post automation is paused until a new batch of at least 10 images is uploaded.', relatedResourceType: 'google_post_operation', relatedResourceId: String(op._id) });
+      return { status: 'BLOCKED', reasonCode };
     }
     await GooglePostPublicationOperation.updateOne({ _id: op._id, status: 'PUBLISHING', version: expectedVersion }, { $set: { mediaAsset: reservedMedia._id } });
   }

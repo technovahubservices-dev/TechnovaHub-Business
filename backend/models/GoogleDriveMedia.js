@@ -8,6 +8,9 @@ const schema = new mongoose.Schema({
   filename: { type: String, required: true, maxlength: 255 },
   mimeType: { type: String, required: true, enum: ['image/jpeg', 'image/png', 'image/webp'] },
   batchId: { type: String, required: true, index: true },
+  source: { type: String, enum: ['GMBOT', 'MANUAL_UPLOAD', 'AI_GENERATED'], default: 'GMBOT', index: true },
+  generationKey: { type: String, trim: true, maxlength: 255 },
+  generationMetadata: mongoose.Schema.Types.Mixed,
   status: { type: String, enum: ['PENDING_REVIEW', 'AVAILABLE', 'RESERVED', 'CONSUMED', 'DELETION_FAILED', 'REJECTED'], default: 'AVAILABLE', index: true },
   reviewedBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User' },
   reviewedAt: Date,
@@ -23,5 +26,6 @@ const schema = new mongoose.Schema({
 
 schema.index({ workspace: 1, status: 1, uploadedAt: 1 });
 schema.index({ workspace: 1, batchId: 1, driveFileId: 1 }, { unique: true });
+schema.index({ workspace: 1, generationKey: 1 }, { unique: true, sparse: true });
 
 export default mongoose.model('GoogleDriveMedia', schema);

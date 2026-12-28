@@ -4,7 +4,7 @@ import { Notice } from './ui';
 import { apiMessage, googlePostAutomationApi } from '../services/api';
 import { googleId } from '../services/googlePosts';
 
-function MediaThumbnail({ media }) {
+export function MediaThumbnail({ media }) {
   const [source, setSource] = useState('');
   const [failed, setFailed] = useState(false);
   useEffect(() => {

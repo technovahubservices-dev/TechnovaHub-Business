@@ -36,3 +36,20 @@ Thumbs.db
 # Temporary files
 tmp/
 temp/
+
+mcp-oauth-secrets.txt
+
+cloudflare-flux-test.png
+
+pollinations-image-test.jpg
+
+technovahub-poster.png
+
+monthly-report-audit.txt
+
+monthly-report-audit-extra.txt
+
+.env
+.env.*
+!.env.example
+!backend/.env.example

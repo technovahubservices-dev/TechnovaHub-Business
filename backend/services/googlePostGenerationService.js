@@ -7,6 +7,9 @@ import { notifySafely } from './notificationService.js';
 import { assertTimezone, localWallTimeToUtc } from './postTimezone.js';
 import { fetchMonthlyKeywords, previousCompletedMonth, reportPeriod } from './monthlyAnalyticsReportService.js';
 import { googlePerformanceClient } from './googlePerformanceClient.js';
+import { reserveAIGenerationQuota } from './aiGenerationQuotaService.js';
+import GoogleDriveMedia from '../models/GoogleDriveMedia.js';
+import { isReusableGeneratedMedia } from './googleDriveMediaService.js';
 
 const TYPES = new Set(['STANDARD', 'EVENT', 'OFFER']);
 const DAYS = new Set([0, 1, 2, 3, 4, 5, 6]);
@@ -40,7 +43,28 @@ export function weeklyGenerationSlots(settings, now = new Date(), leadTimeMs = 2
   }
   return slots.sort((a, b) => a.scheduledAt - b.scheduledAt);
 }
-const safeJson = (raw) => { let value; try { value = JSON.parse(raw); } catch { throw Object.assign(new Error('Invalid AI response.'), { code: 'invalid_generation' }); } if (!value || typeof value.content !== 'string' || value.content.trim().length === 0 || value.content.length > 1500) throw Object.assign(new Error('Invalid AI response.'), { code: 'invalid_generation' }); return value; };
+const MAX_IMAGE_DESCRIPTION_LENGTH = 1200;
+const invalidAIResponse = () => Object.assign(new Error('Invalid AI response.'), { code: 'invalid_generation' });
+const safeJson = (raw, { requireImageDescription = false } = {}) => {
+  let value;
+  try { value = JSON.parse(raw); } catch { throw invalidAIResponse(); }
+  if (!value || typeof value !== 'object' || Array.isArray(value) || typeof value.content !== 'string' || value.content.trim().length === 0 || value.content.length > 1500) throw invalidAIResponse();
+  if (value.title !== undefined && value.title !== null && typeof value.title !== 'string') throw invalidAIResponse();
+  if (value.suggestedCta !== undefined && value.suggestedCta !== null && typeof value.suggestedCta !== 'string') throw invalidAIResponse();
+  if (value.hashtags !== undefined && !Array.isArray(value.hashtags)) throw invalidAIResponse();
+  if (Array.isArray(value.hashtags) && value.hashtags.some((item) => typeof item !== 'string')) throw invalidAIResponse();
+  if (requireImageDescription && (typeof value.imageDescription !== 'string' || value.imageDescription.trim().length === 0)) throw invalidAIResponse();
+  if (value.imageDescription !== undefined && value.imageDescription !== null && (typeof value.imageDescription !== 'string' || value.imageDescription.trim().length === 0)) throw invalidAIResponse();
+  const imageDescription = typeof value.imageDescription === 'string' ? value.imageDescription.trim().slice(0, MAX_IMAGE_DESCRIPTION_LENGTH) : '';
+  if (requireImageDescription && !imageDescription) throw invalidAIResponse();
+  return {
+    ...value,
+    title: typeof value.title === 'string' ? value.title.trim().slice(0, 100) : '',
+    suggestedCta: typeof value.suggestedCta === 'string' ? value.suggestedCta.trim().slice(0, 150) : '',
+    hashtags: Array.isArray(value.hashtags) ? value.hashtags.map((item) => item.trim().slice(0, 50)).filter(Boolean).slice(0, 5) : [],
+    imageDescription,
+  };
+};
 export function validateCalendarSettings(settings) {
   if (!['WEEKLY', 'CUSTOM'].includes(settings.postingFrequency)) throw new Error('Invalid posting frequency.');
   assertTimezone(settings.timezone);
@@ -51,6 +75,43 @@ export function validateCalendarSettings(settings) {
 export function generationSlotKey({ workspace, googleConnection, accountId, locationId, scheduledAt, topicType = 'STANDARD' }) {
   const identity = `${workspace}:${googleConnection}:${accountId}:${locationId}:${new Date(scheduledAt).toISOString()}:${topicType}`;
   return createHash('sha256').update(identity).digest('hex');
+}
+
+const topicTemplates = {
+  services: ['A practical guide to {subject}', 'A focused service spotlight on {subject}', 'What customers should know about {subject}', 'A useful local tip related to {subject}'],
+  products: ['A closer look at {subject}', 'How to choose the right {subject}', 'A customer-focused spotlight on {subject}', 'Practical guidance related to {subject}'],
+  tips: ['A helpful tip about {subject}', 'A practical way to approach {subject}', 'Common questions about {subject}', 'A simple guide related to {subject}'],
+  offers: ['A customer value idea related to {subject}', 'A service spotlight for customers considering {subject}', 'Practical guidance before choosing {subject}', 'A helpful customer question about {subject}'],
+  events: ['A community-focused update about {subject}', 'What local customers should know about {subject}', 'A timely business perspective on {subject}', 'A customer-friendly introduction to {subject}'],
+  updates: ['A business update related to {subject}', 'A customer-focused spotlight on {subject}', 'A useful local perspective on {subject}', 'What customers should know about {subject}'],
+  general: ['A practical guide to {subject}', 'A focused business spotlight on {subject}', 'A helpful customer tip about {subject}', 'What local customers should know about {subject}'],
+};
+
+const normalizeTopicText = (value, max = 180) => String(value ?? '').replace(/\s+/g, ' ').trim().slice(0, max);
+const topicTokens = (value) => keywordTokens(value);
+const topicHashIndex = (slotKey, length) => Number.parseInt(String(slotKey || '0').slice(0, 8), 16) % Math.max(1, length);
+
+export function selectWeeklyTopic({ slotKey, category = 'general', services = [], previousTopics = [], previousPosts = [] } = {}) {
+  const family = normalizeTopicText(category, 60).toLocaleLowerCase('en') || 'general';
+  const templates = topicTemplates[family] || topicTemplates.general;
+  const subjects = (Array.isArray(services) ? services : [])
+    .map((service) => normalizeTopicText(service, 120))
+    .filter(Boolean);
+  const subjectPool = subjects.length ? subjects : [family === 'general' ? 'your verified business services' : `${family} services`];
+  const candidates = subjectPool.flatMap((subject) => templates.map((template) => template.replace('{subject}', subject)));
+  const used = new Set((Array.isArray(previousTopics) ? previousTopics : []).map((topic) => normalizeTopicText(topic, 180).toLocaleLowerCase('en')).filter(Boolean));
+  const previousContent = (Array.isArray(previousPosts) ? previousPosts : []).map((post) => normalizeTopicText(typeof post === 'string' ? post : post?.content, 500).toLocaleLowerCase('en')).filter(Boolean);
+  const eligible = candidates.filter((candidate) => {
+    const normalized = candidate.toLocaleLowerCase('en');
+    if (used.has(normalized)) return false;
+    const candidateWords = new Set(topicTokens(candidate));
+    return !previousContent.some((content) => {
+      const overlap = topicTokens(content).filter((token) => candidateWords.has(token)).length;
+      return candidateWords.size > 2 && overlap >= Math.ceil(candidateWords.size * 0.75);
+    });
+  });
+  const pool = eligible.length ? eligible : candidates;
+  return normalizeTopicText(pool[topicHashIndex(slotKey, pool.length)] || `${family} customer guidance`);
 }
 
 const profileText = (value, max = 500) => typeof value === 'string' ? value.trim().slice(0, max) : '';
@@ -128,7 +189,7 @@ export function createGooglePostProfileContextLoader({ connectionService, profil
   };
 }
 
-export function createGooglePostGenerationService({ gemini, businessContextLoader, keywordContextLoader, logger = console }) {
+export function createGooglePostGenerationService({ gemini, businessContextLoader, keywordContextLoader, imageGenerator, driveMediaService, mediaModel = GoogleDriveMedia, usageModel = null, generationLimits = {}, logger = console, now = () => new Date() }) {
   const profileCache = new Map();
   const keywordCache = new Map();
   const loadProfile = async (scope) => {
@@ -159,17 +220,27 @@ export function createGooglePostGenerationService({ gemini, businessContextLoade
     keywordCache.set(key, { value, expiresAt: Date.now() + keywordCacheTtlMs });
     return value;
   };
-  const generate = async ({ workspace, googleConnection, accountId, locationId, type = 'STANDARD', scheduledAt, timezone = 'UTC', category = 'general', instructions, userId, slotKey }) => {
+  const imagePipelineEnabled = Boolean(imageGenerator?.generate && imageGenerator.configured !== false && driveMediaService?.uploadGeneratedImage);
+  const reserveQuota = (workspace, kind, limit) => usageModel && Number.isInteger(Number(limit))
+    ? reserveAIGenerationQuota({ workspace, kind, limit: Number(limit), now: now(), usageModel })
+    : Promise.resolve(null);
+  const generate = async ({ workspace, googleConnection, accountId, locationId, type = 'STANDARD', scheduledAt, timezone = 'UTC', category = 'general', topic, instructions, userId, slotKey, generateImage = true }) => {
     if (!TYPES.has(type)) throw new Error('Invalid post type.');
+    if (slotKey) {
+      const existing = await ContentDraft.findOne({ workspace, generationSlotKey: slotKey }).lean();
+      if (existing) return existing;
+    }
     const business = await Business.findById(workspace).select('businessName owner').lean();
     if (!business) throw new Error('Workspace not found.');
 
     const profile = await loadProfile({ userId, workspace, connectionId: googleConnection, accountId, locationId });
     let linkedLocation = null;
     let previousPosts = [];
+    let previousGeneratedTopics = [];
     if (mongoose.connection.readyState === 1) {
       linkedLocation = await GoogleLocationLink.findOne({ workspace, googleConnection, accountResource: `accounts/${accountId}`, locationResource: `accounts/${accountId}/locations/${locationId}`, status: 'linked' }).select('displayName address').lean();
-      previousPosts = await ContentDraft.find({ workspace, googleConnection, accountId, locationId, status: 'PUBLISHED', 'publication.googlePostId': { $exists: true } }).select('topicType content').sort({ 'publication.publishedAt': -1 }).limit(5).lean();
+      previousPosts = await ContentDraft.find({ workspace, googleConnection, accountId, locationId, status: 'PUBLISHED', 'publication.googlePostId': { $exists: true } }).select('topicType content aiGenerationMetadata').sort({ 'publication.publishedAt': -1 }).limit(5).lean();
+      previousGeneratedTopics = await ContentDraft.find({ workspace, googleConnection, accountId, locationId, aiGenerated: true, 'aiGenerationMetadata.topic': { $exists: true } }).select('aiGenerationMetadata.topic').sort({ createdAt: -1 }).limit(20).lean();
     }
     const primaryCategory = profile?.categories?.primaryCategory?.displayName ?? profile?.categories?.primaryCategory?.name ?? category;
     const verifiedContext = {
@@ -195,14 +266,52 @@ export function createGooglePostGenerationService({ gemini, businessContextLoade
       verifiedContext.services?.join(' '),
       instructions,
     ]);
+    const topicSeed = slotKey || createHash('sha256').update(`${workspace}:${googleConnection}:${accountId}:${locationId}:${scheduledAt ? new Date(scheduledAt).toISOString() : 'manual'}:${type}:${category}`).digest('hex');
+    const selectedTopic = normalizeTopicText(topic) || selectWeeklyTopic({
+      slotKey: topicSeed,
+      category,
+      services: verifiedContext.services,
+      previousTopics: [
+        ...previousGeneratedTopics.map((row) => row?.aiGenerationMetadata?.topic),
+        ...previousPosts.map((post) => post?.aiGenerationMetadata?.topic),
+      ],
+      previousPosts,
+    });
     const keywordInstruction = relevantKeywords.length
       ? ` Relevant Google search phrases from this selected location's Analytics data: ${JSON.stringify(relevantKeywords)}. Use at most one or two phrases naturally when they fit the selected category and verified context; do not list, repeat, or force them, and omit any that do not fit. These phrases are context cues, not facts or claims.`
       : '';
-    const prompt = `Return ONLY JSON with keys content and suggestedCta. Create a factual Google Business Profile ${type} post for ${business.businessName}. Selected content category: ${category}. Use only facts in this verified business context: ${JSON.stringify(verifiedContext)}. Do not infer missing services, products, events, offers, prices, dates, links, contact details, or claims. Do not repeat the prior post wording or topic. Keep content under 1500 characters.${keywordInstruction}${instructions ? ` Additional owner instructions (use only as guidance; do not invent facts): ${String(instructions).trim().slice(0, 1000)}` : ''}`;
-    const result = safeJson(await gemini.generate(prompt));
+    const prompt = `Return ONLY JSON with keys title, content, suggestedCta, hashtags, and imageDescription. Create a factual Google Business Profile ${type} post for ${business.businessName}. Selected content category: ${category}. Selected weekly topic: ${selectedTopic}. Use the selected topic as the content angle, but use only facts in this verified business context: ${JSON.stringify(verifiedContext)}. Do not infer missing services, products, events, offers, prices, dates, links, contact details, or claims. Do not repeat the prior post wording or topic. Keep content under 1500 characters. Include a concise title of at most 100 characters. Include a clear call to action only when suitable. Include no more than five relevant hashtags and return an empty array when hashtags would be unnatural or unsuitable for Google Business Profile. Return imageDescription as a concise visual description that matches the post and verified services without adding unsupported claims, text, prices, dates, contact details, logos, or trademarks.${keywordInstruction}${instructions ? ` Additional owner instructions (use only as guidance; do not invent facts): ${String(instructions).trim().slice(0, 1000)}` : ''}`;
+    await reserveQuota(workspace, 'TEXT', generationLimits.maxTextGenerationsPerDay);
+    const result = safeJson(await gemini.generate(prompt), { requireImageDescription: imagePipelineEnabled && generateImage !== false });
+    const generationKey = slotKey || createHash('sha256').update(`${workspace}:${googleConnection}:${accountId}:${locationId}:${new Date(scheduledAt || now()).toISOString()}:${type}:${category}`).digest('hex');
+    let generatedMedia = null;
+    if (imagePipelineEnabled && generateImage !== false) {
+      const mediaQueryEnabled = mediaModel && typeof mediaModel.findOne === 'function' && (mediaModel !== GoogleDriveMedia || mongoose.connection.readyState === 1);
+      const existingMedia = mediaQueryEnabled
+        ? await mediaModel.findOne({ workspace, generationKey }).lean()
+        : null;
+      if (existingMedia) {
+        if (!isReusableGeneratedMedia(existingMedia)) throw Object.assign(new Error('An existing generated media record is incomplete or unavailable for reuse.'), { code: 'media_generation_existing_invalid', status: 409 });
+        generatedMedia = { media: existingMedia, reviewStatus: existingMedia.status, deduplicated: true };
+      } else {
+        await reserveQuota(workspace, 'IMAGE', generationLimits.maxImageGenerationsPerDay);
+        const safetyPrefix = 'Create a polished square PNG promotional artwork for TechnovaHub Business. Use the visual description only as creative direction. Do not add claims, text, prices, dates, contact details, offers, logos, or trademarks that are not present in the verified context or post. Use professional, clean, modern TechnovaHub branding, strong composition, accessible contrast, and no tiny unreadable text.';
+        const imagePrompt = `${safetyPrefix} Gemini image description: ${result.imageDescription}. Verified business context: ${JSON.stringify({ businessName: business.businessName, locationName: verifiedContext.locationName, category: verifiedContext.category, services: verifiedContext.services })}. Post content: ${result.content.trim().slice(0, 1500)}`;
+        const image = await imageGenerator.generate({ prompt: imagePrompt, workspace, generationKey });
+        generatedMedia = await driveMediaService.uploadGeneratedImage({
+          buffer: image.buffer,
+          filename: `technovahub-${generationKey.slice(0, 16)}.png`,
+          generationKey,
+          workspaceId: workspace,
+          connectionId: googleConnection,
+          userId,
+          generationMetadata: { model: image.model || imageGenerator.model, category, type, topic: selectedTopic, imageDescription: result.imageDescription, generatedAt: now() },
+        });
+      }
+    }
     let draft;
     try {
-      draft = await ContentDraft.create({ workspace, googleConnection, accountId, locationId, generationSlotKey: slotKey, title: result.content.slice(0, 100), content: result.content.trim(), topicType: type, suggestedCta: result.suggestedCta?.trim() || null, scheduledAt, scheduledTimezone: timezone, status: 'DRAFT', approvalStatus: 'PENDING', aiGenerated: true, aiGenerationMetadata: { category, model: gemini.model, contextSources: { googleProfile: Boolean(profile), linkedLocation: Boolean(linkedLocation), previousPublishedPosts: previousPosts.length, googleSearchKeywords: relevantKeywords.length } }, createdBy: userId, updatedBy: userId });
+      draft = await ContentDraft.create({ workspace, googleConnection, accountId, locationId, generationSlotKey: slotKey, ...(generatedMedia?.media?._id ? { mediaAsset: generatedMedia.media._id } : {}), title: result.title || result.content.slice(0, 100), content: result.content.trim(), topicType: type, suggestedCta: result.suggestedCta || null, scheduledAt, scheduledTimezone: timezone, status: 'DRAFT', approvalStatus: 'PENDING', aiGenerated: true, aiGenerationMetadata: { category, topic: selectedTopic, imageDescription: result.imageDescription || null, model: gemini.model, imageModel: generatedMedia?.media ? (imageGenerator.model || generatedMedia.media.generationMetadata?.model) : null, imageStatus: generatedMedia?.media ? 'PENDING_REVIEW' : imagePipelineEnabled ? 'FAILED' : 'NOT_CONFIGURED', hashtags: result.hashtags, contextSources: { googleProfile: Boolean(profile), linkedLocation: Boolean(linkedLocation), previousPublishedPosts: previousPosts.length, googleSearchKeywords: relevantKeywords.length } }, createdBy: userId, updatedBy: userId });
     } catch (error) {
       if (error?.code !== 11000 || !slotKey) throw error;
       const duplicate = await ContentDraft.findOne({ generationSlotKey: slotKey }).lean();

@@ -106,6 +106,13 @@ GOOGLE_REDIRECT_URI=https://<api-host>/api/google/callback
 GOOGLE_TOKEN_ENCRYPTION_KEY
 GEMINI_API_KEY
 GEMINI_MODEL=gemini-3.5-flash-lite
+OPENAI_API_KEY                 # Optional; enables generated promotional PNGs
+OPENAI_IMAGE_MODEL=gpt-image-2.6-sunburst
+OPENAI_IMAGE_QUALITY=medium
+AI_GENERATION_TIMEOUT_MS=120000
+AI_GENERATION_RETRY_LIMIT=2
+AI_MAX_TEXT_GENERATIONS_PER_DAY=100
+AI_MAX_IMAGE_GENERATIONS_PER_DAY=25
 # Direct Posts composer uploads use the connected Google Drive account. The API
 # origin must be public HTTPS so Google can fetch the signed media proxy URL.
 PUBLIC_API_URL=https://<api-host>
@@ -117,6 +124,15 @@ MEDIA_URL_TTL_SECONDS=31536000
 # clamped to a minimum of 30000 milliseconds.
 GOOGLE_POST_SCHEDULER_INTERVAL_MS=60000
 ```
+
+OpenAI and Gemini keys are read only by the backend and worker. They are never
+sent to frontend code or stored in job payloads. If `OPENAI_API_KEY` is absent,
+the existing text-only generation workflow remains available. When it is set,
+each generated image is validated as a PNG, transferred into the workspace's
+private Drive media library as `PENDING_REVIEW`, and must be approved before it
+can be reserved for a Google Post. Daily limits are workspace-scoped and use a
+MongoDB usage counter; generation slot and media-generation keys make worker
+retries idempotent.
 
 Required by the web service:
 

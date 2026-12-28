@@ -12,6 +12,18 @@ export const DRIVE_FOLDER_NAME = BRANDING.mediaFolderName;
 export const IMAGE_BATCH_SIZE = 10;
 export const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
 export const SUPPORTED_IMAGE_TYPES = new Set(['image/jpeg', 'image/png', 'image/webp']);
+const REUSABLE_GENERATED_MEDIA_STATUSES = new Set(['PENDING_REVIEW', 'AVAILABLE', 'RESERVED']);
+
+export function isReusableGeneratedMedia(media) {
+  return Boolean(
+    media
+      && media.source === 'AI_GENERATED'
+      && typeof media.driveFileId === 'string'
+      && media.driveFileId.length > 0
+      && media.mimeType === 'image/png'
+      && REUSABLE_GENERATED_MEDIA_STATUSES.has(media.status),
+  );
+}
 export const PROXY_TTL_MS = 365 * 24 * 60 * 60 * 1000;
 
 const safeError = (error) => String(error?.message || 'Google Drive request failed').replace(/bearer\s+[^\s]+/ig, 'Bearer [redacted]').replace(/https?:\/\/[^\s]+/ig, '[endpoint]').slice(0, 240);
@@ -123,7 +135,7 @@ export function createGoogleDriveMediaService({ connectionService, mediaModel = 
     }
   }
 
-  async function uploadSingle({ file, requestId, ...scope }) {
+  async function uploadFile({ file, requestId, source = 'GMBOT', generationKey, generationMetadata, ...scope }) {
     await validateSingleImage(file);
     await assertConnectionScope(scope);
     const folderId = await ensureFolder(scope, requestId);
@@ -143,8 +155,36 @@ export function createGoogleDriveMediaService({ connectionService, mediaModel = 
       mimeType: file.mimetype,
       batchId: `gmbot-${randomUUID()}`,
       status: 'PENDING_REVIEW',
+      source,
+      ...(generationKey ? { generationKey } : {}),
+      ...(generationMetadata ? { generationMetadata } : {}),
     });
     return { media: media.toObject?.() ?? media, reviewStatus: 'PENDING_REVIEW' };
+  }
+
+  async function uploadSingle(input) {
+    return uploadFile(input);
+  }
+
+  async function uploadGeneratedImage({ buffer, filename = 'technovahub-ai-promotion.png', generationKey, generationMetadata, requestId, ...scope }) {
+    if (!generationKey) throw Object.assign(new Error('An AI generation key is required.'), { code: 'media_generation_key_required', status: 400 });
+    const existing = await mediaModel.findOne({ workspace: scope.workspaceId, generationKey }).lean();
+    if (existing) {
+      if (!isReusableGeneratedMedia(existing)) throw Object.assign(new Error('An existing generated media record is incomplete or unavailable for reuse.'), { code: 'media_generation_existing_invalid', status: 409 });
+      return { media: existing, reviewStatus: existing.status, deduplicated: true };
+    }
+    const file = { buffer, size: Buffer.isBuffer(buffer) ? buffer.length : 0, mimetype: 'image/png', originalname: filename };
+    try {
+      return await uploadFile({ ...scope, file, requestId, source: 'AI_GENERATED', generationKey, generationMetadata });
+    } catch (error) {
+      if (error?.code !== 11000) throw error;
+      const duplicate = await mediaModel.findOne({ workspace: scope.workspaceId, generationKey }).lean();
+      if (duplicate) {
+        if (!isReusableGeneratedMedia(duplicate)) throw Object.assign(new Error('An existing generated media record is incomplete or unavailable for reuse.'), { code: 'media_generation_existing_invalid', status: 409 });
+        return { media: duplicate, reviewStatus: duplicate.status, deduplicated: true };
+      }
+      throw error;
+    }
   }
 
   async function list({ workspaceId }) {
@@ -155,6 +195,10 @@ export function createGoogleDriveMediaService({ connectionService, mediaModel = 
 
   async function listPending({ workspaceId }) {
     return mediaModel.find({ workspace: workspaceId, status: 'PENDING_REVIEW' }).sort({ uploadedAt: 1 }).lean();
+  }
+
+  async function listAvailable({ workspaceId }) {
+    return mediaModel.find({ workspace: workspaceId, status: 'AVAILABLE' }).sort({ uploadedAt: 1 }).lean();
   }
 
   async function approve({ workspaceId, mediaId, userId }) {
@@ -216,11 +260,13 @@ export function createGoogleDriveMediaService({ connectionService, mediaModel = 
     return { stream, mimeType: media.mimeType, size: response?.headers?.['content-length'] || response?.headers?.get?.('content-length') };
   }
 
-  async function reserve({ workspaceId, publicationId, now = new Date() }) {
-    const existing = await mediaModel.findOneAndUpdate({ workspace: workspaceId, publicationId, status: 'RESERVED' }, { $set: { reservedAt: now } }, { new: true }).lean();
+  async function reserve({ workspaceId, publicationId, mediaId, now = new Date() }) {
+    const existingFilter = { workspace: workspaceId, publicationId, status: 'RESERVED', ...(mediaId ? { _id: mediaId } : {}) };
+    const existing = await mediaModel.findOneAndUpdate(existingFilter, { $set: { reservedAt: now } }, { new: true }).lean();
     if (existing) return existing;
     const reservationToken = `${String(publicationId)}:${randomUUID()}`;
-    return mediaModel.findOneAndUpdate({ workspace: workspaceId, status: 'AVAILABLE' }, { $set: { status: 'RESERVED', publicationId, reservationToken, reservedAt: now } }, { sort: { uploadedAt: 1 }, new: true }).lean();
+    const availableFilter = { workspace: workspaceId, status: 'AVAILABLE', ...(mediaId ? { _id: mediaId } : {}) };
+    return mediaModel.findOneAndUpdate(availableFilter, { $set: { status: 'RESERVED', publicationId, reservationToken, reservedAt: now } }, { sort: { uploadedAt: 1 }, new: true }).lean();
   }
 
   async function release({ workspaceId, publicationId }) {
@@ -244,5 +290,5 @@ export function createGoogleDriveMediaService({ connectionService, mediaModel = 
     return `${proxyOrigin()}/api/google-post-media/proxy/${signProxyToken(media)}`;
   }
 
-  return { ensureFolder, uploadBatch, uploadSingle, list, listPending, approve, reject, download, streamProxy, streamPreview, publishSource, verifyProxyToken, reserve, release, consume };
+  return { ensureFolder, uploadBatch, uploadSingle, uploadGeneratedImage, list, listPending, listAvailable, approve, reject, download, streamProxy, streamPreview, publishSource, verifyProxyToken, reserve, release, consume };
 }

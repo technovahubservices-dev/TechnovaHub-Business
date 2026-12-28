@@ -26,6 +26,22 @@ test('one-time schedule validates consent and location, then deduplicates by sta
   await assert.rejects(() => createOneTimeGooglePostSchedule({ ...common, settingsModel: model({ ...settings, consentRevokedAt: new Date() }) }), { code: 'automatic_consent_required' });
 });
 
+test('one-time scheduling persists a workspace-owned AVAILABLE Drive image', async () => {
+  const mediaId = '507f1f77bcf86cd799439899';
+  let createdInput;
+  const scheduleModel = { findOne: () => ({ lean: async () => null }), create: async (input) => { createdInput = input; return { _id: 'schedule-media', ...input }; } };
+  const mediaModel = { findOne: (filter) => { assert.deepEqual(filter, { _id: mediaId, workspace: scope.workspace, status: 'AVAILABLE' }); return { select: () => ({ lean: async () => ({ _id: mediaId }) }) }; } };
+  const result = await createOneTimeGooglePostSchedule({ ...scope, publicationAt: new Date(Date.now() + 20 * 60 * 1000), timezone: 'UTC', createdBy: 'user', mediaId, settingsModel: model(settings), connectionModel: model({ _id: scope.googleConnection, user: 'user' }), linkModel: model({ _id: 'link' }), mediaModel, scheduleModel, enqueueGeneration: async () => ({ id: 'job-media' }) });
+  assert.equal(result.deduplicated, false);
+  assert.equal(createdInput.mediaAsset, mediaId);
+});
+
+test('one-time scheduling rejects a missing, cross-workspace, or non-AVAILABLE Drive image', async () => {
+  const mediaId = '507f1f77bcf86cd799439898';
+  const mediaModel = { findOne: () => ({ select: () => ({ lean: async () => null }) }) };
+  await assert.rejects(() => createOneTimeGooglePostSchedule({ ...scope, publicationAt: new Date(Date.now() + 20 * 60 * 1000), timezone: 'UTC', createdBy: 'user', mediaId, settingsModel: model(settings), connectionModel: model({ _id: scope.googleConnection, user: 'user' }), linkModel: model({ _id: 'link' }), mediaModel, scheduleModel: { findOne: () => ({ lean: async () => null }) }, enqueueGeneration: async () => ({ id: 'unused' }) }), { code: 'media_not_available' });
+});
+
 test('recovery claims a due schedule once, generates an approved draft and queues the existing operation path', async () => {
   const schedule = { _id: 'schedule-1', ...scope, publicationAt: new Date(Date.now() + 2 * 60 * 60 * 1000), generationAt: new Date(Date.now() - 1000), timezone: 'UTC', category: 'STANDARD', idempotencyKey: 'stable', version: 1, status: 'SCHEDULED' };
   let status;
@@ -35,6 +51,16 @@ test('recovery claims a due schedule once, generates an approved draft and queue
   const result = await runOneTimeGooglePostScheduleRecovery({ scheduleModel, settingsModel: model(settings), connectionModel: model({ user: 'user' }), generationService: { generate: async () => ({ _id: 'draft-1', scheduledAt: schedule.publicationAt, topicType: 'STANDARD', approvalStatus: 'PENDING' }) }, operationModel, draftModel, scheduleAction: async () => ({ queueJobId: 'job-1' }) });
   assert.equal(status, 'GENERATING');
   assert.equal(result[0].status, 'QUEUED');
+});
+
+test('one-time recovery carries the selected Drive media into the publication operation', async () => {
+  const schedule = { _id: 'schedule-selected-media', ...scope, mediaAsset: '507f1f77bcf86cd799439897', publicationAt: new Date(Date.now() + 2 * 60 * 60 * 1000), generationAt: new Date(Date.now() - 1000), timezone: 'UTC', category: 'STANDARD', idempotencyKey: 'selected-media', version: 1, status: 'SCHEDULED' };
+  let operationInput;
+  const scheduleModel = { find: () => ({ sort: () => ({ limit: () => ({ lean: async () => [schedule] }) }) }), findOneAndUpdate: (_filter, update) => ({ lean: async () => ({ ...schedule, status: update.$set.status }) }), updateOne: async () => ({ matchedCount: 1 }) };
+  const operationModel = { findOne: () => ({ lean: async () => null }), create: async (input) => { operationInput = input; return { _id: 'operation-selected-media', ...input }; }, findOneAndUpdate: () => ({ lean: async () => ({ _id: 'operation-selected-media', status: 'QUEUED' }) }) };
+  const result = await runOneTimeGooglePostScheduleRecovery({ scheduleModel, settingsModel: model(settings), connectionModel: model({ user: 'user' }), generationService: { generate: async () => ({ _id: 'draft-selected-media', scheduledAt: schedule.publicationAt, topicType: 'STANDARD', approvalStatus: 'PENDING' }) }, operationModel, draftModel: { updateOne: async () => ({ matchedCount: 1 }) }, scheduleAction: async () => ({ queueJobId: 'job-selected-media' }) });
+  assert.equal(result[0].status, 'QUEUED');
+  assert.equal(operationInput.mediaAsset, schedule.mediaAsset);
 });
 
 test('queue failure leaves a recoverable one-time schedule instead of falsely completing it', async () => {

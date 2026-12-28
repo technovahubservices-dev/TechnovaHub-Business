@@ -7,6 +7,7 @@ import GooglePostPublicationOperation from '../models/GooglePostPublicationOpera
 import { createHash } from 'node:crypto';
 import { createScheduledAction } from './scheduledActionService.js';
 import ContentDraft from '../models/ContentDraft.js';
+import GoogleDriveMedia from '../models/GoogleDriveMedia.js';
 
 export const GOOGLE_POST_SCHEDULER_DEFAULT_INTERVAL_MS = 60_000;
 export const GOOGLE_POST_SCHEDULER_MIN_INTERVAL_MS = 30_000;
@@ -66,16 +67,25 @@ export function calculateGooglePostScheduleStatus(settings, now = new Date(), le
   }
 }
 
-export async function scheduleGeneratedDraft({ draft, settings, workspace, userId, oneTimeSchedule, operationModel = GooglePostPublicationOperation, scheduleAction = createScheduledAction, draftModel = ContentDraft }) {
+export async function scheduleGeneratedDraft({ draft, settings, workspace, userId, oneTimeSchedule, mediaAsset, operationModel = GooglePostPublicationOperation, scheduleAction = createScheduledAction, draftModel = ContentDraft, mediaModel = GoogleDriveMedia }) {
   const scope = { workspace, googleConnection: settings.googleConnection, accountId: settings.accountId, locationId: settings.locationId };
   const existing = await operationModel.findOne({ workspace, draft: draft._id }).lean();
   if (existing) return { operation: existing, created: false, deduplicated: true };
+  const selectedMediaAsset = mediaAsset || draft.mediaAsset;
+  if (selectedMediaAsset && !mediaAsset && typeof mediaModel?.findOne === 'function') {
+    const mediaQuery = mediaModel.findOne({ _id: selectedMediaAsset, workspace });
+    const media = typeof mediaQuery?.select === 'function'
+      ? await mediaQuery.select('status').lean()
+      : await mediaQuery;
+    if (media?.status !== 'AVAILABLE') return { created: false, queued: false, pendingReview: media?.status === 'PENDING_REVIEW', reasonCode: media?.status === 'PENDING_REVIEW' ? 'media_pending_review' : media?.status === 'REJECTED' ? 'media_rejected' : 'media_not_available' };
+  }
   let operation;
   try {
     operation = await operationModel.create({
       ...scope,
       draft: draft._id,
       ...(oneTimeSchedule ? { oneTimeSchedule } : {}),
+      ...(selectedMediaAsset ? { mediaAsset: selectedMediaAsset } : {}),
       idempotencyKey: operationKey({ ...scope, scheduledAt: draft.scheduledAt, topicType: draft.topicType }),
       scheduledAt: draft.scheduledAt,
       status: 'SCHEDULED',
@@ -119,7 +129,7 @@ export async function scheduleGeneratedDraft({ draft, settings, workspace, userI
   }
 }
 
-export async function runWeeklyGooglePostGeneration({ gemini, redis, logger = console, limit = 50, now = new Date(), generationLeadTimeMs = 24 * 60 * 60 * 1000, intervalMs = googlePostSchedulerIntervalMs(), settingsModel = GooglePostAutomationSettings, connectionModel = GoogleConnection, linkModel = GoogleLocationLink, operationModel = GooglePostPublicationOperation, draftModel = ContentDraft, generationService, scheduleAction = createScheduledAction }) {
+export async function runWeeklyGooglePostGeneration({ gemini, redis, logger = console, limit = 50, now = new Date(), generationLeadTimeMs = 24 * 60 * 60 * 1000, intervalMs = googlePostSchedulerIntervalMs(), settingsModel = GooglePostAutomationSettings, connectionModel = GoogleConnection, linkModel = GoogleLocationLink, operationModel = GooglePostPublicationOperation, draftModel = ContentDraft, mediaModel = GoogleDriveMedia, generationService, scheduleAction = createScheduledAction }) {
   const schedulerIntervalMs = normalizeGooglePostSchedulerIntervalMs(intervalMs);
   const pageSize = Math.min(100, Math.max(1, Number(limit) || 50));
   logger.info?.('Google Post weekly generation started', { settingsPageSize: pageSize });
@@ -226,7 +236,19 @@ export async function runWeeklyGooglePostGeneration({ gemini, redis, logger = co
           scheduledAt: { $gt: new Date() },
         }).lean();
         const candidates = new Map([...existingDrafts, ...drafts].map((draft) => [String(draft._id), draft]));
-        for (const draft of candidates.values()) scheduled.push(await scheduleGeneratedDraft({ draft, settings, workspace: settings.workspace, userId: connection.user, operationModel, scheduleAction, draftModel }));
+        for (const draft of candidates.values()) {
+          if (draft.mediaAsset && typeof mediaModel?.findOne === 'function') {
+            const mediaQuery = mediaModel.findOne({ _id: draft.mediaAsset, workspace: settings.workspace });
+            const media = typeof mediaQuery?.select === 'function'
+              ? await mediaQuery.select('status').lean()
+              : await mediaQuery;
+            if (media?.status !== 'AVAILABLE') {
+              logger.info?.('Google Post weekly publication held for media review', { workspace, draft: String(draft._id), mediaStatus: media?.status ?? 'missing', reasonCode: media?.status === 'REJECTED' ? 'media_rejected' : 'media_pending_review' });
+              continue;
+            }
+          }
+          scheduled.push(await scheduleGeneratedDraft({ draft, settings, workspace: settings.workspace, userId: connection.user, operationModel, scheduleAction, draftModel, mediaModel }));
+        }
       }
       const operations = settings.postMode === 'AUTOMATIC' && typeof operationModel.find === 'function' ? await operationModel.find({ workspace: settings.workspace, googleConnection: settings.googleConnection, accountId: settings.accountId, locationId: settings.locationId, status: { $in: ['SCHEDULED', 'QUEUED'] } }).sort({ scheduledAt: 1 }).limit(1).lean() : [];
       const scheduleStatus = calculateGooglePostScheduleStatus(settings, new Date(), 24 * 60 * 60 * 1000, operations[0]?.scheduledAt ?? null);

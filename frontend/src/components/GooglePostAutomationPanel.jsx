@@ -1,5 +1,5 @@
 /* eslint-disable react-hooks/exhaustive-deps */
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { CalendarClock, Plus, RefreshCw, Save, X } from 'lucide-react';
 import { Badge, Notice } from './ui';
 import PostTargetFields from './PostTargetFields';
@@ -7,6 +7,7 @@ import { apiMessage, googlePostAutomationApi } from '../services/api';
 import { googleId, googlePosts } from '../services/googlePosts';
 import { formatConfiguredTime, formatZonedDateTime, timePartsFrom24Hour, timeTo24Hour } from '../services/googlePostTime';
 import GooglePostMediaLibrary from './GooglePostMediaLibrary';
+import GooglePostMediaPicker from './GooglePostMediaPicker';
 
 const weekdays = [
   ['0', 'Sunday'], ['1', 'Monday'], ['2', 'Tuesday'], ['3', 'Wednesday'],
@@ -54,7 +55,8 @@ export default function GooglePostAutomationPanel({ workspaceId, target, setTarg
   const [state, setState] = useState({ loading: false, saving: false, generating: false, error: '', errorCode: '', message: '' });
   const [consent, setConsent] = useState(false);
   const [oneTimeSchedules, setOneTimeSchedules] = useState([]);
-  const [oneTime, setOneTime] = useState({ localDate: '', localTime: '', category: 'STANDARD', instructions: '' });
+  const [oneTime, setOneTime] = useState({ localDate: '', localTime: '', category: 'STANDARD', instructions: '', mediaId: '' });
+  const selectOneTimeMedia = useCallback((mediaId) => setOneTime((current) => ({ ...current, mediaId })), []);
   const scope = useMemo(() => scopeFor({ workspaceId, target, connection: { ...connection, connectionId: selectedConnectionId } }), [workspaceId, targetAccountId, targetLocationId, selectedConnectionId]);
 
   async function load() {
@@ -188,7 +190,7 @@ export default function GooglePostAutomationPanel({ workspaceId, target, setTarg
     if (!oneTime.localDate || !oneTime.localTime) { setState((current) => ({ ...current, error: 'Choose a publication date and time.' })); return; }
     setState((current) => ({ ...current, saving: true, error: '', message: '' }));
     try {
-      const result = await googlePostAutomationApi.createOneTimeSchedule({ ...scope, timezone: form.timezone, ...oneTime });
+      const result = await googlePostAutomationApi.createOneTimeSchedule({ ...scope, timezone: form.timezone, ...oneTime, ...(oneTime.mediaId ? { mediaId: oneTime.mediaId } : {}) });
       setOneTimeSchedules((current) => [...current, result.schedule].filter(Boolean));
       setState((current) => ({ ...current, saving: false, message: result.deduplicated ? 'This one-time schedule already exists.' : 'One-time automatic post scheduled.' }));
     } catch (error) { setState((current) => ({ ...current, saving: false, error: apiMessage(error, 'Unable to create one-time schedule.') })); }
@@ -244,6 +246,7 @@ export default function GooglePostAutomationPanel({ workspaceId, target, setTarg
     <GooglePostMediaLibrary workspaceId={workspaceId} target={target} selectedConnectionId={selectedConnectionId} workspaceRole={workspaceRole} />
     <form onSubmit={scheduleOneTime} className="post-automation-form" aria-label="Schedule one-time Google Post">
       <div className="section-intro"><h3>Schedule one-time post</h3><p>Automatic Publishing and recorded consent are required. AI content is generated immediately after scheduling.</p></div>
+      <GooglePostMediaPicker workspaceId={workspaceId} value={oneTime.mediaId} onChange={selectOneTimeMedia} disabled={state.saving || state.loading} />
       <div className="post-automation-fields"><label className="field"><span>Publication date</span><input type="date" value={oneTime.localDate} onChange={(event) => setOneTime((current) => ({ ...current, localDate: event.target.value }))} /></label><label className="field"><span>Publication time</span><input type="time" value={oneTime.localTime} onChange={(event) => setOneTime((current) => ({ ...current, localTime: event.target.value }))} /></label><label className="field"><span>Content category</span><select value={oneTime.category} onChange={(event) => setOneTime((current) => ({ ...current, category: event.target.value }))}><option value="STANDARD">Updates</option><option value="EVENT">Events</option><option value="OFFER">Offers</option></select></label><label className="field"><span>AI instructions (optional)</span><input maxLength={1000} value={oneTime.instructions} onChange={(event) => setOneTime((current) => ({ ...current, instructions: event.target.value }))} /></label></div>
       <button className="button button-secondary" type="submit" disabled={state.saving || state.loading}>Schedule one-time post</button>
       {oneTimeSchedules.length > 0 && <div className="activity-list">{oneTimeSchedules.map((schedule) => <div className="inline-title" key={schedule._id}><span>{schedule.publicationAt ? formatZonedDateTime(schedule.publicationAt, form.timezone) : '—'} · {schedule.category}</span><Badge tone={schedule.status === 'PUBLISHED' ? 'success' : schedule.status === 'FAILED' ? 'warning' : 'neutral'}>{schedule.status}</Badge>{['SCHEDULED', 'DRAFT_READY'].includes(schedule.status) && <button className="button button-quiet button-small" type="button" onClick={() => cancelOneTime(schedule)}>Cancel</button>}</div>)}</div>}
