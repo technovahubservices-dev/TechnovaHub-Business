@@ -14,6 +14,7 @@ const schema = new mongoose.Schema({
   excludedReviewConditions: { type: [String], default: ['negative', 'empty', 'sensitive'] },
   replyTone: { type: String, enum: REPLY_TONES, default: 'FRIENDLY' },
   businessContext: { type: String, maxlength: 2000, default: '' },
+  generationPreferences: { type: mongoose.Schema.Types.Mixed, default: {} },
   consentStatus: { type: String, enum: CONSENT_STATUSES, default: 'NOT_GRANTED' },
   consentAcceptedBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User' },
   consentAcceptedAt: Date,

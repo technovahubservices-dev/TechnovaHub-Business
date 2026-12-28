@@ -10,11 +10,28 @@ import AutomaticReviewPublishingOperation from '../models/AutomaticReviewPublish
 import AutomaticReviewReplyProcessing from '../models/AutomaticReviewReplyProcessing.js';
 import { classifyPublishingFailures } from '../services/reviewPublishingStatusService.js';
 
+const generationPreferenceKeys = new Set(['targetAudience', 'visualStyle', 'brandIdentity', 'brandAssets']);
+const normalizeGenerationPreferences = (value) => {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+  const output = {};
+  for (const key of generationPreferenceKeys) {
+    if (value[key] === undefined) continue;
+    if (key === 'brandAssets') {
+      if (!Array.isArray(value[key]) || value[key].some((item) => typeof item !== 'string' || item.length > 240)) return null;
+      output[key] = value[key].map((item) => item.trim()).filter(Boolean).slice(0, 8);
+      continue;
+    }
+    if (typeof value[key] !== 'string' || value[key].length > 500) return null;
+    output[key] = value[key].trim();
+  }
+  return output;
+};
+
 const safe = (doc) => ({
   workspace: doc.workspace, reviewReplyMode: doc.reviewReplyMode, automaticRepliesEnabled: doc.automaticRepliesEnabled,
   syncEnabled: doc.syncEnabled, aiDraftGenerationEnabled: doc.aiDraftGenerationEnabled,
   eligibleRatings: doc.eligibleRatings, excludedReviewConditions: doc.excludedReviewConditions,
-  replyTone: doc.replyTone, businessContext: doc.businessContext, consentStatus: doc.consentStatus,
+  replyTone: doc.replyTone, businessContext: doc.businessContext, generationPreferences: doc.generationPreferences ?? {}, consentStatus: doc.consentStatus,
   consentAcceptedBy: doc.consentAcceptedBy, consentAcceptedAt: doc.consentAcceptedAt, consentVersion: doc.consentVersion,
   enabledAt: doc.enabledAt, disabledAt: doc.disabledAt, updatedAt: doc.updatedAt,
 });
@@ -70,6 +87,8 @@ export function createAISettingsController() {
       const ratings = body.eligibleRatings;
       if (ratings !== undefined && (!Array.isArray(ratings) || !ratings.length || ratings.some((v) => !Number.isInteger(v) || v < 1 || v > 5))) return res.status(400).json({ error: 'Eligible ratings must contain integers from 1 to 5.' });
       if (body.businessContext !== undefined && (typeof body.businessContext !== 'string' || body.businessContext.length > 2000)) return res.status(400).json({ error: 'Business context is too long.' });
+      const generationPreferences = body.generationPreferences === undefined ? undefined : normalizeGenerationPreferences(body.generationPreferences);
+      if (body.generationPreferences !== undefined && !generationPreferences) return res.status(400).json({ error: 'Invalid generation preferences.' });
       if (body.replyTone !== undefined && !['PROFESSIONAL', 'FRIENDLY', 'WARM', 'CONCISE'].includes(body.replyTone)) return res.status(400).json({ error: 'Invalid reply tone.' });
       if (body.excludedReviewConditions !== undefined && (!Array.isArray(body.excludedReviewConditions) || body.excludedReviewConditions.some((v) => typeof v !== 'string' || v.length > 80))) return res.status(400).json({ error: 'Invalid excluded review conditions.' });
       if (automatic && body.consent !== true) return res.status(400).json({ error: 'Explicit consent is required to enable automatic replies.', code: 'consent_required' });
@@ -81,6 +100,7 @@ export function createAISettingsController() {
       if (body.aiDraftGenerationEnabled !== undefined) update.aiDraftGenerationEnabled = body.aiDraftGenerationEnabled;
       if (ratings !== undefined) update.eligibleRatings = ratings;
       for (const key of ['excludedReviewConditions', 'replyTone', 'businessContext']) if (body[key] !== undefined) update[key] = body[key];
+      if (generationPreferences !== undefined) update.generationPreferences = generationPreferences;
       if (!automatic) Object.assign(update, { reviewReplyMode: 'SUGGESTIONS_ONLY', consentStatus: 'REVOKED', disabledAt: now, automaticRepliesEnabled: false });
       const settings = await WorkspaceAISettings.findOneAndUpdate({ workspace: id }, { $set: update, $setOnInsert: { workspace: id } }, { returnDocument: 'after', upsert: true, runValidators: true }).lean();
       void recordAudit({ workspace: id, actor: req.user._id, action: 'ai.review_settings_updated', resourceType: 'workspace_ai_settings', resourceId: id }).catch(() => {});

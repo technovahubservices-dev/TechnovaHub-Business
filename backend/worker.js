@@ -208,7 +208,7 @@ if (!redis) {
     const monthlyReportScheduler = startMonthlyReportScheduler({ run: () => enqueuePreviousMonthReports({ queue }), logger: console });
     console.info('Monthly analytics report scheduler initialized', { intervalMs: Number(process.env.MONTHLY_REPORT_INTERVAL_MS || 60 * 60 * 1000) });
     const recoverAllGooglePostWorkspaces = createGooglePostRecoveryRunner({ googleConnection, redisClient, recover: (options) => recoverStaleGooglePostOperations({ ...options, queue }) });
-    const generationService = createGooglePostGenerationService({ gemini: ai, imageGenerator, driveMediaService: googleDriveMedia, usageModel: AIGenerationUsage, generationLimits: openAIConfig, businessContextLoader: createGooglePostProfileContextLoader({ connectionService: googleConnection, profileClient: googleBusinessProfileClient }), keywordContextLoader: createGooglePostKeywordContextLoader({ connectionService: googleConnection, performanceClient: googlePerformanceClient }) });
+    const generationService = createGooglePostGenerationService({ gemini: ai, imageGenerator, driveMediaService: googleDriveMedia, settingsModel: WorkspaceAISettings, usageModel: AIGenerationUsage, generationLimits: openAIConfig, businessContextLoader: createGooglePostProfileContextLoader({ connectionService: googleConnection, profileClient: googleBusinessProfileClient }), keywordContextLoader: createGooglePostKeywordContextLoader({ connectionService: googleConnection, performanceClient: googlePerformanceClient }) });
     const postGenerationIntervalMs = googlePostSchedulerIntervalMs();
     const postSchedulers = initializeGooglePostSchedulers({
       googleConnection,

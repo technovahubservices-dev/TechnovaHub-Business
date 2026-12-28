@@ -9,9 +9,12 @@ import { fetchMonthlyKeywords, previousCompletedMonth, reportPeriod } from './mo
 import { googlePerformanceClient } from './googlePerformanceClient.js';
 import { reserveAIGenerationQuota } from './aiGenerationQuotaService.js';
 import GoogleDriveMedia from '../models/GoogleDriveMedia.js';
+import BusinessCatalogItem from '../models/BusinessCatalogItem.js';
 import { isReusableGeneratedMedia } from './googleDriveMediaService.js';
 import { automaticWeeklyWeekKey, claimWeeklyProviderAttempt, completeWeeklyProviderAttempt, failWeeklyProviderAttempt } from './googlePostWeeklyGenerationGuard.js';
 import GooglePostWeeklyGeneration from '../models/GooglePostWeeklyGeneration.js';
+import WorkspaceAISettings from '../models/WorkspaceAISettings.js';
+import { findNearDuplicatePost, resolveBusinessTopicPlan, validateGeneratedPostFacts } from './googlePostContentDiversity.js';
 
 const TYPES = new Set(['STANDARD', 'EVENT', 'OFFER']);
 const DAYS = new Set([0, 1, 2, 3, 4, 5, 6]);
@@ -147,17 +150,26 @@ const openAIContextValue = (value, max = 400) => {
   try { return JSON.stringify(value).slice(0, max); } catch { return ''; }
 };
 
-export function buildOpenAIImagePrompt({ safetyPrefix, verifiedContext = {}, imageDescription, title, content } = {}) {
+export function buildOpenAIImagePrompt({ safetyPrefix, verifiedContext = {}, imageDescription, title, content, topicPlan, topicFamily } = {}) {
+  const contextItemText = (item) => typeof item === 'string'
+    ? item
+    : [item?.name, item?.category, item?.description].filter(Boolean).join(': ');
   const context = {
     businessName: openAIContextText(verifiedContext.businessName, 160),
     primaryCategory: openAIContextFact(verifiedContext.category, 160),
     additionalCategories: openAIContextList(verifiedContext.additionalCategories, 4, 100),
     businessDescription: openAIContextText(verifiedContext.description, 500),
-    verifiedServices: openAIContextList(verifiedContext.services, 8, 140),
+    verifiedServices: openAIContextList((verifiedContext.services || []).map(contextItemText), 8, 140),
     website: openAIContextText(verifiedContext.website, 240),
     locationName: openAIContextText(verifiedContext.locationName, 160),
     address: openAIContextText(verifiedContext.location, 280),
     serviceArea: openAIContextValue(verifiedContext.serviceArea, 280),
+    verifiedProducts: openAIContextList((verifiedContext.verifiedProducts || []).map(contextItemText), 8, 180),
+    targetAudience: openAIContextText(verifiedContext.targetAudience, 240),
+    visualStyle: openAIContextText(verifiedContext.visualStyle, 240),
+    brandIdentity: openAIContextText(verifiedContext.brandIdentity, 240),
+    brandAssets: openAIContextList(verifiedContext.brandAssets, 8, 180),
+    approvedWorkspaceContext: openAIContextText(verifiedContext.approvedWorkspaceContext, 700),
   };
   const presentContext = Object.fromEntries(Object.entries(context).filter(([, value]) => Array.isArray(value) ? value.length : Boolean(value)));
   const visualDirection = openAIContextText(imageDescription, 900);
@@ -173,6 +185,8 @@ export function buildOpenAIImagePrompt({ safetyPrefix, verifiedContext = {}, ima
     'Use a professional square social-media poster composition with attractive, balanced typography and graphics. Do not render critical business text, contact information, prices, discounts, testimonials, certifications, dates, or unsupported claims; leave text to a trusted backend overlay when applicable. Use the verified website only as context and do not invent or render a URL unless explicitly appropriate.',
     `Verified business context: ${JSON.stringify(presentContext)}`,
     `Gemini image description: ${visualDirection || 'No additional visual direction was provided; use only the verified business context.'}`,
+    `Selected post topic: ${openAIContextText(topicPlan?.topic || topicFamily, 500) || 'Use only the verified business context.'}`,
+    `Topic-specific visual direction: ${openAIContextText(topicPlan?.label, 180) || 'Keep the visual relevant to the generated post.'}; format: ${openAIContextText(topicPlan?.format, 100) || 'educational post'}.`,
     `Generated post title: ${postTitle || 'Not provided'}`,
     `Generated post content: ${postContent || 'Not provided'}`,
     `${brandingInstruction} Maintain clean spacing, accessible contrast, and PNG-ready artwork. Treat absent fields as unknown; never fill them with assumptions.`,
@@ -252,7 +266,7 @@ export function createGooglePostProfileContextLoader({ connectionService, profil
   };
 }
 
-export function createGooglePostGenerationService({ gemini, businessContextLoader, keywordContextLoader, imageGenerator, driveMediaService, mediaModel = GoogleDriveMedia, usageModel = null, generationLimits = {}, weeklyModel = GooglePostWeeklyGeneration, logger = console, now = () => new Date() }) {
+export function createGooglePostGenerationService({ gemini, businessContextLoader, keywordContextLoader, imageGenerator, driveMediaService, mediaModel = GoogleDriveMedia, catalogModel = BusinessCatalogItem, catalogLoader, settingsModel = null, workspacePreferencesLoader, usageModel = null, generationLimits = {}, weeklyModel = GooglePostWeeklyGeneration, semanticSimilarity, contentRegenerationLimit = 2, recentContentLimit = 30, recentContentLoader, logger = console, now = () => new Date() }) {
   const profileCache = new Map();
   const keywordCache = new Map();
   const weeklyQuotaAvailable = () => Boolean(
@@ -297,6 +311,18 @@ export function createGooglePostGenerationService({ gemini, businessContextLoade
     keywordCache.set(key, { value, expiresAt: Date.now() + keywordCacheTtlMs });
     return value;
   };
+  const loadWorkspacePreferences = async (workspace) => {
+    try {
+      if (workspacePreferencesLoader) return await workspacePreferencesLoader({ workspace });
+      if (!settingsModel?.findOne || mongoose.connection.readyState !== 1) return null;
+      const query = settingsModel.findOne({ workspace });
+      const selected = typeof query?.select === 'function' ? query.select('businessContext replyTone generationPreferences').lean() : query;
+      return selected?.then ? await selected : null;
+    } catch (error) {
+      logger.warn?.('Google Post generation workspace preferences unavailable', { workspace: String(workspace), code: error?.code ?? 'workspace_preferences_unavailable' });
+      return null;
+    }
+  };
   const imagePipelineEnabled = Boolean(imageGenerator?.generate && imageGenerator.configured !== false && driveMediaService?.uploadGeneratedImage);
   const reserveQuota = (workspace, kind, limit) => usageModel && Number.isInteger(Number(limit))
     ? reserveAIGenerationQuota({ workspace, kind, limit: Number(limit), now: now(), usageModel })
@@ -314,27 +340,45 @@ export function createGooglePostGenerationService({ gemini, businessContextLoade
     const business = await Business.findById(workspace).select('businessName owner').lean();
     if (!business) throw new Error('Workspace not found.');
 
+    const workspacePreferences = await loadWorkspacePreferences(workspace);
     const profile = await loadProfile({ userId, workspace, connectionId: googleConnection, accountId, locationId });
     let linkedLocation = null;
     let previousPosts = [];
-    let previousGeneratedTopics = [];
+    let catalogItems = [];
+    if (recentContentLoader) previousPosts = await recentContentLoader({ workspace, googleConnection, accountId, locationId, limit: Math.max(5, Number(recentContentLimit) || 30) }) || [];
+    if (catalogLoader) catalogItems = await catalogLoader({ workspace }) || [];
     if (mongoose.connection.readyState === 1) {
       linkedLocation = await GoogleLocationLink.findOne({ workspace, googleConnection, accountResource: `accounts/${accountId}`, locationResource: `accounts/${accountId}/locations/${locationId}`, status: 'linked' }).select('displayName address').lean();
-      previousPosts = await ContentDraft.find({ workspace, googleConnection, accountId, locationId, status: 'PUBLISHED', 'publication.googlePostId': { $exists: true } }).select('topicType content aiGenerationMetadata').sort({ 'publication.publishedAt': -1 }).limit(5).lean();
-      previousGeneratedTopics = await ContentDraft.find({ workspace, googleConnection, accountId, locationId, aiGenerated: true, 'aiGenerationMetadata.topic': { $exists: true } }).select('aiGenerationMetadata.topic').sort({ createdAt: -1 }).limit(20).lean();
+      if (!recentContentLoader) previousPosts = await ContentDraft.find({ workspace, googleConnection, accountId, locationId, $or: [{ aiGenerated: true }, { status: 'PUBLISHED', 'publication.googlePostId': { $exists: true } }] }).select('title content suggestedCta hashtags topicType generationCategory generationTopic aiGenerationMetadata status').sort({ updatedAt: -1 }).limit(Math.max(5, Number(recentContentLimit) || 30)).lean();
+      if (!catalogLoader && catalogModel?.find && mongoose.isObjectIdOrHexString(String(workspace))) catalogItems = await catalogModel.find({ workspace, active: true }).select('kind name category description').sort({ updatedAt: -1 }).limit(20).lean();
     }
-    const primaryCategory = profile?.categories?.primaryCategory?.displayName ?? profile?.categories?.primaryCategory?.name ?? category;
+    const generationPreferences = workspacePreferences?.generationPreferences && typeof workspacePreferences.generationPreferences === 'object'
+      ? workspacePreferences.generationPreferences
+      : {};
+    const catalogServices = catalogItems.filter((item) => item?.kind === 'SERVICE').map((item) => ({ name: profileText(item.name, 160), category: profileText(item.category, 100), description: profileText(item.description, 240) })).filter((item) => item.name);
+    const catalogProducts = catalogItems.filter((item) => item?.kind === 'PRODUCT').map((item) => ({ name: profileText(item.name, 160), category: profileText(item.category, 100), description: profileText(item.description, 240) })).filter((item) => item.name);
+    const profileServices = (profile?.serviceItems ?? []).map((item) => profileText(item.structuredServiceItem?.description ?? item.freeFormServiceItem?.label, 180)).filter(Boolean).slice(0, 12);
+    const primaryCategory = profile?.categories?.primaryCategory?.displayName ?? profile?.categories?.primaryCategory?.name ?? null;
+    const preferenceValue = (key, max = 500) => profileText(profile?.[key] ?? generationPreferences?.[key], max) || null;
+    const preferenceList = (key, maxItems = 8, maxLength = 240) => (Array.isArray(profile?.[key]) ? profile[key] : Array.isArray(generationPreferences?.[key]) ? generationPreferences[key] : []).map((item) => profileText(item, maxLength)).filter(Boolean).slice(0, maxItems);
     const verifiedContext = {
       businessName: business.businessName,
       locationName: profile?.title ?? linkedLocation?.displayName ?? null,
-      category: profile?.categories?.primaryCategory?.displayName ?? primaryCategory,
+      category: primaryCategory,
       additionalCategories: (profile?.categories?.additionalCategories ?? []).map((item) => profileText(item.displayName ?? item.name, 120)).filter(Boolean).slice(0, 8),
       description: profileText(profile?.profile?.description, 700) || null,
       location: addressText(profile?.storefrontAddress) || addressText(linkedLocation?.address) || null,
       serviceArea: profile?.serviceArea ?? null,
-      services: (profile?.serviceItems ?? []).map((item) => profileText(item.structuredServiceItem?.description ?? item.freeFormServiceItem?.label, 180)).filter(Boolean).slice(0, 12),
+      services: [...profileServices, ...catalogServices].filter((item, index, values) => values.findIndex((value) => (typeof value === 'string' ? value : value.name) === (typeof item === 'string' ? item : item.name)) === index).slice(0, 12),
+      verifiedProducts: catalogProducts,
+      targetAudience: preferenceValue('targetAudience', 300),
+      visualStyle: preferenceValue('visualStyle', 300),
+      brandIdentity: preferenceValue('brandIdentity', 300),
+      brandAssets: preferenceList('brandAssets', 8, 240),
+      approvedWorkspaceContext: profileText(workspacePreferences?.businessContext, 1000) || null,
+      configuredTone: profileText(workspacePreferences?.replyTone, 40) || null,
       website: profileText(profile?.websiteUri, 300) || null,
-      previousPublishedPosts: previousPosts.map((post) => ({ type: post.topicType, content: profileText(post.content, 350) })),
+      recentPosts: previousPosts.map((post) => ({ type: post.topicType, content: profileText(post.content, 350) })),
     };
     const analyticsKeywords = await loadKeywords({ userId, workspace, connectionId: googleConnection, accountId, locationId, timezone });
     const relevantKeywords = selectRelevantGoogleKeywords(analyticsKeywords, [
@@ -348,40 +392,90 @@ export function createGooglePostGenerationService({ gemini, businessContextLoade
       instructions,
     ]);
     const topicSeed = slotKey || createHash('sha256').update(`${workspace}:${googleConnection}:${accountId}:${locationId}:${scheduledAt ? new Date(scheduledAt).toISOString() : 'manual'}:${type}:${category}`).digest('hex');
-    const selectedTopic = normalizeTopicText(topic) || selectWeeklyTopic({
+    const previousTopics = previousPosts.map((post) => post?.generationTopic || post?.aiGenerationMetadata?.topic).filter(Boolean);
+    const previousTopicFamilies = previousPosts.map((post) => post?.generationCategory || post?.aiGenerationMetadata?.topicFamily).filter(Boolean);
+    const resolvedTopicPlan = resolveBusinessTopicPlan({
+      slotKey: topicSeed,
+      category,
+      businessContext: verifiedContext,
+      businessName: business.businessName,
+      previousTopicFamilies,
+      previousTopics,
+    });
+    const fallbackTopic = selectWeeklyTopic({
       slotKey: topicSeed,
       category,
       services: verifiedContext.services,
-      previousTopics: [
-        ...previousGeneratedTopics.map((row) => row?.aiGenerationMetadata?.topic),
-        ...previousPosts.map((post) => post?.aiGenerationMetadata?.topic),
-      ],
+      previousTopics,
       previousPosts,
     });
+    const topicPlan = {
+      family: resolvedTopicPlan?.family || 'GENERAL',
+      label: resolvedTopicPlan?.label || 'Selected business topic',
+      verifiedFacts: resolvedTopicPlan?.verifiedFacts || [...verifiedContext.services, ...verifiedContext.verifiedProducts.map((item) => item.name)].filter(Boolean),
+      topic: normalizeTopicText(topic, 300) || resolvedTopicPlan?.topic || fallbackTopic,
+      hook: resolvedTopicPlan?.hook || 'Use a fresh, customer-useful opening rather than a company introduction.',
+      structure: resolvedTopicPlan?.structure || 'Use a clear point, practical explanation, and useful next step.',
+      cta: resolvedTopicPlan?.cta || 'Use a relevant, low-pressure next step only when suitable.',
+      format: resolvedTopicPlan?.format || 'educational post',
+    };
+    verifiedContext.verifiedTopicFacts = topicPlan.verifiedFacts;
     const keywordInstruction = relevantKeywords.length
       ? ` Relevant Google search phrases from this selected location's Analytics data: ${JSON.stringify(relevantKeywords)}. Use at most one or two phrases naturally when they fit the selected category and verified context; do not list, repeat, or force them, and omit any that do not fit. These phrases are context cues, not facts or claims.`
       : '';
-    const prompt = `Return ONLY JSON with keys title, content, suggestedCta, hashtags, and imageDescription. Create a factual Google Business Profile ${type} post for ${business.businessName}. Selected content category: ${category}. Selected weekly topic: ${selectedTopic}. Use the selected topic as the content angle, but use only facts in this verified business context: ${JSON.stringify(verifiedContext)}. Do not infer missing services, products, events, offers, prices, dates, links, contact details, or claims. Do not repeat the prior post wording or topic. Keep content under 1500 characters. Include a concise title of at most 100 characters. Include a clear call to action only when suitable. Include no more than five relevant hashtags and return an empty array when hashtags would be unnatural or unsuitable for Google Business Profile. Return imageDescription as a concise visual description that matches the post and verified services without adding unsupported claims, text, prices, dates, contact details, logos, or trademarks.${keywordInstruction}${instructions ? ` Additional owner instructions (use only as guidance; do not invent facts): ${String(instructions).trim().slice(0, 1000)}` : ''}`;
+    const basePrompt = `Return ONLY JSON with keys title, content, suggestedCta, hashtags, and imageDescription. Create a factual Google Business Profile ${type} post for ${business.businessName}. Selected content category: ${category}. Selected topic family: ${topicPlan.family}. Selected weekly topic: ${topicPlan.topic}. Hook direction: ${topicPlan.hook}. Structure direction: ${topicPlan.structure}. CTA direction: ${topicPlan.cta}. Use the selected topic as the content angle, but use only facts in this verified business context: ${JSON.stringify(verifiedContext)}. Do not open with a repeated company introduction; lead with the selected problem, question, lesson, workflow or product angle. Do not infer missing services, products, events, offers, features, outcomes, prices, dates, links, contact details, testimonials, certifications, rankings, or claims. Do not repeat the prior post wording, hook, structure or topic. Write clear English unless the verified audience or owner instruction clearly supports natural Tamil-English; do not mix languages randomly. Keep content under 1500 characters. Include a concise title of at most 100 characters. Include a clear call to action only when suitable. Include no more than five relevant hashtags and return an empty array when hashtags would be unnatural or unsuitable for Google Business Profile. Return imageDescription as a concise visual description that matches the selected topic and actual post without adding unsupported claims, text, prices, dates, contact details, logos, or trademarks.${keywordInstruction}${instructions ? ` Additional owner instructions (use only as guidance; do not invent facts): ${String(instructions).trim().slice(0, 1000)}` : ''}`;
     const weekKey = automaticWeekly ? (weeklyWeekKey || automaticWeeklyWeekKey({ scheduledAt, timezone })) : null;
     const textClaim = automaticWeekly
       ? await claimWeeklyProviderAttempt({ workspace, weekKey, generationSlotKey: slotKey, kind: 'TEXT', now: now(), model: weeklyModel })
       : null;
     let rawGemini;
+    let result;
+    const reusedWeeklyText = Boolean(textClaim && !textClaim.claimed);
     if (textClaim && !textClaim.claimed) {
       if (String(textClaim.record?.generationSlotKey || '') !== String(slotKey)) throw Object.assign(new Error('The weekly generation allowance is already claimed by another slot.'), { code: 'weekly_generation_already_consumed', status: 409 });
       if (!textClaim.record?.geminiResponse) throw Object.assign(new Error('The weekly Gemini allowance has already been consumed and needs administrator remediation.'), { code: 'weekly_text_allowance_consumed', status: 409 });
       rawGemini = JSON.stringify(textClaim.record.geminiResponse);
-    } else {
+    }
+    const textAttempts = textClaim ? 1 : Math.max(1, Math.min(4, Number(contentRegenerationLimit) + 1 || 1));
+    for (let attempt = 0; attempt < textAttempts; attempt += 1) {
       try {
-        await reserveQuota(workspace, 'TEXT', generationLimits.maxTextGenerationsPerDay);
-        rawGemini = await gemini.generate(prompt);
+        if (rawGemini === undefined) {
+          await reserveQuota(workspace, 'TEXT', generationLimits.maxTextGenerationsPerDay);
+          const avoidInstruction = attempt > 0
+            ? ` Regeneration ${attempt + 1}: the previous candidate was too similar or unsupported. Change the hook, structure, examples and CTA while staying within verified facts.`
+            : '';
+          rawGemini = await gemini.generate(`${basePrompt}${avoidInstruction}`);
+        }
+        const candidate = safeJson(rawGemini, { requireImageDescription: imagePipelineEnabled && generateImage !== false });
+        validateGeneratedPostFacts(candidate, verifiedContext);
+        // A completed same-slot provider result is the persisted idempotency
+        // boundary. Reuse it rather than spending another attempt or rejecting
+        // a retry because its wording resembles an earlier post.
+        const duplicate = reusedWeeklyText ? { duplicate: false } : await findNearDuplicatePost(candidate, previousPosts, { semanticSimilarity });
+        if (duplicate.duplicate) {
+          const error = Object.assign(new Error('Generated content is too similar to a recent post.'), {
+            code: 'content_near_duplicate',
+            status: 409,
+            similarity: duplicate.lexicalSimilarity,
+          });
+          if (attempt + 1 >= textAttempts) throw Object.assign(error, { code: 'content_diversity_exhausted' });
+          rawGemini = undefined;
+          continue;
+        }
+        result = candidate;
         if (textClaim) await completeWeeklyProviderAttempt({ id: textClaim.record._id, kind: 'TEXT', value: JSON.parse(rawGemini), model: weeklyModel });
+        break;
       } catch (error) {
+        const retryableContentFailure = ['invalid_generation', 'unsupported_generated_claim', 'unverified_product_reference', 'content_near_duplicate'].includes(error?.code);
+        if (retryableContentFailure && attempt + 1 < textAttempts) {
+          rawGemini = undefined;
+          continue;
+        }
         if (textClaim) await failWeeklyProviderAttempt({ id: textClaim.record._id, kind: 'TEXT', error, uncertain: true, model: weeklyModel }).catch(() => {});
         throw error;
       }
     }
-    const result = safeJson(rawGemini, { requireImageDescription: imagePipelineEnabled && generateImage !== false });
+    if (!result) throw Object.assign(new Error('Content generation did not produce an acceptable result.'), { code: 'content_diversity_exhausted', status: 409 });
     const generationKey = slotKey || createHash('sha256').update(`${workspace}:${googleConnection}:${accountId}:${locationId}:${new Date(scheduledAt || now()).toISOString()}:${type}:${category}`).digest('hex');
     let generatedMedia = null;
     if (imagePipelineEnabled && generateImage !== false) {
@@ -404,10 +498,10 @@ export function createGooglePostGenerationService({ gemini, businessContextLoade
         } else {
           await reserveQuota(workspace, 'IMAGE', generationLimits.maxImageGenerationsPerDay);
           const safetyPrefix = 'Create a polished square PNG promotional artwork. Use the visual description only as creative direction. Do not add claims, text, prices, dates, contact details, offers, logos, or trademarks that are not present in the verified context or post. Use professional, clean, modern branding, strong composition, accessible contrast, and no tiny unreadable text.';
-          const imagePrompt = buildOpenAIImagePrompt({ safetyPrefix, verifiedContext, imageDescription: result.imageDescription, title: result.title, content: result.content });
+          const imagePrompt = buildOpenAIImagePrompt({ safetyPrefix, verifiedContext, topicPlan, topicFamily: topicPlan.family, imageDescription: result.imageDescription, title: result.title, content: result.content });
           try {
             const image = await imageGenerator.generate({ prompt: imagePrompt, workspace, generationKey, ...(automaticWeekly ? { retryLimit: 0 } : {}) });
-            generatedMedia = await driveMediaService.uploadGeneratedImage({ buffer: image.buffer, filename: `technovahub-${generationKey.slice(0, 16)}.png`, generationKey, workspaceId: workspace, connectionId: googleConnection, userId, generationMetadata: { model: image.model || imageGenerator.model, category, type, topic: selectedTopic, imageDescription: result.imageDescription, generatedAt: now() } });
+            generatedMedia = await driveMediaService.uploadGeneratedImage({ buffer: image.buffer, filename: `google-post-${generationKey.slice(0, 16)}.png`, generationKey, workspaceId: workspace, connectionId: googleConnection, userId, generationMetadata: { model: image.model || imageGenerator.model, category, topicFamily: topicPlan.family, type, topic: topicPlan.topic, imageDescription: result.imageDescription, generatedAt: now() } });
             if (imageClaim) await completeWeeklyProviderAttempt({ id: imageClaim.record._id, kind: 'IMAGE', value: generatedMedia.media._id, usage: image.usage, requestId: image.requestId, model: weeklyModel });
           } catch (error) {
             if (imageClaim) await failWeeklyProviderAttempt({ id: imageClaim.record._id, kind: 'IMAGE', error, uncertain: true, model: weeklyModel }).catch(() => {});
@@ -418,7 +512,7 @@ export function createGooglePostGenerationService({ gemini, businessContextLoade
     }
     let draft;
     try {
-      draft = await ContentDraft.create({ workspace, googleConnection, accountId, locationId, generationSlotKey: slotKey, ...(generatedMedia?.media?._id ? { mediaAsset: generatedMedia.media._id } : {}), title: result.title || result.content.slice(0, 100), content: result.content.trim(), topicType: type, suggestedCta: result.suggestedCta || null, scheduledAt, scheduledTimezone: timezone, status: 'DRAFT', approvalStatus: 'PENDING', aiGenerated: true, aiGenerationMetadata: { category, topic: selectedTopic, imageDescription: result.imageDescription || null, model: gemini.model, imageModel: generatedMedia?.media ? (imageGenerator.model || generatedMedia.media.generationMetadata?.model) : null, imageStatus: generatedMedia?.media ? 'PENDING_REVIEW' : imagePipelineEnabled ? 'FAILED' : 'NOT_CONFIGURED', hashtags: result.hashtags, contextSources: { googleProfile: Boolean(profile), linkedLocation: Boolean(linkedLocation), previousPublishedPosts: previousPosts.length, googleSearchKeywords: relevantKeywords.length } }, createdBy: userId, updatedBy: userId });
+      draft = await ContentDraft.create({ workspace, googleConnection, accountId, locationId, generationSlotKey: slotKey, generationCategory: topicPlan.family, generationTopic: topicPlan.topic, ...(generatedMedia?.media?._id ? { mediaAsset: generatedMedia.media._id } : {}), title: result.title || result.content.slice(0, 100), content: result.content.trim(), topicType: type, suggestedCta: result.suggestedCta || null, scheduledAt, scheduledTimezone: timezone, status: 'DRAFT', approvalStatus: 'PENDING', aiGenerated: true, aiGenerationMetadata: { category, topicFamily: topicPlan.family, topic: topicPlan.topic, imageDescription: result.imageDescription || null, model: gemini.model, imageModel: generatedMedia?.media ? (imageGenerator.model || generatedMedia.media.generationMetadata?.model) : null, imageStatus: generatedMedia?.media ? 'PENDING_REVIEW' : imagePipelineEnabled ? 'FAILED' : 'NOT_CONFIGURED', hashtags: result.hashtags, contextSources: { googleProfile: Boolean(profile), linkedLocation: Boolean(linkedLocation), previousGeneratedPosts: previousPosts.length, googleSearchKeywords: relevantKeywords.length } }, createdBy: userId, updatedBy: userId });
     } catch (error) {
       if (error?.code !== 11000 || !slotKey) throw error;
       const duplicate = await ContentDraft.findOne({ generationSlotKey: slotKey }).lean();
