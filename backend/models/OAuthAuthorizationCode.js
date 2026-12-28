@@ -13,7 +13,7 @@ const schema = new mongoose.Schema({
   browserBindingHash: { type: String, required: true },
   user: { type: mongoose.Schema.Types.ObjectId, ref: 'User' },
   workspace: { type: mongoose.Schema.Types.ObjectId, ref: 'Business' },
-  expiresAt: { type: Date, required: true, index: true },
+  expiresAt: { type: Date, required: true },
   approvedAt: Date,
   consumedAt: Date,
 }, { timestamps: true });

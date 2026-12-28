@@ -1,4 +1,5 @@
 import mongoose from 'mongoose';
+import { GOOGLE_DRIVE_MEDIA_GENERATION_INDEX } from './googleDriveMediaIndexes.js';
 
 const schema = new mongoose.Schema({
   workspace: { type: mongoose.Schema.Types.ObjectId, ref: 'Business', required: true, index: true },
@@ -26,6 +27,10 @@ const schema = new mongoose.Schema({
 
 schema.index({ workspace: 1, status: 1, uploadedAt: 1 });
 schema.index({ workspace: 1, batchId: 1, driveFileId: 1 }, { unique: true });
-schema.index({ workspace: 1, generationKey: 1 }, { unique: true, sparse: true });
+schema.index(GOOGLE_DRIVE_MEDIA_GENERATION_INDEX.key, {
+  name: GOOGLE_DRIVE_MEDIA_GENERATION_INDEX.name,
+  unique: GOOGLE_DRIVE_MEDIA_GENERATION_INDEX.unique,
+  partialFilterExpression: GOOGLE_DRIVE_MEDIA_GENERATION_INDEX.partialFilterExpression,
+});
 
 export default mongoose.model('GoogleDriveMedia', schema);

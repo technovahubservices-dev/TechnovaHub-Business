@@ -8,7 +8,7 @@ const schema = new mongoose.Schema({
   issuer: { type: String, required: true },
   audience: { type: String, required: true },
   scope: { type: [String], required: true, default: [] },
-  expiresAt: { type: Date, required: true, index: true },
+  expiresAt: { type: Date, required: true },
   familyId: { type: String, required: true, index: true },
   revokedAt: Date,
 }, { timestamps: true });

@@ -8,7 +8,7 @@ import cookieParser from 'cookie-parser';
 import { rateLimit } from 'express-rate-limit';
 import helmet from 'helmet';
 import { BRANDING } from './config/branding.js';
-import { connectDatabase, disconnectDatabase, waitForDatabase } from './config/db.js';
+import { beginDatabaseInitialization, connectDatabase, disconnectDatabase, markDatabaseInitializationComplete, markDatabaseInitializationFailed, shouldRetryDatabaseInitialization, waitForDatabase } from './config/db.js';
 import { readGoogleConfig } from './config/google.js';
 import { readMetaConfig } from './config/meta.js';
 import { readAiConfig } from './config/ai.js';
@@ -121,6 +121,7 @@ function databaseFailureDetails(error) {
 
 async function initializeDatabaseWithRetry({ mongoUri, googleConfig, mcpOAuthConfig }) {
   if (shuttingDown) return;
+  beginDatabaseInitialization();
   try {
     await connectDatabase(mongoUri);
     await ensureGooglePostGenerationIndexes();
@@ -134,13 +135,18 @@ async function initializeDatabaseWithRetry({ mongoUri, googleConfig, mcpOAuthCon
     if (mcpOAuthConfig?.enabled) {
       await Promise.all([OAuthClient.init(), OAuthAuthorizationCode.init(), OAuthAccessToken.init(), OAuthRefreshToken.init()]);
     }
+    markDatabaseInitializationComplete();
     console.info('Database initialization completed');
   } catch (error) {
+    markDatabaseInitializationFailed();
+    const retryable = shouldRetryDatabaseInitialization(error);
     console.error('Database initialization failed; API remains available in degraded mode', {
       ...databaseFailureDetails(error),
-      retryInMs: databaseRetryDelayMs,
+      retryable,
+      retryInMs: retryable ? databaseRetryDelayMs : undefined,
+      manualMigrationRequired: retryable ? undefined : true,
     });
-    if (!shuttingDown && !databaseRetryTimer) {
+    if (retryable && !shuttingDown && !databaseRetryTimer) {
       databaseRetryTimer = setTimeout(() => {
         databaseRetryTimer = undefined;
         databaseInitializationPromise = initializeDatabaseWithRetry({ mongoUri, googleConfig, mcpOAuthConfig });

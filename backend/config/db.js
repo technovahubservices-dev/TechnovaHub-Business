@@ -1,6 +1,9 @@
 import mongoose from 'mongoose';
 
 let connectionAttempt = null;
+let databaseInitializationComplete = false;
+
+const PERMANENT_INDEX_ERROR_CODES = new Set([85, 11000]);
 
 mongoose.connection.on('error', (error) => {
   console.error('MongoDB connection error', { name: error.name });
@@ -50,8 +53,34 @@ export function isDatabaseConnected() {
   return mongoose.connection.readyState === mongoose.ConnectionStates.connected;
 }
 
+export function beginDatabaseInitialization() {
+  databaseInitializationComplete = false;
+}
+
+export function markDatabaseInitializationComplete() {
+  databaseInitializationComplete = true;
+}
+
+export function markDatabaseInitializationFailed() {
+  databaseInitializationComplete = false;
+}
+
+export function isDatabaseInitializationComplete() {
+  return databaseInitializationComplete;
+}
+
+export function isDatabaseReady() {
+  return isDatabaseConnected() && databaseInitializationComplete;
+}
+
+export function shouldRetryDatabaseInitialization(error) {
+  if (!error) return true;
+  if (PERMANENT_INDEX_ERROR_CODES.has(Number(error.code)) || (error.name === 'MongoServerError' && /index build failed|cannot create index|index already exists/i.test(String(error.message)))) return false;
+  return error.cause && error.cause !== error ? shouldRetryDatabaseInitialization(error.cause) : true;
+}
+
 export async function waitForDatabase(timeoutMs = 10_000) {
-  if (isDatabaseConnected()) return true;
+  if (isDatabaseReady()) return true;
   if (!connectionAttempt) return false;
 
   let timer;
@@ -68,10 +97,11 @@ export async function waitForDatabase(timeoutMs = 10_000) {
   } finally {
     if (timer) clearTimeout(timer);
   }
-  return isDatabaseConnected();
+  return isDatabaseReady();
 }
 
 export async function disconnectDatabase() {
   connectionAttempt = null;
+  databaseInitializationComplete = false;
   return mongoose.disconnect();
 }

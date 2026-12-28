@@ -33,8 +33,16 @@ function providerCode(error) {
     || (typeof error?.code === 'string' ? error.code : undefined);
 }
 
+const DATABASE_UNAVAILABLE_NAMES = new Set(['MongoNetworkError', 'MongoNotConnectedError', 'MongoServerSelectionError', 'MongoTopologyClosedError']);
+function isDatabaseUnavailable(error) {
+  if (!error) return false;
+  if (DATABASE_UNAVAILABLE_NAMES.has(error.name)) return true;
+  return error.cause && error.cause !== error ? isDatabaseUnavailable(error.cause) : false;
+}
+
 export function mediaErrorResponse(error) {
   if (error?.code === 'admin_required') return { status: 403, code: error.code, error: error.message };
+  if (isDatabaseUnavailable(error)) return { status: 503, code: 'database_unavailable', error: 'The database is temporarily unavailable. Please retry.' };
   const status = providerStatus(error);
   if (error?.code === 'drive_scope_required' || status === 401) return { status: 409, code: 'drive_reauthorization_required', error: 'Reconnect Google to grant Google Drive access.' };
   if (status === 403) return { status: 502, code: 'drive_provider_forbidden', error: 'Google Drive denied access for this connection. Verify Drive API access and reauthorize Google if required.' };

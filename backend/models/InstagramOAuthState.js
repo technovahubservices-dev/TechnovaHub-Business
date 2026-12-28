@@ -6,7 +6,7 @@ const schema = new mongoose.Schema({
   workspace: { type: mongoose.Schema.Types.ObjectId, ref: 'Business', required: true, index: true },
   initiatedBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true },
   redirectUri: { type: String, required: true },
-  expiresAt: { type: Date, required: true, index: true },
+  expiresAt: { type: Date, required: true },
   consumedAt: Date,
 }, { timestamps: true });
 

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import mongoose from 'mongoose';
-import { createGoogleDriveMediaController } from '../controllers/googleDriveMediaController.js';
+import { createGoogleDriveMediaController, mediaErrorResponse } from '../controllers/googleDriveMediaController.js';
 import { createGoogleDriveMediaService } from '../services/googleDriveMediaService.js';
 import { requireAuth } from '../middleware/authMiddleware.js';
 
@@ -183,4 +183,10 @@ test('preview requests pass the authenticated user and workspace boundary to the
   assert.equal(res.statusCode, 404);
   assert.equal(res.body.code, 'media_not_found');
   assert.deepEqual(received, { workspaceId: 'workspace-1', mediaId: req.params.id, userId: 'user-1', variant: 'thumbnail', requestId: 'request-1' });
+});
+
+test('preview error mapping distinguishes missing media, missing connection and database unavailability', () => {
+  assert.deepEqual(mediaErrorResponse(Object.assign(new Error('missing media'), { code: 'media_not_found', status: 404 })), { status: 404, code: 'media_not_found', error: 'missing media' });
+  assert.deepEqual(mediaErrorResponse(Object.assign(new Error('missing connection'), { code: 'media_connection_unavailable', status: 404 })), { status: 404, code: 'media_connection_unavailable', error: 'missing connection' });
+  assert.deepEqual(mediaErrorResponse(Object.assign(new Error('not connected'), { name: 'MongoNotConnectedError' })), { status: 503, code: 'database_unavailable', error: 'The database is temporarily unavailable. Please retry.' });
 });
