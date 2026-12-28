@@ -77,7 +77,7 @@ export function createGoogleDriveMediaController({ connectionService, mediaServi
       try {
         if (!service) throw Object.assign(new Error('Google Drive is not configured.'), { status: 503, code: 'google_not_configured' });
         const result = await service.streamProxy(req.params.token);
-        res.status(200).set('Content-Type', result.mimeType).set('Cache-Control', 'private, max-age=300');
+        res.status(200).set('Content-Type', result.mimeType).set('X-Content-Type-Options', 'nosniff').set('Cache-Control', 'private, max-age=300, must-revalidate');
         if (result.size) res.set('Content-Length', String(result.size));
         result.stream.on('error', () => { if (!res.headersSent) res.status(502).end(); else res.destroy(); });
         return result.stream.pipe(res);
@@ -87,8 +87,9 @@ export function createGoogleDriveMediaController({ connectionService, mediaServi
       try {
         if (!service) throw Object.assign(new Error('Google Drive is not configured.'), { status: 503, code: 'google_not_configured' });
         requireValidMediaId(req.params.id);
-        const result = await service.streamPreview({ workspaceId: req.tenant.businessId, mediaId: req.params.id });
-        res.status(200).set('Content-Type', result.mimeType).set('Cache-Control', 'private, max-age=300');
+        const variant = req.query?.variant === 'full' ? 'full' : 'thumbnail';
+        const result = await service.streamPreview({ workspaceId: req.tenant.businessId, mediaId: req.params.id, userId: req.user._id, variant, requestId: req.id });
+        res.status(200).set('Content-Type', result.mimeType).set('X-Content-Type-Options', 'nosniff').set('Cache-Control', 'private, max-age=300, must-revalidate');
         if (result.size) res.set('Content-Length', String(result.size));
         result.stream.on('error', () => { if (!res.headersSent) res.status(502).end(); else res.destroy(); });
         return result.stream.pipe(res);

@@ -173,3 +173,14 @@ test('missing authentication is rejected by the existing auth middleware', async
   assert.equal(res.statusCode, 401);
   assert.equal(res.body.error, 'Authentication required.');
 });
+
+test('preview requests pass the authenticated user and workspace boundary to the Drive service', async () => {
+  let received;
+  const controller = createGoogleDriveMediaController({ mediaService: { streamPreview: async (input) => { received = input; throw Object.assign(new Error('not found'), { code: 'media_not_found', status: 404 }); } } });
+  const req = { params: { id: mediaId() }, query: { variant: 'thumbnail' }, tenant: { businessId: 'workspace-1' }, user: { _id: 'user-1' }, id: 'request-1' };
+  const res = response();
+  await controller.preview(req, res);
+  assert.equal(res.statusCode, 404);
+  assert.equal(res.body.code, 'media_not_found');
+  assert.deepEqual(received, { workspaceId: 'workspace-1', mediaId: req.params.id, userId: 'user-1', variant: 'thumbnail', requestId: 'request-1' });
+});

@@ -7,6 +7,8 @@ import { Readable } from 'node:stream';
 import { createGoogleDriveMediaService, driveProviderDiagnostics } from '../services/googleDriveMediaService.js';
 import { mediaErrorResponse, normalizeGoogleScopeId } from '../controllers/googleDriveMediaController.js';
 
+const validPng = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64');
+
 test('Drive media scope accepts Google resource names and normalizes them to stored IDs', () => {
   assert.equal(normalizeGoogleScopeId('accounts/123'), '123');
   assert.equal(normalizeGoogleScopeId('locations/456'), '456');
@@ -153,10 +155,10 @@ test('proxy rejects invalid and expired tokens and streams only reserved workspa
   try {
     let clock = Date.now();
     const media = { workspace: 'workspace-1', driveFileId: 'file-1', publicationId: 'operation-1', reservationToken: 'reservation-1', status: 'RESERVED', googleConnection: 'connection-1', mimeType: 'image/png', reservedAt: new Date(clock) };
-    const service = createGoogleDriveMediaService({ now: () => clock, connectionService: { withAccessToken: async (_user, operation) => ({ data: await operation({ files: { get: async () => ({ data: Readable.from(['image']), headers: { 'content-length': '5' } }) } }) }) }, driveFactory: () => ({ files: { get: async () => ({ data: Readable.from(['image']), headers: { 'content-length': '5' } }) } }), mediaModel: { findOne: (filter) => ({ lean: async () => filter.workspace === 'workspace-1' ? media : null }) }, connectionModel: { findOne: () => ({ select: () => ({ lean: async () => ({ user: 'user-1' }) }) }) } });
+    const service = createGoogleDriveMediaService({ now: () => clock, connectionService: { withAccessToken: async (_user, operation) => ({ data: await operation({ files: { get: async () => ({ data: Readable.from(validPng), headers: { 'content-length': String(validPng.length) } }) } }) }) }, driveFactory: () => ({ files: { get: async () => ({ data: Readable.from(validPng), headers: { 'content-length': String(validPng.length) } }) } }), mediaModel: { findOne: (filter) => ({ lean: async () => filter.workspace === 'workspace-1' ? media : null }) }, connectionModel: { findOne: () => ({ select: () => ({ lean: async () => ({ user: 'user-1' }) }) }) } });
     const token = service.publishSource(media).split('/').pop();
     const streamed = await service.streamProxy(token);
-    assert.equal(streamed.mimeType, 'image/png'); assert.equal(streamed.size, '5');
+    assert.equal(streamed.mimeType, 'image/png'); assert.equal(streamed.size, validPng.length);
     const otherWorkspaceToken = service.publishSource({ ...media, workspace: 'workspace-2' }).split('/').pop();
     await assert.rejects(() => service.streamProxy(otherWorkspaceToken), { code: 'drive_proxy_media_unavailable' });
     await assert.rejects(() => service.streamProxy(`${token}tampered`), { code: 'drive_proxy_token_invalid' });

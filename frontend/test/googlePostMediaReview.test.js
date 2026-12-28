@@ -13,7 +13,18 @@ test('Drive media library exposes secure review controls and status-aware thumbn
   assert.match(library, /window\.prompt/);
   assert.match(library, /uploadedAt/);
   assert.match(library, /mediaPreview/);
+  assert.match(library, /thumbnail/);
+  assert.match(library, /full/);
+  assert.match(library, /console\.warn/);
+  assert.match(library, /previewErrorDetails/);
+  assert.match(library, /AbortController/);
+  assert.match(library, /generationRef/);
+  assert.match(library, /revokeAll/);
+  assert.match(library, /objectUrlsRef/);
+  assert.match(library, /controller\.signal/);
   assert.match(api, /google-post-media\/preview/);
+  assert.match(api, /mediaPreview: async \(id, variant = 'thumbnail', signal\)/);
+  assert.match(api, /signal/);
   assert.match(api, /mediaLibrary/);
   assert.match(api, /approveMedia/);
   assert.match(api, /rejectMedia/);
