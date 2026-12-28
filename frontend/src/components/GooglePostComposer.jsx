@@ -184,7 +184,7 @@ export default function GooglePostComposer({ draft, post, day, target, setTarget
     const date = new Date(form.planned);
     if (planned && !Number.isFinite(date.getTime())) { setError({ text: 'Choose a date and time for your local plan.' }); return; }
     try {
-      const values = { title, content: form.content, topicType: form.topicType, media, suggestedCta: form.action || null, scheduledAt: planned ? date.toISOString() : null, scheduledTimezone: Intl.DateTimeFormat().resolvedOptions().timeZone };
+      const values = { title, content: form.content, topicType: form.topicType, media, ...(uploadedMediaId ? { mediaAssetId: uploadedMediaId } : {}), suggestedCta: form.action || null, scheduledAt: planned ? date.toISOString() : null, scheduledTimezone: Intl.DateTimeFormat().resolvedOptions().timeZone };
       if (draft?._id) await googlePostAutomationApi.updateDraft(draft._id, values);
       else await save({ ...contentValues(), id: draft?.id, title, content: form.content, image: imageUrl(form.image) ? form.image : '', scheduledAt: planned ? date.toISOString() : null });
       navigate(planned ? '/posts?view=planned' : '/posts');

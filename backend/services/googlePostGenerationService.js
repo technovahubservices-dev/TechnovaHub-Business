@@ -10,6 +10,8 @@ import { googlePerformanceClient } from './googlePerformanceClient.js';
 import { reserveAIGenerationQuota } from './aiGenerationQuotaService.js';
 import GoogleDriveMedia from '../models/GoogleDriveMedia.js';
 import { isReusableGeneratedMedia } from './googleDriveMediaService.js';
+import { automaticWeeklyWeekKey, claimWeeklyProviderAttempt, completeWeeklyProviderAttempt, failWeeklyProviderAttempt } from './googlePostWeeklyGenerationGuard.js';
+import GooglePostWeeklyGeneration from '../models/GooglePostWeeklyGeneration.js';
 
 const TYPES = new Set(['STANDARD', 'EVENT', 'OFFER']);
 const DAYS = new Set([0, 1, 2, 3, 4, 5, 6]);
@@ -70,6 +72,13 @@ export function validateCalendarSettings(settings) {
   assertTimezone(settings.timezone);
   if (!Array.isArray(settings.preferredPostingDays) || settings.preferredPostingDays.some((day) => !Number.isInteger(day) || !DAYS.has(day))) throw new Error('Invalid posting days.');
   if (!Array.isArray(settings.preferredPostingTimes) || settings.preferredPostingTimes.some((time) => typeof time !== 'string' || !/^[0-2]\d:[0-5]\d$/.test(time))) throw new Error('Invalid posting times.');
+}
+
+export function validateAutomaticWeeklySettings(settings) {
+  validateCalendarSettings(settings);
+  if (settings.postingFrequency !== 'WEEKLY' || settings.preferredPostingDays.length !== 1 || settings.preferredPostingTimes.length !== 1) {
+    throw Object.assign(new Error('Automatic weekly publishing requires exactly one weekday and one generation time.'), { code: 'strict_weekly_schedule_required', status: 400 });
+  }
 }
 
 export function generationSlotKey({ workspace, googleConnection, accountId, locationId, scheduledAt, topicType = 'STANDARD' }) {
@@ -189,7 +198,7 @@ export function createGooglePostProfileContextLoader({ connectionService, profil
   };
 }
 
-export function createGooglePostGenerationService({ gemini, businessContextLoader, keywordContextLoader, imageGenerator, driveMediaService, mediaModel = GoogleDriveMedia, usageModel = null, generationLimits = {}, logger = console, now = () => new Date() }) {
+export function createGooglePostGenerationService({ gemini, businessContextLoader, keywordContextLoader, imageGenerator, driveMediaService, mediaModel = GoogleDriveMedia, usageModel = null, generationLimits = {}, weeklyModel = GooglePostWeeklyGeneration, logger = console, now = () => new Date() }) {
   const profileCache = new Map();
   const keywordCache = new Map();
   const loadProfile = async (scope) => {
@@ -224,7 +233,7 @@ export function createGooglePostGenerationService({ gemini, businessContextLoade
   const reserveQuota = (workspace, kind, limit) => usageModel && Number.isInteger(Number(limit))
     ? reserveAIGenerationQuota({ workspace, kind, limit: Number(limit), now: now(), usageModel })
     : Promise.resolve(null);
-  const generate = async ({ workspace, googleConnection, accountId, locationId, type = 'STANDARD', scheduledAt, timezone = 'UTC', category = 'general', topic, instructions, userId, slotKey, generateImage = true }) => {
+  const generate = async ({ workspace, googleConnection, accountId, locationId, type = 'STANDARD', scheduledAt, timezone = 'UTC', category = 'general', topic, instructions, userId, slotKey, generateImage = true, automaticWeekly = false, weeklyWeekKey }) => {
     if (!TYPES.has(type)) throw new Error('Invalid post type.');
     if (slotKey) {
       const existing = await ContentDraft.findOne({ workspace, generationSlotKey: slotKey }).lean();
@@ -281,8 +290,25 @@ export function createGooglePostGenerationService({ gemini, businessContextLoade
       ? ` Relevant Google search phrases from this selected location's Analytics data: ${JSON.stringify(relevantKeywords)}. Use at most one or two phrases naturally when they fit the selected category and verified context; do not list, repeat, or force them, and omit any that do not fit. These phrases are context cues, not facts or claims.`
       : '';
     const prompt = `Return ONLY JSON with keys title, content, suggestedCta, hashtags, and imageDescription. Create a factual Google Business Profile ${type} post for ${business.businessName}. Selected content category: ${category}. Selected weekly topic: ${selectedTopic}. Use the selected topic as the content angle, but use only facts in this verified business context: ${JSON.stringify(verifiedContext)}. Do not infer missing services, products, events, offers, prices, dates, links, contact details, or claims. Do not repeat the prior post wording or topic. Keep content under 1500 characters. Include a concise title of at most 100 characters. Include a clear call to action only when suitable. Include no more than five relevant hashtags and return an empty array when hashtags would be unnatural or unsuitable for Google Business Profile. Return imageDescription as a concise visual description that matches the post and verified services without adding unsupported claims, text, prices, dates, contact details, logos, or trademarks.${keywordInstruction}${instructions ? ` Additional owner instructions (use only as guidance; do not invent facts): ${String(instructions).trim().slice(0, 1000)}` : ''}`;
-    await reserveQuota(workspace, 'TEXT', generationLimits.maxTextGenerationsPerDay);
-    const result = safeJson(await gemini.generate(prompt), { requireImageDescription: imagePipelineEnabled && generateImage !== false });
+    const weekKey = automaticWeekly ? (weeklyWeekKey || automaticWeeklyWeekKey({ scheduledAt, timezone })) : null;
+    const textClaim = automaticWeekly && weekKey && slotKey
+      ? await claimWeeklyProviderAttempt({ workspace, weekKey, generationSlotKey: slotKey, kind: 'TEXT', now: now(), model: weeklyModel })
+      : null;
+    let rawGemini;
+    if (textClaim && !textClaim.claimed) {
+      if (!textClaim.record?.geminiResponse) throw Object.assign(new Error('The weekly Gemini allowance has already been consumed and needs administrator remediation.'), { code: 'weekly_text_allowance_consumed', status: 409 });
+      rawGemini = JSON.stringify(textClaim.record.geminiResponse);
+    } else {
+      try {
+        await reserveQuota(workspace, 'TEXT', generationLimits.maxTextGenerationsPerDay);
+        rawGemini = await gemini.generate(prompt);
+        if (textClaim) await completeWeeklyProviderAttempt({ id: textClaim.record._id, kind: 'TEXT', value: JSON.parse(rawGemini), model: weeklyModel });
+      } catch (error) {
+        if (textClaim) await failWeeklyProviderAttempt({ id: textClaim.record._id, kind: 'TEXT', error, uncertain: true, model: weeklyModel }).catch(() => {});
+        throw error;
+      }
+    }
+    const result = safeJson(rawGemini, { requireImageDescription: imagePipelineEnabled && generateImage !== false });
     const generationKey = slotKey || createHash('sha256').update(`${workspace}:${googleConnection}:${accountId}:${locationId}:${new Date(scheduledAt || now()).toISOString()}:${type}:${category}`).digest('hex');
     let generatedMedia = null;
     if (imagePipelineEnabled && generateImage !== false) {
@@ -294,19 +320,27 @@ export function createGooglePostGenerationService({ gemini, businessContextLoade
         if (!isReusableGeneratedMedia(existingMedia)) throw Object.assign(new Error('An existing generated media record is incomplete or unavailable for reuse.'), { code: 'media_generation_existing_invalid', status: 409 });
         generatedMedia = { media: existingMedia, reviewStatus: existingMedia.status, deduplicated: true };
       } else {
-        await reserveQuota(workspace, 'IMAGE', generationLimits.maxImageGenerationsPerDay);
-        const safetyPrefix = 'Create a polished square PNG promotional artwork for TechnovaHub Business. Use the visual description only as creative direction. Do not add claims, text, prices, dates, contact details, offers, logos, or trademarks that are not present in the verified context or post. Use professional, clean, modern TechnovaHub branding, strong composition, accessible contrast, and no tiny unreadable text.';
-        const imagePrompt = `${safetyPrefix} Gemini image description: ${result.imageDescription}. Verified business context: ${JSON.stringify({ businessName: business.businessName, locationName: verifiedContext.locationName, category: verifiedContext.category, services: verifiedContext.services })}. Post content: ${result.content.trim().slice(0, 1500)}`;
-        const image = await imageGenerator.generate({ prompt: imagePrompt, workspace, generationKey });
-        generatedMedia = await driveMediaService.uploadGeneratedImage({
-          buffer: image.buffer,
-          filename: `technovahub-${generationKey.slice(0, 16)}.png`,
-          generationKey,
-          workspaceId: workspace,
-          connectionId: googleConnection,
-          userId,
-          generationMetadata: { model: image.model || imageGenerator.model, category, type, topic: selectedTopic, imageDescription: result.imageDescription, generatedAt: now() },
-        });
+        const imageClaim = automaticWeekly && weekKey && slotKey
+          ? await claimWeeklyProviderAttempt({ workspace, weekKey, generationSlotKey: slotKey, kind: 'IMAGE', now: now(), model: weeklyModel })
+          : null;
+        if (imageClaim && !imageClaim.claimed) {
+          if (!imageClaim.record?.media) throw Object.assign(new Error('The weekly image allowance has already been consumed and needs administrator remediation.'), { code: 'weekly_image_allowance_consumed', status: 409 });
+          const reused = await mediaModel.findOne({ _id: imageClaim.record.media, workspace }).lean();
+          if (!reused || !isReusableGeneratedMedia(reused)) throw Object.assign(new Error('The weekly generated image record is unavailable for reuse.'), { code: 'media_generation_existing_invalid', status: 409 });
+          generatedMedia = { media: reused, reviewStatus: reused.status, deduplicated: true };
+        } else {
+          await reserveQuota(workspace, 'IMAGE', generationLimits.maxImageGenerationsPerDay);
+          const safetyPrefix = 'Create a polished square PNG promotional artwork for TechnovaHub Business. Use the visual description only as creative direction. Do not add claims, text, prices, dates, contact details, offers, logos, or trademarks that are not present in the verified context or post. Use professional, clean, modern TechnovaHub branding, strong composition, accessible contrast, and no tiny unreadable text.';
+          const imagePrompt = `${safetyPrefix} Gemini image description: ${result.imageDescription}. Verified business context: ${JSON.stringify({ businessName: business.businessName, locationName: verifiedContext.locationName, category: verifiedContext.category, services: verifiedContext.services })}. Post content: ${result.content.trim().slice(0, 1500)}`;
+          try {
+            const image = await imageGenerator.generate({ prompt: imagePrompt, workspace, generationKey, ...(automaticWeekly ? { retryLimit: 0 } : {}) });
+            generatedMedia = await driveMediaService.uploadGeneratedImage({ buffer: image.buffer, filename: `technovahub-${generationKey.slice(0, 16)}.png`, generationKey, workspaceId: workspace, connectionId: googleConnection, userId, generationMetadata: { model: image.model || imageGenerator.model, category, type, topic: selectedTopic, imageDescription: result.imageDescription, generatedAt: now() } });
+            if (imageClaim) await completeWeeklyProviderAttempt({ id: imageClaim.record._id, kind: 'IMAGE', value: generatedMedia.media._id, usage: image.usage, requestId: image.requestId, model: weeklyModel });
+          } catch (error) {
+            if (imageClaim) await failWeeklyProviderAttempt({ id: imageClaim.record._id, kind: 'IMAGE', error, uncertain: true, model: weeklyModel }).catch(() => {});
+            throw error;
+          }
+        }
       }
     }
     let draft;
@@ -325,7 +359,8 @@ export function createGooglePostGenerationService({ gemini, businessContextLoade
   return {
     generate,
     weekly: async ({ workspace, googleConnection, accountId, locationId, settings, userId, now = new Date(), leadTimeMs }) => {
-      validateCalendarSettings(settings);
+      if (settings.postMode === 'AUTOMATIC' && settings.automaticPostsEnabled) validateAutomaticWeeklySettings(settings);
+      else validateCalendarSettings(settings);
       const timezone = settings.timezone;
       const drafts = [];
       for (const { scheduledAt } of weeklyGenerationSlots(settings, now, leadTimeMs)) {
@@ -333,7 +368,11 @@ export function createGooglePostGenerationService({ gemini, businessContextLoade
         const existing = await ContentDraft.findOne(scope).lean();
         if (existing) continue;
         const slotKey = generationSlotKey(scope);
-        drafts.push(await generate({ workspace, googleConnection, accountId, locationId, scheduledAt, timezone, category: (settings.enabledContentCategories || [])[drafts.length] || 'general', userId, slotKey }));
+        const allSlots = weeklyGenerationSlots(settings, now, leadTimeMs, { dueOnly: false });
+        const slotIndex = allSlots.findIndex((slot) => slot.scheduledAt.getTime() === scheduledAt.getTime());
+        const categories = settings.enabledContentCategories || [];
+        const category = categories.length ? categories[Math.max(0, slotIndex) % categories.length] : 'general';
+        drafts.push(await generate({ workspace, googleConnection, accountId, locationId, scheduledAt, timezone, category, userId, slotKey, automaticWeekly: settings.postMode === 'AUTOMATIC' && settings.automaticPostsEnabled, weeklyWeekKey: automaticWeeklyWeekKey({ scheduledAt, timezone }) }));
       }
       return drafts;
     },

@@ -38,7 +38,7 @@ function diagnostics(response, body) {
 export function createOpenAIImageGenerationService({ config, fetchImpl = globalThis.fetch, sleep = wait, logger = console } = {}) {
   const settings = config || {};
   const configured = Boolean(settings.apiKey);
-  const generate = async ({ prompt, workspace, generationKey } = {}) => {
+  const generate = async ({ prompt, workspace, generationKey, retryLimit } = {}) => {
     if (!configured) throw new OpenAIImageGenerationError('OpenAI image generation is not configured.', { code: 'openai_image_missing_key', status: 503 });
     if (typeof fetchImpl !== 'function') throw new OpenAIImageGenerationError('The server cannot call the OpenAI image API.', { code: 'openai_image_unavailable', status: 503 });
     const body = {
@@ -50,7 +50,8 @@ export function createOpenAIImageGenerationService({ config, fetchImpl = globalT
       quality: settings.imageQuality || 'medium',
     };
     let lastError;
-    for (let attempt = 0; attempt <= Number(settings.retryLimit ?? 0); attempt += 1) {
+    const effectiveRetryLimit = retryLimit === undefined ? Number(settings.retryLimit ?? 0) : Math.max(0, Number(retryLimit) || 0);
+    for (let attempt = 0; attempt <= effectiveRetryLimit; attempt += 1) {
       const controller = new AbortController();
       const timer = setTimeout(() => controller.abort(), Number(settings.imageTimeoutMs || 120_000));
       try {
@@ -67,23 +68,23 @@ export function createOpenAIImageGenerationService({ config, fetchImpl = globalT
           const detail = diagnostics(response, payload);
           const retryable = transientStatus.has(response.status);
           lastError = new OpenAIImageGenerationError(detail.providerMessage, { code: response.status === 429 ? 'openai_image_rate_limited' : retryable ? 'openai_image_unavailable' : 'openai_image_failed', status: response.status, retryable, diagnostics: detail });
-          if (!retryable || attempt >= Number(settings.retryLimit ?? 0)) throw lastError;
+          if (!retryable || attempt >= effectiveRetryLimit) throw lastError;
           await sleep(Math.min(30_000, 1_000 * (2 ** attempt)));
           continue;
         }
         const encoded = payload?.data?.[0]?.b64_json;
         if (typeof encoded !== 'string' || !encoded) throw new OpenAIImageGenerationError('OpenAI returned no image data.', { code: 'openai_image_invalid_response', status: 502 });
         const buffer = validateGeneratedPng(Buffer.from(encoded, 'base64'));
-        return { buffer, mimeType: 'image/png', model: settings.imageModel, workspace, generationKey };
+        return { buffer, mimeType: 'image/png', model: settings.imageModel, workspace, generationKey, requestId: payload.id, usage: payload.usage };
       } catch (error) {
         if (error instanceof OpenAIImageGenerationError) {
           lastError = error;
-          if (error.retryable && attempt < Number(settings.retryLimit ?? 0)) { await sleep(Math.min(30_000, 1_000 * (2 ** attempt))); continue; }
+          if (error.retryable && attempt < effectiveRetryLimit) { await sleep(Math.min(30_000, 1_000 * (2 ** attempt))); continue; }
           throw error;
         }
         const timedOut = error?.name === 'AbortError';
         lastError = new OpenAIImageGenerationError(timedOut ? 'OpenAI image generation timed out.' : 'OpenAI image generation request failed.', { code: timedOut ? 'openai_image_timeout' : 'openai_image_unavailable', status: timedOut ? 504 : 503, retryable: true });
-        if (attempt >= Number(settings.retryLimit ?? 0)) throw lastError;
+        if (attempt >= effectiveRetryLimit) throw lastError;
         await sleep(Math.min(30_000, 1_000 * (2 ** attempt)));
       } finally {
         clearTimeout(timer);

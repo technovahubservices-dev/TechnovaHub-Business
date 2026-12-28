@@ -15,6 +15,8 @@ import { readMetaConfig } from './config/meta.js';
 import { createGoogleConnectionService } from './services/googleConnectionService.js';
 import { googleBusinessProfileClient } from './services/googleBusinessProfileClient.js';
 import { createGooglePostGenerationService, createGooglePostKeywordContextLoader, createGooglePostProfileContextLoader, ensureGooglePostGenerationIndexes } from './services/googlePostGenerationService.js';
+import GooglePostWeeklyGeneration from './models/GooglePostWeeklyGeneration.js';
+import NotificationDeliveryFailure from './models/NotificationDeliveryFailure.js';
 import { synchronizeLinkedLocation, enqueueDiscoveredReviewSync } from './services/backgroundReviewSyncService.js';
 import GoogleConnection from './models/GoogleConnection.js';
 import ReviewProcessingClaim from './models/ReviewProcessingClaim.js';
@@ -159,7 +161,7 @@ if (!redis) {
     await connectDatabase(process.env.MONGODB_URI);
     await ensureGooglePostGenerationIndexes();
      await SeoAuditSchedule.init();
-    await Promise.all([ReviewProcessingClaim.init(), ReviewReplyDraft.init(), GoogleDriveMedia.init(), AIGenerationUsage.init()]);
+    await Promise.all([ReviewProcessingClaim.init(), ReviewReplyDraft.init(), GoogleDriveMedia.init(), AIGenerationUsage.init(), GooglePostWeeklyGeneration.init(), NotificationDeliveryFailure.init()]);
      const queue = await getJobQueue();
      const seoAuditScheduler = setInterval(() => { enqueueDueSeoAudits({ queue }).catch((error) => console.warn('SEO audit scheduler failed', { errorName: error?.name, code: error?.code ?? 'seo_schedule_failed' })); }, 60_000);
      seoAuditScheduler.unref?.();

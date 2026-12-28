@@ -162,7 +162,7 @@ test('automatic mode requires consent and revocation disables it', async (t) => 
   const denied = res(); await c.update(req({ automaticPostsEnabled: true, connectionId: connection, accountId: 'a', locationId: 'l' }), denied); assert.equal(denied.statusCode, 400); assert.equal(denied.value.code, 'consent_required');
   const forged = res(); await c.update(req({ automaticPostsEnabled: true, postMode: 'AUTOMATIC', consentStatus: 'GRANTED', consentVersion: 'v1', connectionId: connection, accountId: 'a', locationId: 'l' }), forged); assert.equal(forged.statusCode, 400); assert.equal(forged.value.code, 'consent_required');
   const accepted = res(); await c.consent(req({ consent: true, consentVersion: 'v1', connectionId: connection, accountId: 'a', locationId: 'l' }), accepted); consented = true;
-  const enabled = res(); await c.update(req({ automaticPostsEnabled: true, connectionId: connection, accountId: 'a', locationId: 'l' }), enabled); assert.equal(enabled.value.settings.automaticPostsEnabled, true);
+  const enabled = res(); await c.update(req({ automaticPostsEnabled: true, preferredPostingDays: [1], preferredPostingTimes: ['10:00'], connectionId: connection, accountId: 'a', locationId: 'l' }), enabled); assert.equal(enabled.value.settings.automaticPostsEnabled, true);
   const revoked = res(); await c.update(req({ automaticPostsEnabled: false, connectionId: connection, accountId: 'a', locationId: 'l' }), revoked); assert.equal(revoked.value.settings.automaticPostsEnabled, false); assert.equal(saved.at(-1).update.$set.consentStatus, 'REVOKED');
 });
 
