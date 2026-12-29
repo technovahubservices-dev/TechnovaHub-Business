@@ -6,8 +6,10 @@ import GooglePostPublicationOperation from '../models/GooglePostPublicationOpera
 import ContentDraft from '../models/ContentDraft.js';
 import GoogleLocationLink from '../models/GoogleLocationLink.js';
 import GoogleConnection from '../models/GoogleConnection.js';
+import InstagramConnection from '../models/InstagramConnection.js';
 import { createGooglePostAutomationController } from '../controllers/googlePostAutomationController.js';
 import { resolveGooglePostScope } from '../services/googlePostScope.js';
+import { calculateGooglePostScheduleStatus } from '../services/googlePostGenerationScheduler.js';
 
 const workspace = new mongoose.Types.ObjectId('507f1f77bcf86cd799439801');
 const user = new mongoose.Types.ObjectId('507f1f77bcf86cd799439802');
@@ -121,6 +123,52 @@ test('settings persistence accepts Asia/Kolkata and UTC timezones', async (t) =>
     assert.equal(out.statusCode, 200);
     assert.equal(saved.timezone, timezone);
   }
+});
+
+test('Google-only automatic settings normalize an empty Instagram connection to null', async (t) => {
+  t.mock.method(GoogleConnection, 'findOne', () => ({ select: () => ({ lean: async () => ({ _id: connection }) }) }));
+  t.mock.method(GoogleLocationLink, 'findOne', () => ({ lean: async () => ({ _id: 'link' }) }));
+  t.mock.method(GooglePostAutomationSettings, 'findOne', () => ({ lean: async () => ({ consentStatus: 'GRANTED', consentVersion: 'v1', consentAcceptedAt: new Date(Date.now() - 1000) }) }));
+  let saved;
+  t.mock.method(GooglePostAutomationSettings, 'findOneAndUpdate', (_filter, update) => { saved = update.$set; return { lean: async () => ({ ...update.$set }) }; });
+  const out = res();
+  await createGooglePostAutomationController().update(req({ automaticPostsEnabled: true, postMode: 'AUTOMATIC', publishToGoogle: true, publishToInstagram: false, instagramConnection: '', preferredPostingDays: [2], preferredPostingTimes: ['18:00'], timezone: 'Asia/Kolkata', connectionId: connection, accountId: 'a', locationId: 'l' }), out);
+  assert.equal(out.statusCode, 200);
+  assert.equal(saved.instagramConnection, null);
+  assert.equal(saved.publishToInstagram, false);
+  assert.equal(saved.timezone, 'Asia/Kolkata');
+  assert.deepEqual(saved.preferredPostingDays, [2]);
+  assert.deepEqual(saved.preferredPostingTimes, ['18:00']);
+});
+
+test('Instagram validation runs only when cross-posting is enabled', async (t) => {
+  t.mock.method(GoogleConnection, 'findOne', () => ({ select: () => ({ lean: async () => ({ _id: connection }) }) }));
+  t.mock.method(GoogleLocationLink, 'findOne', () => ({ lean: async () => ({ _id: 'link' }) }));
+  t.mock.method(GooglePostAutomationSettings, 'findOne', () => ({ lean: async () => ({ consentStatus: 'NOT_GRANTED', publishToInstagram: false }) }));
+  let saved;
+  t.mock.method(GooglePostAutomationSettings, 'findOneAndUpdate', (_filter, update) => { saved = update.$set; return { lean: async () => ({ ...update.$set }) }; });
+  const disabled = res();
+  await createGooglePostAutomationController().update(req({ publishToInstagram: false, instagramConnection: '', connectionId: connection, accountId: 'a', locationId: 'l' }), disabled);
+  assert.equal(disabled.statusCode, 200);
+  assert.equal(saved.instagramConnection, null);
+  const enabled = res();
+  await createGooglePostAutomationController().update(req({ publishToInstagram: true, instagramConnection: '', connectionId: connection, accountId: 'a', locationId: 'l' }), enabled);
+  assert.equal(enabled.statusCode, 400);
+  assert.equal(enabled.value.code, 'instagram_connection_required');
+  const instagramConnection = new mongoose.Types.ObjectId('507f1f77bcf86cd799439804');
+  t.mock.method(InstagramConnection, 'findOne', () => ({ select: () => ({ lean: async () => ({ _id: instagramConnection, instagramAccountId: 'ig-account-1' }) }) }));
+  const valid = res();
+  await createGooglePostAutomationController().update(req({ publishToInstagram: true, instagramConnection, connectionId: connection, accountId: 'a', locationId: 'l' }), valid);
+  assert.equal(valid.statusCode, 200);
+  assert.equal(saved.instagramConnection, instagramConnection);
+});
+
+test('Tuesday 18:00 Asia/Kolkata is persisted and scheduled in the configured timezone', () => {
+  const settings = { postingFrequency: 'WEEKLY', preferredPostingDays: [2], preferredPostingTimes: ['18:00'], timezone: 'Asia/Kolkata' };
+  const now = new Date('2026-12-28T12:00:00.000Z');
+  const status = calculateGooglePostScheduleStatus(settings, now, 24 * 60 * 60 * 1000);
+  assert.equal(status.nextConfiguredPublicationAt.toISOString(), '2026-12-29T12:30:00.000Z');
+  assert.equal(status.nextConfiguredGenerationAt.toISOString(), '2026-12-28T12:30:00.000Z');
 });
 
 test('invalid calendar values return actionable safe validation codes', async (t) => {

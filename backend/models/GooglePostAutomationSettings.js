@@ -6,7 +6,7 @@ const schema = new mongoose.Schema({
   // scheduler keep platform selection separate from consent/mode controls.
   publishToGoogle: { type: Boolean, default: true },
   publishToInstagram: { type: Boolean, default: false },
-  instagramConnection: { type: mongoose.Schema.Types.ObjectId, ref: 'InstagramConnection' },
+  instagramConnection: { type: mongoose.Schema.Types.ObjectId, ref: 'InstagramConnection', default: null },
   automaticPostsEnabled: { type: Boolean, default: false },
   imageAutomationEnabled: { type: Boolean, default: false },
   postMode: { type: String, enum: ['AUTOMATIC', 'SUGGESTIONS_ONLY'], default: 'SUGGESTIONS_ONLY' },
