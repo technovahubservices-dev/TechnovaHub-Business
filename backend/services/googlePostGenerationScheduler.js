@@ -43,7 +43,7 @@ export async function inspectGenerationConnection({ connectionModel, connectionI
   return { connection: null, reasonCode: 'connection_unavailable' };
 }
 
-export function calculateGooglePostScheduleStatus(settings, now = new Date(), leadTimeMs = 24 * 60 * 60 * 1000, earliestQueuedPublicationAt = null) {
+export function calculateGooglePostScheduleStatus(settings, now = new Date(), leadTimeMs = undefined, earliestQueuedPublicationAt = null) {
   try {
     const slots = weeklyGenerationSlots(settings, now, leadTimeMs, { dueOnly: false });
     const next = slots.find((slot) => slot.generationAt > now);
@@ -158,7 +158,7 @@ export async function scheduleGeneratedDraft({ draft, settings, workspace, userI
   }
 }
 
-export async function runWeeklyGooglePostGeneration({ gemini, redis, logger = console, limit = 50, now = new Date(), generationLeadTimeMs = 24 * 60 * 60 * 1000, intervalMs = googlePostSchedulerIntervalMs(), settingsModel = GooglePostAutomationSettings, connectionModel = GoogleConnection, linkModel = GoogleLocationLink, operationModel = GooglePostPublicationOperation, draftModel = ContentDraft, mediaModel = GoogleDriveMedia, generationService, scheduleAction = createScheduledAction, crossPublisher = null, mediaService = null }) {
+export async function runWeeklyGooglePostGeneration({ gemini, redis, logger = console, limit = 50, now = new Date(), generationLeadTimeMs = undefined, intervalMs = googlePostSchedulerIntervalMs(), settingsModel = GooglePostAutomationSettings, connectionModel = GoogleConnection, linkModel = GoogleLocationLink, operationModel = GooglePostPublicationOperation, draftModel = ContentDraft, mediaModel = GoogleDriveMedia, generationService, scheduleAction = createScheduledAction, crossPublisher = null, mediaService = null }) {
   const schedulerIntervalMs = normalizeGooglePostSchedulerIntervalMs(intervalMs);
   const pageSize = Math.min(100, Math.max(1, Number(limit) || 50));
   logger.info?.('Google Post weekly generation started', { settingsPageSize: pageSize });

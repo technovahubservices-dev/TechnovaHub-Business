@@ -1,5 +1,5 @@
 /* eslint-disable react-hooks/exhaustive-deps */
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { CalendarClock, Plus, RefreshCw, Save, X } from 'lucide-react';
 import { Badge, Notice } from './ui';
 import PostTargetFields from './PostTargetFields';
@@ -44,6 +44,7 @@ function formFromSettings(value = {}) {
     postingFrequency: value.postingFrequency ?? 'WEEKLY',
     preferredPostingDays: Array.isArray(value.preferredPostingDays) ? value.preferredPostingDays.map(String) : [],
     preferredPostingTimes: Array.isArray(value.preferredPostingTimes) && value.preferredPostingTimes.length ? value.preferredPostingTimes : ['10:00'],
+    generationLeadTimeMinutes: Number.isInteger(Number(value.generationLeadTimeMinutes)) ? Number(value.generationLeadTimeMinutes) : 1440,
     timezone: value.timezone ?? 'UTC',
     enabledContentCategories: Array.isArray(value.enabledContentCategories) ? value.enabledContentCategories : [],
   };
@@ -54,9 +55,10 @@ export default function GooglePostAutomationPanel({ workspaceId, target, setTarg
   const targetLocationId = googleId(target?.location);
   const complete = Boolean(workspaceId && connection?.connected === true && selectedConnectionId && targetAccountId && targetLocationId);
   const [settings, setSettings] = useState(null);
-  const [form, setForm] = useState({ publishToGoogle: true, publishToInstagram: false, instagramConnection: '', automaticPostsEnabled: false, imageAutomationEnabled: false, postMode: 'SUGGESTIONS_ONLY', postingFrequency: 'WEEKLY', preferredPostingDays: [], preferredPostingTimes: ['10:00'], timezone: 'UTC', enabledContentCategories: [] });
+  const [form, setForm] = useState({ publishToGoogle: true, publishToInstagram: false, instagramConnection: '', automaticPostsEnabled: false, imageAutomationEnabled: false, postMode: 'SUGGESTIONS_ONLY', postingFrequency: 'WEEKLY', preferredPostingDays: [], preferredPostingTimes: ['10:00'], generationLeadTimeMinutes: 1440, timezone: 'UTC', enabledContentCategories: [] });
   const [instagramState, setInstagramState] = useState({ loading: false, error: '', connections: [] });
   const [state, setState] = useState({ loading: false, saving: false, generating: false, error: '', errorCode: '', message: '' });
+  const testGenerationInFlight = useRef(false);
   const [consent, setConsent] = useState(false);
   const [oneTimeSchedules, setOneTimeSchedules] = useState([]);
   const [oneTime, setOneTime] = useState({ localDate: '', localTime: '', category: 'STANDARD', instructions: '', mediaId: '' });
@@ -150,6 +152,7 @@ export default function GooglePostAutomationPanel({ workspaceId, target, setTarg
         ...form,
         preferredPostingDays: form.preferredPostingDays.map(Number),
         preferredPostingTimes: form.preferredPostingTimes,
+         generationLeadTimeMinutes: Number(form.generationLeadTimeMinutes),
         enabledContentCategories: form.enabledContentCategories,
         imageAutomationEnabled: form.imageAutomationEnabled,
          publishToGoogle: form.publishToGoogle,
@@ -203,13 +206,18 @@ export default function GooglePostAutomationPanel({ workspaceId, target, setTarg
   }
 
   async function generateTestDraft() {
+    if (testGenerationInFlight.current || state.generating || state.loading) return;
+    if (!window.confirm('Generate one test draft? This may consume your daily Gemini and image-generation quota.')) return;
+    testGenerationInFlight.current = true;
     setState((current) => ({ ...current, generating: true, error: '', message: '' }));
     try {
       const result = await googlePostAutomationApi.generateTest(scope);
-      setState((current) => ({ ...current, generating: false, message: result.deduplicated ? 'The one-time test draft already exists.' : 'One-time test draft generated.' }));
+      setState((current) => ({ ...current, generating: false, message: result.deduplicated ? 'The one-time test draft already exists; no additional generation was performed.' : 'One-time test draft generated successfully and is ready for review.' }));
       onChanged?.(settings);
     } catch (error) {
       setState((current) => ({ ...current, generating: false, error: apiMessage(error, 'Unable to generate the one-time test draft.') }));
+    } finally {
+      testGenerationInFlight.current = false;
     }
   }
 
@@ -250,6 +258,7 @@ export default function GooglePostAutomationPanel({ workspaceId, target, setTarg
         <label className="field"><span>Mode</span><select value={form.postMode} onChange={(event) => update('postMode', event.target.value)}><option value="SUGGESTIONS_ONLY">Suggestions only</option><option value="AUTOMATIC">Automatic publishing</option></select></label>
         <label className="field"><span>Posting frequency</span><select value={form.postingFrequency} onChange={(event) => update('postingFrequency', event.target.value)}><option value="WEEKLY">Weekly</option>{form.postingFrequency === 'CUSTOM' && <option value="CUSTOM" disabled>Custom (unsupported for recurring AI)</option>}</select></label>
         <label className="field"><span>IANA timezone</span><input value={form.timezone} onChange={(event) => update('timezone', event.target.value)} placeholder="America/New_York" /></label>
+        <label className="field"><span>Generation lead time (minutes)</span><input type="number" min="15" max="1440" step="1" value={form.generationLeadTimeMinutes} onChange={(event) => update('generationLeadTimeMinutes', event.target.value)} /><small>Default: 1440 minutes (24 hours). Minimum: 15 minutes.</small></label>
         <div className="field post-times-field"><span>Posting times <small>({form.timezone} local time)</small></span><div className="post-time-list">{form.preferredPostingTimes.map((value, index) => {
           const parts = timePartsFrom24Hour(value) ?? { hour: '10', minute: '00', period: 'AM' };
           return <div className="post-time-row" key={`posting-time-${index}`}>

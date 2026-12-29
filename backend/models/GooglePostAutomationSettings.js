@@ -14,6 +14,7 @@ const schema = new mongoose.Schema({
   consentVersion: String, consentAcceptedAt: Date, consentRevokedAt: Date,
   postingFrequency: { type: String, enum: ['WEEKLY', 'CUSTOM'], default: 'WEEKLY' },
   preferredPostingDays: { type: [Number], default: [] }, preferredPostingTimes: { type: [String], default: [] },
+  generationLeadTimeMinutes: { type: Number, min: 15, max: 1440, default: 1440 },
   timezone: { type: String, default: 'UTC', maxlength: 100 },
   enabledContentCategories: { type: [String], default: [] },
   googleConnection: { type: mongoose.Schema.Types.ObjectId, ref: 'GoogleConnection' },

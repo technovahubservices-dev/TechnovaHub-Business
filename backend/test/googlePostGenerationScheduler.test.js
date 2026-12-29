@@ -47,6 +47,13 @@ test('schedule status recalculates configured generation/publication separately 
   assert.equal(status.earliestQueuedPublicationAt.toISOString(), '2026-12-11T10:30:00.000Z');
 });
 
+test('schedule status uses the workspace lead time and preserves timezone boundaries', () => {
+  const settings = { postingFrequency: 'WEEKLY', timezone: 'Asia/Kolkata', preferredPostingDays: [2], preferredPostingTimes: ['18:25'], generationLeadTimeMinutes: 15 };
+  const status = calculateGooglePostScheduleStatus(settings, new Date('2026-12-29T12:00:00.000Z'));
+  assert.equal(status.nextConfiguredGenerationAt.toISOString(), '2026-12-29T12:40:00.000Z');
+  assert.equal(status.nextConfiguredPublicationAt.toISOString(), '2026-12-29T12:55:00.000Z');
+});
+
 test('weekly generation scheduler prevents overlapping runs and can be stopped', async () => {
   let calls = 0;
   let release;

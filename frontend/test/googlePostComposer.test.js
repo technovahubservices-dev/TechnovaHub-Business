@@ -60,6 +60,16 @@ test('Google Posts automation panel exposes persisted settings, consent and week
   assert.match(panel, /instagramApi\.status/);
 });
 
+test('manual test-draft generation warns about daily quota, guards repeated clicks and preserves deduplication feedback', async () => {
+  const panel = await readFile(new URL('../src/components/GooglePostAutomationPanel.jsx', import.meta.url), 'utf8');
+  assert.match(panel, /Generate one test draft\? This may consume your daily Gemini and image-generation quota\./);
+  assert.match(panel, /testGenerationInFlight\.current/);
+  assert.match(panel, /if \(testGenerationInFlight\.current \|\| state\.generating \|\| state\.loading\) return/);
+  assert.match(panel, /no additional generation was performed/);
+  assert.match(panel, /ready for review/);
+  assert.match(panel, /disabled=\{state\.generating \|\| state\.loading\}/);
+});
+
 test('Google Posts automation exposes the Drive rotation library and ten-image batch upload', async () => {
   const api = await readFile(new URL('../src/services/api.js', import.meta.url), 'utf8');
   const panel = await readFile(new URL('../src/components/GooglePostAutomationPanel.jsx', import.meta.url), 'utf8');

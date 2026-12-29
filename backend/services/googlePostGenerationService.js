@@ -18,6 +18,16 @@ import { findNearDuplicatePost, resolveBusinessTopicPlan, validateGeneratedPostF
 
 const TYPES = new Set(['STANDARD', 'EVENT', 'OFFER']);
 const DAYS = new Set([0, 1, 2, 3, 4, 5, 6]);
+export const DEFAULT_WEEKLY_GENERATION_LEAD_TIME_MINUTES = 24 * 60;
+export const MIN_WEEKLY_GENERATION_LEAD_TIME_MINUTES = 15;
+export const MAX_WEEKLY_GENERATION_LEAD_TIME_MINUTES = 24 * 60;
+export function validateGenerationLeadTimeMinutes(value) {
+  const minutes = Number(value);
+  if (!Number.isInteger(minutes) || minutes < MIN_WEEKLY_GENERATION_LEAD_TIME_MINUTES || minutes > MAX_WEEKLY_GENERATION_LEAD_TIME_MINUTES) {
+    throw Object.assign(new Error(`Generation lead time must be an integer from ${MIN_WEEKLY_GENERATION_LEAD_TIME_MINUTES} to ${MAX_WEEKLY_GENERATION_LEAD_TIME_MINUTES} minutes.`), { code: 'generation_lead_time_invalid', status: 400 });
+  }
+  return minutes;
+}
 function localDateParts(date, timezone) {
   const parts = new Intl.DateTimeFormat('en-CA', { timeZone: timezone, year: 'numeric', month: '2-digit', day: '2-digit' }).formatToParts(date);
   return Object.fromEntries(parts.filter(({ type }) => type !== 'literal').map(({ type, value }) => [type, value]));
@@ -26,8 +36,12 @@ function weekdayInTimezone(date, timezone) {
   const weekday = new Intl.DateTimeFormat('en-US', { timeZone: timezone, weekday: 'short' }).format(date);
   return ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'].indexOf(weekday);
 }
-export function weeklyGenerationSlots(settings, now = new Date(), leadTimeMs = 24 * 60 * 60 * 1000, { dueOnly = true } = {}) {
-  const normalized = { ...settings, postingFrequency: settings.postingFrequency ?? 'WEEKLY', timezone: settings.timezone ?? 'UTC', preferredPostingDays: settings.preferredPostingDays ?? [], preferredPostingTimes: settings.preferredPostingTimes ?? [] };
+export function weeklyGenerationSlots(settings, now = new Date(), leadTimeMs = undefined, { dueOnly = true } = {}) {
+  const normalized = { ...settings, postingFrequency: settings.postingFrequency ?? 'WEEKLY', timezone: settings.timezone ?? 'UTC', preferredPostingDays: settings.preferredPostingDays ?? [], preferredPostingTimes: settings.preferredPostingTimes ?? [], generationLeadTimeMinutes: settings.generationLeadTimeMinutes ?? DEFAULT_WEEKLY_GENERATION_LEAD_TIME_MINUTES };
+  validateGenerationLeadTimeMinutes(normalized.generationLeadTimeMinutes);
+  const effectiveLeadTimeMs = leadTimeMs === undefined || leadTimeMs === null
+    ? normalized.generationLeadTimeMinutes * 60 * 1000
+    : leadTimeMs;
   validateCalendarSettings(normalized);
   const timezone = normalized.timezone;
   const days = normalized.preferredPostingDays.length ? normalized.preferredPostingDays : [weekdayInTimezone(now, timezone)];
@@ -42,7 +56,7 @@ export function weeklyGenerationSlots(settings, now = new Date(), leadTimeMs = 2
     if (!days.includes(weekdayInTimezone(localWallTimeToUtc(`${localDate}T12:00:00`, timezone), timezone))) continue;
     for (const time of times) {
       const scheduledAt = localWallTimeToUtc(`${localDate}T${time}:00`, timezone);
-      const generationAt = new Date(scheduledAt.getTime() - leadTimeMs);
+       const generationAt = new Date(scheduledAt.getTime() - effectiveLeadTimeMs);
       if (scheduledAt > now && (!dueOnly || generationAt <= now)) slots.push({ scheduledAt, generationAt });
     }
   }
@@ -75,6 +89,7 @@ export function validateCalendarSettings(settings) {
   assertTimezone(settings.timezone);
   if (!Array.isArray(settings.preferredPostingDays) || settings.preferredPostingDays.some((day) => !Number.isInteger(day) || !DAYS.has(day))) throw new Error('Invalid posting days.');
   if (!Array.isArray(settings.preferredPostingTimes) || settings.preferredPostingTimes.some((time) => typeof time !== 'string' || !/^[0-2]\d:[0-5]\d$/.test(time))) throw new Error('Invalid posting times.');
+  validateGenerationLeadTimeMinutes(settings.generationLeadTimeMinutes ?? DEFAULT_WEEKLY_GENERATION_LEAD_TIME_MINUTES);
 }
 
 export function validateAutomaticWeeklySettings(settings) {

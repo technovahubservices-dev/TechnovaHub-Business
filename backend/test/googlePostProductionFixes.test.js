@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { validateAutomaticWeeklySettings } from '../services/googlePostGenerationService.js';
+import { validateAutomaticWeeklySettings, validateGenerationLeadTimeMinutes, weeklyGenerationSlots } from '../services/googlePostGenerationService.js';
 import { automaticWeeklyWeekKey, claimWeeklyProviderAttempt, completeWeeklyProviderAttempt } from '../services/googlePostWeeklyGenerationGuard.js';
 
 const valid = { postingFrequency: 'WEEKLY', timezone: 'Asia/Kolkata', preferredPostingDays: [1], preferredPostingTimes: ['10:00'] };
@@ -10,6 +10,28 @@ test('automatic weekly settings require exactly one weekday and one time', () =>
   assert.throws(() => validateAutomaticWeeklySettings({ ...valid, preferredPostingDays: [1, 3] }), /exactly one/);
   assert.throws(() => validateAutomaticWeeklySettings({ ...valid, preferredPostingTimes: ['10:00', '18:00'] }), /exactly one/);
   assert.throws(() => validateAutomaticWeeklySettings({ ...valid, postingFrequency: 'CUSTOM' }), /exactly one/);
+});
+
+test('weekly generation lead time defaults to 24 hours and accepts a 15-minute test window', () => {
+  assert.equal(validateGenerationLeadTimeMinutes(1440), 1440);
+  assert.equal(validateGenerationLeadTimeMinutes(15), 15);
+  assert.throws(() => validateGenerationLeadTimeMinutes(14), (error) => error.code === 'generation_lead_time_invalid');
+  assert.throws(() => validateGenerationLeadTimeMinutes(1441), (error) => error.code === 'generation_lead_time_invalid');
+  const now = new Date('2026-12-29T12:10:00.000Z'); // 17:40 IST
+  const base = { postingFrequency: 'WEEKLY', timezone: 'Asia/Kolkata', preferredPostingDays: [2], preferredPostingTimes: ['18:25'] };
+  const defaultSlot = weeklyGenerationSlots(base, now, undefined, { dueOnly: false })[0];
+  const shortSlot = weeklyGenerationSlots({ ...base, generationLeadTimeMinutes: 15 }, now, undefined, { dueOnly: false })[0];
+  assert.equal(defaultSlot.generationAt.toISOString(), '2026-12-28T12:55:00.000Z');
+  assert.equal(shortSlot.generationAt.toISOString(), '2026-12-29T12:40:00.000Z');
+});
+
+test('a delayed poll remains eligible only inside the explicit generation-to-publication window', () => {
+  const settings = { ...valid, preferredPostingDays: [2], preferredPostingTimes: ['18:25'], generationLeadTimeMinutes: 15 };
+  const generationAt = new Date('2026-12-29T12:40:00.000Z');
+  const publicationAt = new Date('2026-12-29T12:55:00.000Z');
+  assert.equal(weeklyGenerationSlots(settings, new Date('2026-12-29T12:50:00.000Z')).some((slot) => slot.scheduledAt.getTime() === publicationAt.getTime()), true);
+  assert.equal(weeklyGenerationSlots(settings, new Date('2026-12-29T12:56:00.000Z')).some((slot) => slot.scheduledAt.getTime() === publicationAt.getTime()), false);
+  assert.equal(generationAt.getTime() < publicationAt.getTime(), true);
 });
 
 test('weekly ISO key is stable across retries and uses the configured business timezone', () => {

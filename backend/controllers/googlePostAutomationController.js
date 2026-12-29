@@ -6,6 +6,7 @@ import GooglePostPublicationOperation from '../models/GooglePostPublicationOpera
 import { isGoogleId } from './googleDirectoryController.js';
 import { assertTimezone } from '../services/postTimezone.js';
 import { calculateGooglePostScheduleStatus } from '../services/googlePostGenerationScheduler.js';
+import { validateGenerationLeadTimeMinutes } from '../services/googlePostGenerationService.js';
 import GooglePostWeeklyGeneration from '../models/GooglePostWeeklyGeneration.js';
 import { automaticWeeklyWeekKey } from '../services/googlePostWeeklyGenerationGuard.js';
 import InstagramConnection from '../models/InstagramConnection.js';
@@ -36,6 +37,7 @@ const calendarInvalid = (body, strictWeekly = false) => {
   if (body.timezone !== undefined) { try { assertTimezone(body.timezone); } catch (error) { return { status: error.status ?? 400, code: error.code ?? 'timezone_invalid', error: error.message }; } }
   if (body.preferredPostingDays !== undefined && (!Array.isArray(body.preferredPostingDays) || body.preferredPostingDays.some((day) => !Number.isInteger(day) || day < 0 || day > 6))) return { status: 400, code: 'posting_days_invalid', error: 'Posting weekdays must be numbers from 0 through 6.' };
   if (body.preferredPostingTimes !== undefined && (!Array.isArray(body.preferredPostingTimes) || body.preferredPostingTimes.some((time) => typeof time !== 'string' || !/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(time)))) return { status: 400, code: 'posting_times_invalid', error: 'Posting times must use 24-hour HH:mm format.' };
+  if (body.generationLeadTimeMinutes !== undefined) { try { validateGenerationLeadTimeMinutes(body.generationLeadTimeMinutes); } catch (error) { return { status: error.status ?? 400, code: error.code ?? 'generation_lead_time_invalid', error: error.message }; } }
   if (strictWeekly && (!Array.isArray(body.preferredPostingDays) || body.preferredPostingDays.length !== 1)) return { status: 400, code: 'weekly_day_required', error: 'Automatic weekly publishing requires exactly one weekday.' };
   if (strictWeekly && (!Array.isArray(body.preferredPostingTimes) || body.preferredPostingTimes.length !== 1)) return { status: 400, code: 'weekly_time_required', error: 'Automatic weekly publishing requires exactly one generation time.' };
   if (body.enabledContentCategories !== undefined && (!Array.isArray(body.enabledContentCategories) || body.enabledContentCategories.some((category) => typeof category !== 'string' || !category.trim() || category.length > 100))) return { status: 400, code: 'content_categories_invalid', error: 'Content categories must be non-empty text values.' };
@@ -76,7 +78,7 @@ async function refreshScheduleStatus(settings, values) {
     const queued = await GooglePostPublicationOperation.find({ ...targetFilter(values), status: { $in: ['SCHEDULED', 'QUEUED'] } }).sort({ scheduledAt: 1 }).limit(1).lean();
     earliestQueuedPublicationAt = queued[0]?.scheduledAt ?? null;
   }
-  const scheduleStatus = calculateGooglePostScheduleStatus(settings, new Date(), 24 * 60 * 60 * 1000, earliestQueuedPublicationAt);
+  const scheduleStatus = calculateGooglePostScheduleStatus(settings, new Date(), undefined, earliestQueuedPublicationAt);
   const weekKey = automaticWeeklyWeekKey({ scheduledAt: new Date(), timezone: settings.timezone || 'Asia/Kolkata' });
   const weekly = await GooglePostWeeklyGeneration.findOne({ workspace: values.workspace, weekKey }).select('textState imageState').lean().catch(() => null);
   return { ...settings, generationStatus: { ...(settings.generationStatus ?? {}), ...scheduleStatus }, weeklyAllowance: { weekKey, textRemaining: weekly?.textState && weekly.textState !== 'NOT_STARTED' ? 0 : 1, imageRemaining: weekly?.imageState && weekly.imageState !== 'NOT_STARTED' ? 0 : 1 } };
@@ -134,7 +136,7 @@ export function createGooglePostAutomationController() {
       }
       if ((body.automaticPostsEnabled === true || body.postMode === 'AUTOMATIC' || current?.automaticPostsEnabled === true) && (calendarInvalid({ ...current, ...body }, true))) { const strictError = calendarInvalid({ ...current, ...body }, true); return res.status(strictError.status).json({ error: strictError.error, code: strictError.code }); }
       const updateValues = { updatedBy: req.user._id, googleConnection: values.googleConnection, accountId: values.accountId, locationId: values.locationId };
-      for (const field of ['postingFrequency', 'preferredPostingDays', 'preferredPostingTimes', 'timezone', 'enabledContentCategories', 'imageAutomationEnabled', 'publishToGoogle', 'publishToInstagram']) if (body[field] !== undefined) updateValues[field] = body[field];
+      for (const field of ['postingFrequency', 'preferredPostingDays', 'preferredPostingTimes', 'timezone', 'generationLeadTimeMinutes', 'enabledContentCategories', 'imageAutomationEnabled', 'publishToGoogle', 'publishToInstagram']) if (body[field] !== undefined) updateValues[field] = body[field];
       if (body.instagramConnection !== undefined) updateValues.instagramConnection = requestedInstagramConnection;
       if (body.postMode !== undefined) updateValues.postMode = body.postMode;
       if (body.automaticPostsEnabled !== undefined) updateValues.automaticPostsEnabled = body.automaticPostsEnabled;

@@ -132,10 +132,11 @@ test('Google-only automatic settings normalize an empty Instagram connection to 
   let saved;
   t.mock.method(GooglePostAutomationSettings, 'findOneAndUpdate', (_filter, update) => { saved = update.$set; return { lean: async () => ({ ...update.$set }) }; });
   const out = res();
-  await createGooglePostAutomationController().update(req({ automaticPostsEnabled: true, postMode: 'AUTOMATIC', publishToGoogle: true, publishToInstagram: false, instagramConnection: '', preferredPostingDays: [2], preferredPostingTimes: ['18:00'], timezone: 'Asia/Kolkata', connectionId: connection, accountId: 'a', locationId: 'l' }), out);
+  await createGooglePostAutomationController().update(req({ automaticPostsEnabled: true, postMode: 'AUTOMATIC', publishToGoogle: true, publishToInstagram: false, instagramConnection: '', generationLeadTimeMinutes: 15, preferredPostingDays: [2], preferredPostingTimes: ['18:00'], timezone: 'Asia/Kolkata', connectionId: connection, accountId: 'a', locationId: 'l' }), out);
   assert.equal(out.statusCode, 200);
   assert.equal(saved.instagramConnection, null);
   assert.equal(saved.publishToInstagram, false);
+  assert.equal(saved.generationLeadTimeMinutes, 15);
   assert.equal(saved.timezone, 'Asia/Kolkata');
   assert.deepEqual(saved.preferredPostingDays, [2]);
   assert.deepEqual(saved.preferredPostingTimes, ['18:00']);
