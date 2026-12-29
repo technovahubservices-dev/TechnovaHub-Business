@@ -2,15 +2,17 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { readOpenAIConfig } from '../config/openai.js';
 import { reserveAIGenerationQuota } from '../services/aiGenerationQuotaService.js';
-import { createOpenAIImageGenerationService, validateGeneratedPng } from '../services/openaiImageGenerationService.js';
+import { createOpenAIImageGenerationService, validateGeneratedImage, validateGeneratedPng } from '../services/openaiImageGenerationService.js';
 import { buildOpenAIImagePrompt, createGooglePostGenerationService, selectWeeklyTopic } from '../services/googlePostGenerationService.js';
 import { scheduleGeneratedDraft } from '../services/googlePostGenerationScheduler.js';
 import { runOneTimeGooglePostScheduleRecovery } from '../services/googlePostOneTimeScheduleService.js';
 import { createGoogleDriveMediaService } from '../services/googleDriveMediaService.js';
 import Business from '../models/Business.js';
 import ContentDraft from '../models/ContentDraft.js';
+import sharp from 'sharp';
 
 const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64');
+const jpeg = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0x00, 0xd9]);
 const workspace = '507f1f77bcf86cd799439701';
 const scope = { workspace, googleConnection: '507f1f77bcf86cd799439702', accountId: 'account-1', locationId: 'location-1', userId: '507f1f77bcf86cd799439703' };
 const chain = (value) => ({ lean: async () => value });
@@ -18,7 +20,10 @@ const chain = (value) => ({ lean: async () => value });
 test('OpenAI configuration has a current configurable image default and no secret fallback', () => {
   const config = readOpenAIConfig({});
   assert.equal(config.apiKey, '');
-  assert.equal(config.imageModel, 'gpt-image-2.6-sunburst');
+  assert.equal(config.imageModel, 'gpt-image-2.6-flare');
+  assert.equal(config.imageSize, '1024x1024');
+  assert.equal(config.imageFormat, 'png');
+  assert.equal(config.imageBackground, 'opaque');
   assert.equal(config.imageTimeoutMs, 120000);
   assert.equal(config.maxImageGenerationsPerDay, 25);
 });
@@ -35,7 +40,22 @@ test('OpenAI image service requests a square PNG and parses base64 output withou
   const result = await service.generate({ prompt: 'A square promotion', workspace, generationKey: 'slot-1' });
   assert.equal(result.mimeType, 'image/png');
   assert.deepEqual(result.buffer, png);
-  assert.deepEqual(request, { model: 'configured-image-model', prompt: 'A square promotion', n: 1, size: '1024x1024', output_format: 'png', quality: 'medium' });
+  assert.deepEqual(request, { model: 'configured-image-model', prompt: 'A square promotion', n: 1, size: '1024x1024', output_format: 'png', quality: 'medium', background: 'opaque' });
+});
+
+test('OpenAI image configuration is validated and JPEG output is signature-validated', async () => {
+  const config = readOpenAIConfig({ OPENAI_IMAGE_MODEL: 'gpt-image-2.6-flare', OPENAI_IMAGE_QUALITY: 'low', OPENAI_IMAGE_SIZE: '1024x1024', OPENAI_IMAGE_FORMAT: 'jpeg' });
+  assert.deepEqual({ model: config.imageModel, quality: config.imageQuality, size: config.imageSize, format: config.imageFormat, background: config.imageBackground }, { model: 'gpt-image-2.6-flare', quality: 'low', size: '1024x1024', format: 'jpeg', background: 'opaque' });
+  let request;
+  const service = createOpenAIImageGenerationService({ config: { ...config, apiKey: 'secret-test-key', imageTimeoutMs: 5000, retryLimit: 0 }, fetchImpl: async (_url, input) => {
+    request = JSON.parse(input.body);
+    return { ok: true, status: 200, text: async () => JSON.stringify({ data: [{ b64_json: jpeg.toString('base64') }] }) };
+  } });
+  const result = await service.generate({ prompt: 'A JPEG promotion' });
+  assert.equal(result.mimeType, 'image/jpeg');
+  assert.equal(result.extension, 'jpeg');
+  assert.deepEqual(result.buffer, jpeg);
+  assert.deepEqual(request, { model: 'gpt-image-2.6-flare', prompt: 'A JPEG promotion', n: 1, size: '1024x1024', output_format: 'jpeg', quality: 'low', background: 'opaque' });
 });
 
 test('OpenAI image service retries transient failures but does not retry invalid user errors', async () => {
@@ -54,6 +74,13 @@ test('PNG validation rejects non-PNG output and missing OpenAI keys fail clearly
   assert.throws(() => validateGeneratedPng(Buffer.from('not-png')), (error) => error.code === 'openai_image_invalid_png');
   const service = createOpenAIImageGenerationService({ config: { apiKey: '' } });
   await assert.rejects(() => service.generate({ prompt: 'missing key' }), (error) => error.code === 'openai_image_missing_key' && error.status === 503);
+});
+
+test('OpenAI image validation rejects invalid and mismatched signatures', () => {
+  assert.deepEqual(validateGeneratedImage(png, 'png').mimeType, 'image/png');
+  assert.deepEqual(validateGeneratedImage(jpeg, 'jpeg').mimeType, 'image/jpeg');
+  assert.throws(() => validateGeneratedImage(png, 'jpeg'), (error) => error.code === 'openai_image_format_mismatch');
+  assert.throws(() => validateGeneratedImage(Buffer.from('not-an-image'), 'png'), (error) => error.code === 'openai_image_invalid_format');
 });
 
 test('daily AI quota increments atomically and blocks the next generation', async () => {
@@ -77,8 +104,8 @@ test('shared generation creates text and a pending-review Drive asset once, then
   try {
     const service = createGooglePostGenerationService({
       gemini: { model: 'gemini-test', generate: async (prompt) => { textCalls += 1; assert.match(prompt, /title, content, suggestedCta, hashtags, and imageDescription/); assert.match(prompt, /Selected weekly topic:/); return JSON.stringify({ title: 'Spring update', content: 'A factual TechnovaHub update.', suggestedCta: 'Learn more', hashtags: ['#TechnovaHub'], imageDescription: 'A clean visual highlighting the verified business service.' }); } },
-      imageGenerator: { configured: true, model: 'gpt-image-test', generate: async ({ prompt }) => { imageCalls += 1; assert.match(prompt, /square PNG promotional artwork/); assert.match(prompt, /Gemini image description: A clean visual highlighting the verified business service/); return { buffer: png, model: 'gpt-image-test' }; } },
-      driveMediaService: { uploadGeneratedImage: async (input) => { transferCalls += 1; assert.equal(input.generationKey, 'slot-1'); return { media: { _id: 'media-1', status: 'PENDING_REVIEW', generationMetadata: { model: 'gpt-image-test' } } }; } },
+      imageGenerator: { configured: true, model: 'gpt-image-test', generate: async ({ prompt }) => { imageCalls += 1; assert.match(prompt, /square promotional artwork/); assert.match(prompt, /Gemini image description: A clean visual highlighting the verified business service/); return { buffer: png, mimeType: 'image/png', extension: 'png', model: 'gpt-image-test' }; } },
+      driveMediaService: { uploadGeneratedImage: async (input) => { transferCalls += 1; assert.equal(input.generationKey, 'slot-1'); assert.equal(input.mimeType, 'image/png'); assert.match(input.filename, /\.png$/); return { media: { _id: 'media-1', status: 'PENDING_REVIEW', generationMetadata: { model: 'gpt-image-test' } } }; } },
       usageModel: null,
     });
     const first = await service.generate({ ...scope, scheduledAt: new Date('2027-01-02T10:00:00Z'), slotKey: 'slot-1', category: 'updates' });
@@ -196,6 +223,22 @@ test('generated PNG transfer reuses the existing private Drive media workflow an
   assert.equal(second.deduplicated, true);
   assert.equal(dbCreates, 1);
   assert.equal(driveCreates, 2); // folder and file, only once across both calls
+});
+
+test('generated JPEG transfer preserves MIME type and uses a matching filename', async () => {
+  const validJpeg = await sharp({ create: { width: 1, height: 1, channels: 3, background: { r: 0, g: 120, b: 255 } } }).jpeg().toBuffer();
+  let uploadRequest;
+  let createdMedia;
+  const service = createGoogleDriveMediaService({
+    connectionService: { withAccessToken: async (_user, operation) => ({ data: await operation('access-token') }) },
+    connectionModel: { findOne: () => ({ select: () => chain({ _id: 'connection-1' }) }) },
+    driveFactory: () => ({ files: { list: async () => ({ data: { files: [] } }), create: async (input) => { uploadRequest = input; return { data: { id: 'drive-file-1', mimeType: 'image/jpeg' } }; } } }),
+    mediaModel: { findOne: () => ({ lean: async () => null }), create: async (input) => { createdMedia = input; return { ...input, _id: 'media-jpeg', toObject() { return this; } }; } },
+  });
+  await service.uploadGeneratedImage({ buffer: validJpeg, mimeType: 'image/jpeg', filename: 'google-post-slot.png', workspaceId: workspace, connectionId: 'connection-1', userId: 'user-1', generationKey: 'slot-jpeg' });
+  assert.equal(uploadRequest.requestBody.mimeType, 'image/jpeg');
+  assert.match(uploadRequest.requestBody.name, /\.jpeg$/);
+  assert.equal(createdMedia.mimeType, 'image/jpeg');
 });
 
 test('weekly topic selection is deterministic, category-specific and avoids prior topics', () => {

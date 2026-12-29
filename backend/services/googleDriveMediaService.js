@@ -264,14 +264,18 @@ export function createGoogleDriveMediaService({ connectionService, mediaModel = 
     return uploadFile(input);
   }
 
-  async function uploadGeneratedImage({ buffer, filename = 'technovahub-ai-promotion.png', generationKey, generationMetadata, requestId, ...scope }) {
+  async function uploadGeneratedImage({ buffer, filename, mimeType, generationKey, generationMetadata, requestId, ...scope }) {
     if (!generationKey) throw Object.assign(new Error('An AI generation key is required.'), { code: 'media_generation_key_required', status: 400 });
     const existing = await mediaModel.findOne({ workspace: scope.workspaceId, generationKey }).lean();
     if (existing) {
       if (!isReusableGeneratedMedia(existing)) throw Object.assign(new Error('An existing generated media record is incomplete or unavailable for reuse.'), { code: 'media_generation_existing_invalid', status: 409 });
       return { media: existing, reviewStatus: existing.status, deduplicated: true };
     }
-    const file = { buffer, size: Buffer.isBuffer(buffer) ? buffer.length : 0, mimetype: 'image/png', originalname: filename };
+    const normalizedMimeType = normalizeImageMimeType(mimeType, filename || '') || 'image/png';
+    const extension = normalizedMimeType === 'image/jpeg' ? 'jpeg' : normalizedMimeType.slice('image/'.length);
+    const requestedName = String(filename || 'technovahub-ai-promotion').replace(/\.(?:jpe?g|png|webp)$/i, '');
+    const generatedFilename = `${requestedName || 'technovahub-ai-promotion'}.${extension}`;
+    const file = { buffer, size: Buffer.isBuffer(buffer) ? buffer.length : 0, mimetype: normalizedMimeType, originalname: generatedFilename };
     try {
       return await uploadFile({ ...scope, file, requestId, source: 'AI_GENERATED', generationKey, generationMetadata });
     } catch (error) {

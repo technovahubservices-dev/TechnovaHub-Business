@@ -17,13 +17,31 @@ export class OpenAIImageGenerationError extends Error {
   }
 }
 
-export function validateGeneratedPng(buffer, maxBytes = MAX_GENERATED_IMAGE_BYTES) {
+export function detectGeneratedImageFormat(buffer) {
+  if (!Buffer.isBuffer(buffer)) return null;
+  if (buffer.length >= PNG_SIGNATURE.length && buffer.subarray(0, PNG_SIGNATURE.length).equals(PNG_SIGNATURE)) return 'png';
+  if (buffer.length >= 3 && buffer[0] === 0xff && buffer[1] === 0xd8 && buffer[2] === 0xff) return 'jpeg';
+  if (buffer.length >= 12 && buffer.subarray(0, 4).toString('ascii') === 'RIFF' && buffer.subarray(8, 12).toString('ascii') === 'WEBP') return 'webp';
+  return null;
+}
+
+export function validateGeneratedImage(buffer, expectedFormat, maxBytes = MAX_GENERATED_IMAGE_BYTES) {
   if (!Buffer.isBuffer(buffer) || buffer.length === 0) throw new OpenAIImageGenerationError('OpenAI did not return an image.', { code: 'openai_image_empty' });
   if (buffer.length > maxBytes) throw new OpenAIImageGenerationError('The generated image exceeds the configured size limit.', { code: 'openai_image_too_large', status: 413 });
-  if (buffer.length < PNG_SIGNATURE.length || !buffer.subarray(0, PNG_SIGNATURE.length).equals(PNG_SIGNATURE)) {
-    throw new OpenAIImageGenerationError('OpenAI returned an invalid PNG image.', { code: 'openai_image_invalid_png', status: 502 });
+  const format = detectGeneratedImageFormat(buffer);
+  if (!format) throw new OpenAIImageGenerationError('OpenAI returned bytes that are not a supported image.', { code: 'openai_image_invalid_format', status: 502 });
+  if (expectedFormat && format !== expectedFormat) throw new OpenAIImageGenerationError('OpenAI returned an image format different from the configured output format.', { code: 'openai_image_format_mismatch', status: 502 });
+  return { buffer, format, mimeType: `image/${format}` };
+}
+
+export function validateGeneratedPng(buffer, maxBytes = MAX_GENERATED_IMAGE_BYTES) {
+  try {
+    const image = validateGeneratedImage(buffer, 'png', maxBytes);
+    return image.buffer;
+  } catch (error) {
+    if (error?.code === 'openai_image_invalid_format') error.code = 'openai_image_invalid_png';
+    throw error;
   }
-  return buffer;
 }
 
 function diagnostics(response, body) {
@@ -45,9 +63,10 @@ export function createOpenAIImageGenerationService({ config, fetchImpl = globalT
       model: settings.imageModel,
       prompt: String(prompt || '').trim().slice(0, 4000),
       n: 1,
-      size: '1024x1024',
-      output_format: 'png',
+      size: settings.imageSize || '1024x1024',
+      output_format: settings.imageFormat || 'png',
       quality: settings.imageQuality || 'medium',
+      background: settings.imageBackground || 'opaque',
     };
     let lastError;
     const effectiveRetryLimit = retryLimit === undefined ? Number(settings.retryLimit ?? 0) : Math.max(0, Number(retryLimit) || 0);
@@ -74,8 +93,8 @@ export function createOpenAIImageGenerationService({ config, fetchImpl = globalT
         }
         const encoded = payload?.data?.[0]?.b64_json;
         if (typeof encoded !== 'string' || !encoded) throw new OpenAIImageGenerationError('OpenAI returned no image data.', { code: 'openai_image_invalid_response', status: 502 });
-        const buffer = validateGeneratedPng(Buffer.from(encoded, 'base64'));
-        return { buffer, mimeType: 'image/png', model: settings.imageModel, workspace, generationKey, requestId: payload.id, usage: payload.usage };
+        const image = validateGeneratedImage(Buffer.from(encoded, 'base64'), body.output_format);
+        return { ...image, extension: image.format === 'jpeg' ? 'jpeg' : image.format, model: settings.imageModel, workspace, generationKey, requestId: payload.id, usage: payload.usage, cost: payload.cost ?? payload.usage?.cost };
       } catch (error) {
         if (error instanceof OpenAIImageGenerationError) {
           lastError = error;
@@ -93,5 +112,5 @@ export function createOpenAIImageGenerationService({ config, fetchImpl = globalT
     logger.warn?.('OpenAI image generation exhausted retries', { workspace: workspace ? String(workspace) : undefined, generationKey: generationKey ? String(generationKey) : undefined, code: lastError?.code ?? 'openai_image_failed' });
     throw lastError || new OpenAIImageGenerationError('OpenAI image generation failed.');
   };
-  return { configured, model: settings.imageModel, generate, validateGeneratedPng };
+  return { configured, model: settings.imageModel, generate, validateGeneratedPng, validateGeneratedImage };
 }

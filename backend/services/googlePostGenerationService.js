@@ -497,12 +497,14 @@ export function createGooglePostGenerationService({ gemini, businessContextLoade
           generatedMedia = { media: reused, reviewStatus: reused.status, deduplicated: true };
         } else {
           await reserveQuota(workspace, 'IMAGE', generationLimits.maxImageGenerationsPerDay);
-          const safetyPrefix = 'Create a polished square PNG promotional artwork. Use the visual description only as creative direction. Do not add claims, text, prices, dates, contact details, offers, logos, or trademarks that are not present in the verified context or post. Use professional, clean, modern branding, strong composition, accessible contrast, and no tiny unreadable text.';
+          const safetyPrefix = 'Create a polished square promotional artwork. Use the visual description only as creative direction. Do not add claims, text, prices, dates, contact details, offers, logos, or trademarks that are not present in the verified context or post. Use professional, clean, modern branding, strong composition, accessible contrast, and no tiny unreadable text.';
           const imagePrompt = buildOpenAIImagePrompt({ safetyPrefix, verifiedContext, topicPlan, topicFamily: topicPlan.family, imageDescription: result.imageDescription, title: result.title, content: result.content });
           try {
             const image = await imageGenerator.generate({ prompt: imagePrompt, workspace, generationKey, ...(automaticWeekly ? { retryLimit: 0 } : {}) });
-            generatedMedia = await driveMediaService.uploadGeneratedImage({ buffer: image.buffer, filename: `google-post-${generationKey.slice(0, 16)}.png`, generationKey, workspaceId: workspace, connectionId: googleConnection, userId, generationMetadata: { model: image.model || imageGenerator.model, category, topicFamily: topicPlan.family, type, topic: topicPlan.topic, imageDescription: result.imageDescription, generatedAt: now() } });
-            if (imageClaim) await completeWeeklyProviderAttempt({ id: imageClaim.record._id, kind: 'IMAGE', value: generatedMedia.media._id, usage: image.usage, requestId: image.requestId, model: weeklyModel });
+            const generatedMimeType = image.mimeType || 'image/png';
+            const generatedExtension = image.extension || (generatedMimeType === 'image/jpeg' ? 'jpeg' : generatedMimeType.slice('image/'.length));
+            generatedMedia = await driveMediaService.uploadGeneratedImage({ buffer: image.buffer, mimeType: generatedMimeType, filename: `google-post-${generationKey.slice(0, 16)}.${generatedExtension}`, generationKey, workspaceId: workspace, connectionId: googleConnection, userId, generationMetadata: { model: image.model || imageGenerator.model, category, topicFamily: topicPlan.family, type, topic: topicPlan.topic, imageDescription: result.imageDescription, generatedAt: now() } });
+            if (imageClaim) await completeWeeklyProviderAttempt({ id: imageClaim.record._id, kind: 'IMAGE', value: generatedMedia.media._id, usage: image.usage, cost: image.cost, requestId: image.requestId, model: weeklyModel });
           } catch (error) {
             if (imageClaim) await failWeeklyProviderAttempt({ id: imageClaim.record._id, kind: 'IMAGE', error, uncertain: true, model: weeklyModel }).catch(() => {});
             throw error;

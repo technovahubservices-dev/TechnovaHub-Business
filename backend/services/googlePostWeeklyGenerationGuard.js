@@ -36,12 +36,13 @@ export async function claimWeeklyProviderAttempt({ workspace, weekKey, generatio
   return claimed ? { claimed: true, state: 'IN_PROGRESS', record: claimed } : { claimed: false, state: 'IN_PROGRESS', record: await model.findById(existing._id).lean() };
 }
 
-export async function completeWeeklyProviderAttempt({ id, kind, value, usage, requestId, model = GooglePostWeeklyGeneration } = {}) {
+export async function completeWeeklyProviderAttempt({ id, kind, value, usage, cost, requestId, model = GooglePostWeeklyGeneration } = {}) {
   const stateField = kind === 'TEXT' ? 'textState' : 'imageState';
   const completedField = kind === 'TEXT' ? 'textCompletedAt' : 'imageCompletedAt';
   const update = { $set: { [stateField]: 'COMPLETED', [completedField]: new Date(), ...(kind === 'TEXT' ? { geminiResponse: value } : { media: value }) }, $unset: { [kind === 'TEXT' ? 'textLeaseUntil' : 'imageLeaseUntil']: 1 } };
   if (requestId) update.$set[`providerRequestIds.${kind.toLowerCase()}`] = String(requestId).slice(0, 200);
   if (usage) update.$set[`providerUsage.${kind.toLowerCase()}`] = usage;
+  if (cost !== undefined && cost !== null) update.$set[`providerCost.${kind.toLowerCase()}`] = cost;
   return model.findOneAndUpdate({ _id: id, [stateField]: 'IN_PROGRESS' }, update, { new: true }).lean();
 }
 

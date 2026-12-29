@@ -21,6 +21,7 @@ const schema = new mongoose.Schema({
   media: { type: mongoose.Schema.Types.ObjectId, ref: 'GoogleDriveMedia' },
   providerRequestIds: mongoose.Schema.Types.Mixed,
   providerUsage: mongoose.Schema.Types.Mixed,
+  providerCost: mongoose.Schema.Types.Mixed,
   lastError: { type: String, maxlength: 500 },
 }, { timestamps: true });
 
