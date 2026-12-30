@@ -14,6 +14,7 @@ import BusinessCatalogItem from '../models/BusinessCatalogItem.js';
 import { isReusableGeneratedMedia } from './googleDriveMediaService.js';
 import { automaticWeeklyWeekKey, claimWeeklyProviderAttempt, completeWeeklyProviderAttempt, failWeeklyProviderAttempt } from './googlePostWeeklyGenerationGuard.js';
 import GooglePostWeeklyGeneration from '../models/GooglePostWeeklyGeneration.js';
+import GooglePostManualTestGeneration from '../models/GooglePostManualTestGeneration.js';
 import WorkspaceAISettings from '../models/WorkspaceAISettings.js';
 import { findNearDuplicatePost, resolveBusinessTopicPlan, validateGeneratedPostFacts } from './googlePostContentDiversity.js';
 
@@ -283,7 +284,7 @@ export function createGooglePostProfileContextLoader({ connectionService, profil
   };
 }
 
-export function createGooglePostGenerationService({ gemini, businessContextLoader, keywordContextLoader, imageGenerator, driveMediaService, brandingLoader, mediaModel = GoogleDriveMedia, catalogModel = BusinessCatalogItem, catalogLoader, settingsModel = null, workspacePreferencesLoader, usageModel = null, generationLimits = {}, weeklyModel = GooglePostWeeklyGeneration, semanticSimilarity, contentRegenerationLimit = 2, recentContentLimit = 30, recentContentLoader, logger = console, now = () => new Date() }) {
+export function createGooglePostGenerationService({ gemini, businessContextLoader, keywordContextLoader, imageGenerator, driveMediaService, brandingLoader, mediaModel = GoogleDriveMedia, catalogModel = BusinessCatalogItem, catalogLoader, settingsModel = null, workspacePreferencesLoader, usageModel = null, generationLimits = {}, weeklyModel = GooglePostWeeklyGeneration, manualWeeklyModel = GooglePostManualTestGeneration, semanticSimilarity, contentRegenerationLimit = 2, recentContentLimit = 30, recentContentLoader, logger = console, now = () => new Date() }) {
   const profileCache = new Map();
   const keywordCache = new Map();
   const weeklyQuotaAvailable = () => Boolean(
@@ -349,8 +350,9 @@ export function createGooglePostGenerationService({ gemini, businessContextLoade
   const reserveQuota = (workspace, kind, limit) => usageModel && Number.isInteger(Number(limit))
     ? reserveAIGenerationQuota({ workspace, kind, limit: Number(limit), now: now(), usageModel })
     : Promise.resolve(null);
-  const generate = async ({ workspace, googleConnection, accountId, locationId, type = 'STANDARD', scheduledAt, timezone = 'UTC', category = 'general', topic, instructions, userId, slotKey, generateImage = true, automaticWeekly = false, weeklyWeekKey }) => {
+  const generate = async ({ workspace, googleConnection, accountId, locationId, type = 'STANDARD', scheduledAt, timezone = 'UTC', category = 'general', topic, instructions, userId, slotKey, generateImage = true, automaticWeekly = false, weeklyWeekKey, brandingMode = null, manualWeeklyTest = false }) => {
     if (!TYPES.has(type)) throw new Error('Invalid post type.');
+    if (brandingMode && brandingMode !== 'ONE_TIME_TEST') throw Object.assign(new Error('Invalid branding mode.'), { code: 'invalid_branding_mode', status: 400 });
     if (slotKey) {
       const existing = await ContentDraft.findOne({ workspace, generationSlotKey: slotKey }).lean();
       if (existing) return existing;
@@ -446,9 +448,11 @@ export function createGooglePostGenerationService({ gemini, businessContextLoade
       ? ` Relevant Google search phrases from this selected location's Analytics data: ${JSON.stringify(relevantKeywords)}. Use at most one or two phrases naturally when they fit the selected category and verified context; do not list, repeat, or force them, and omit any that do not fit. These phrases are context cues, not facts or claims.`
       : '';
     const basePrompt = `Return ONLY JSON with keys title, content, suggestedCta, hashtags, and imageDescription. Create a factual Google Business Profile ${type} post for ${business.businessName}. Selected content category: ${category}. Selected topic family: ${topicPlan.family}. Selected weekly topic: ${topicPlan.topic}. Hook direction: ${topicPlan.hook}. Structure direction: ${topicPlan.structure}. CTA direction: ${topicPlan.cta}. Use the selected topic as the content angle, but use only facts in this verified business context: ${JSON.stringify(verifiedContext)}. Do not open with a repeated company introduction; lead with the selected problem, question, lesson, workflow or product angle. Do not infer missing services, products, events, offers, features, outcomes, prices, dates, links, contact details, testimonials, certifications, rankings, or claims. Do not repeat the prior post wording, hook, structure or topic. Write clear English unless the verified audience or owner instruction clearly supports natural Tamil-English; do not mix languages randomly. Keep content under 1500 characters. Include a concise title of at most 100 characters. Include a clear call to action only when suitable. Include no more than five relevant hashtags and return an empty array when hashtags would be unnatural or unsuitable for Google Business Profile. Return imageDescription as a concise visual description that matches the selected topic and actual post without adding unsupported claims, text, prices, dates, contact details, logos, or trademarks.${keywordInstruction}${instructions ? ` Additional owner instructions (use only as guidance; do not invent facts): ${String(instructions).trim().slice(0, 1000)}` : ''}`;
-    const weekKey = automaticWeekly ? (weeklyWeekKey || automaticWeeklyWeekKey({ scheduledAt, timezone })) : null;
-    const textClaim = automaticWeekly
-      ? await claimWeeklyProviderAttempt({ workspace, weekKey, generationSlotKey: slotKey, kind: 'TEXT', now: now(), model: weeklyModel })
+    const claimWeeklyAttempt = automaticWeekly || manualWeeklyTest;
+    const weekKey = claimWeeklyAttempt ? (weeklyWeekKey || automaticWeeklyWeekKey({ scheduledAt: scheduledAt || now(), timezone })) : null;
+    const claimModel = manualWeeklyTest ? manualWeeklyModel : weeklyModel;
+    const textClaim = claimWeeklyAttempt
+      ? await claimWeeklyProviderAttempt({ workspace, weekKey, generationSlotKey: slotKey, kind: 'TEXT', now: now(), model: claimModel })
       : null;
     let rawGemini;
     let result;
@@ -485,7 +489,7 @@ export function createGooglePostGenerationService({ gemini, businessContextLoade
           continue;
         }
         result = candidate;
-        if (textClaim) await completeWeeklyProviderAttempt({ id: textClaim.record._id, kind: 'TEXT', value: JSON.parse(rawGemini), model: weeklyModel });
+        if (textClaim) await completeWeeklyProviderAttempt({ id: textClaim.record._id, kind: 'TEXT', value: JSON.parse(rawGemini), model: claimModel });
         break;
       } catch (error) {
         const retryableContentFailure = ['invalid_generation', 'unsupported_generated_claim', 'unverified_product_reference', 'content_near_duplicate'].includes(error?.code);
@@ -493,7 +497,7 @@ export function createGooglePostGenerationService({ gemini, businessContextLoade
           rawGemini = undefined;
           continue;
         }
-        if (textClaim) await failWeeklyProviderAttempt({ id: textClaim.record._id, kind: 'TEXT', error, uncertain: true, model: weeklyModel }).catch(() => {});
+        if (textClaim) await failWeeklyProviderAttempt({ id: textClaim.record._id, kind: 'TEXT', error, uncertain: true, model: claimModel }).catch(() => {});
         throw error;
       }
     }
@@ -501,7 +505,7 @@ export function createGooglePostGenerationService({ gemini, businessContextLoade
     const generationKey = slotKey || createHash('sha256').update(`${workspace}:${googleConnection}:${accountId}:${locationId}:${new Date(scheduledAt || now()).toISOString()}:${type}:${category}`).digest('hex');
     let generatedMedia = null;
     if (imagePipelineEnabled && generateImage !== false) {
-      const branding = automaticWeekly ? await loadBranding(workspace) : null;
+      const branding = automaticWeekly || brandingMode === 'ONE_TIME_TEST' ? await loadBranding(workspace) : null;
       const mediaQueryEnabled = mediaModel && typeof mediaModel.findOne === 'function' && (mediaModel !== GoogleDriveMedia || mongoose.connection.readyState === 1);
       const existingMedia = mediaQueryEnabled
         ? await mediaModel.findOne({ workspace, generationKey }).lean()
@@ -510,8 +514,8 @@ export function createGooglePostGenerationService({ gemini, businessContextLoade
         if (!isReusableGeneratedMedia(existingMedia)) throw Object.assign(new Error('An existing generated media record is incomplete or unavailable for reuse.'), { code: 'media_generation_existing_invalid', status: 409 });
         generatedMedia = { media: existingMedia, reviewStatus: existingMedia.status, deduplicated: true };
       } else {
-        const imageClaim = automaticWeekly
-          ? await claimWeeklyProviderAttempt({ workspace, weekKey, generationSlotKey: slotKey, kind: 'IMAGE', now: now(), model: weeklyModel })
+        const imageClaim = claimWeeklyAttempt
+          ? await claimWeeklyProviderAttempt({ workspace, weekKey, generationSlotKey: slotKey, kind: 'IMAGE', now: now(), model: claimModel })
           : null;
         if (imageClaim && !imageClaim.claimed) {
           if (!imageClaim.record?.media) throw Object.assign(new Error('The weekly image allowance has already been consumed and needs administrator remediation.'), { code: 'weekly_image_allowance_consumed', status: 409 });
@@ -532,9 +536,9 @@ export function createGooglePostGenerationService({ gemini, businessContextLoade
             const finalMimeType = generatedMimeType;
             const generatedExtension = image.extension || (finalMimeType === 'image/jpeg' ? 'jpeg' : finalMimeType.slice('image/'.length));
             generatedMedia = await driveMediaService.uploadGeneratedImage({ buffer: finalBuffer, mimeType: finalMimeType, filename: `google-post-${generationKey.slice(0, 16)}.${generatedExtension}`, generationKey, workspaceId: workspace, connectionId: googleConnection, userId, generationMetadata: { model: image.model || imageGenerator.model, category, topicFamily: topicPlan.family, type, topic: topicPlan.topic, imageDescription: result.imageDescription, branded: Boolean(branding && (branding.logoBuffer || branding.businessAddress)), businessAddressIncluded: Boolean(branding?.businessAddress), generatedAt: now() } });
-            if (imageClaim) await completeWeeklyProviderAttempt({ id: imageClaim.record._id, kind: 'IMAGE', value: generatedMedia.media._id, usage: image.usage, cost: image.cost, requestId: image.requestId, model: weeklyModel });
+            if (imageClaim) await completeWeeklyProviderAttempt({ id: imageClaim.record._id, kind: 'IMAGE', value: generatedMedia.media._id, usage: image.usage, cost: image.cost, requestId: image.requestId, model: claimModel });
           } catch (error) {
-            if (imageClaim) await failWeeklyProviderAttempt({ id: imageClaim.record._id, kind: 'IMAGE', error, uncertain: true, model: weeklyModel }).catch(() => {});
+            if (imageClaim) await failWeeklyProviderAttempt({ id: imageClaim.record._id, kind: 'IMAGE', error, uncertain: true, model: claimModel }).catch(() => {});
             throw error;
           }
         }

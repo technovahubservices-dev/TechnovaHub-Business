@@ -12,7 +12,7 @@ test('one-time generation creates one draft and retries safely reuse it', async 
     resolveScope: async () => true,
     settingsModel: { findOne: () => ({ lean: async () => ({ timezone: 'Asia/Kolkata', enabledContentCategories: ['updates'] }) }) },
     draftModel: { findOne: (filter) => ({ lean: async () => stored.find((draft) => draft.generationSlotKey === filter.generationSlotKey) ?? null }) },
-    service: { generate: async (input) => { const draft = { _id: `draft-${stored.length + 1}`, generationSlotKey: input.slotKey, workspace: input.workspace, googleConnection: input.googleConnection, accountId: input.accountId, locationId: input.locationId, status: 'DRAFT' }; stored.push(draft); return draft; } },
+    service: { generate: async (input) => { assert.equal(input.brandingMode, 'ONE_TIME_TEST'); const draft = { _id: `draft-${stored.length + 1}`, generationSlotKey: input.slotKey, workspace: input.workspace, googleConnection: input.googleConnection, accountId: input.accountId, locationId: input.locationId, status: 'DRAFT' }; stored.push(draft); return draft; } },
   });
   const first = response(); await controller.test(request(), first);
   const second = response(); await controller.test(request(), second);

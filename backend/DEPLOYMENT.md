@@ -125,6 +125,7 @@ MEDIA_URL_TTL_SECONDS=31536000
 # Optional Google Posts generation poll interval; defaults to 60000 and is
 # clamped to a minimum of 30000 milliseconds.
 GOOGLE_POST_SCHEDULER_INTERVAL_MS=60000
+GOOGLE_POST_WEEKLY_MANUAL_TEST_OVERRIDE=false
 ```
 
 OpenAI and Gemini keys are read only by the backend and worker. They are never
@@ -306,3 +307,19 @@ The Instagram worker uses the existing `technovahub-actions` queue and the same
 worker process as Google, review, report and SEO jobs. No second queue or worker
 is created. Publication jobs are atomically claimed, fenced by a lease, retried
 by BullMQ, and recovered if a worker stops while a publication is processing.
+
+### Manual weekly generation test override
+
+Keep `GOOGLE_POST_WEEKLY_MANUAL_TEST_OVERRIDE=false` by default. For a controlled
+administrator test, set it to `true` on the API service and restart that service.
+With an authenticated workspace administrator session, POST to
+`/api/google-post-generation/generate-weekly-test` with the selected
+`connectionId`, `accountId`, and `locationId` in the request body. The endpoint
+creates a uniquely keyed `DRAFT` with `PENDING` approval and never creates a
+publication operation. Review the draft in the Posts dashboard, then manually
+approve and schedule it if desired. Set the variable back to `false` and restart
+the API service after testing.
+
+Manual test provider claims are stored in `GooglePostManualTestGeneration` and
+do not overwrite the normal `GooglePostWeeklyGeneration` record for the ISO
+week.

@@ -54,6 +54,7 @@ import OAuthAccessToken from './models/OAuthAccessToken.js';
 import OAuthRefreshToken from './models/OAuthRefreshToken.js';
 import { ensureGooglePostGenerationIndexes } from './services/googlePostGenerationService.js';
 import GooglePostWeeklyGeneration from './models/GooglePostWeeklyGeneration.js';
+import GooglePostManualTestGeneration from './models/GooglePostManualTestGeneration.js';
 import NotificationDeliveryFailure from './models/NotificationDeliveryFailure.js';
 import createInstagramRoutes from './routes/instagramRoutes.js';
 import InstagramConnection from './models/InstagramConnection.js';
@@ -131,7 +132,7 @@ async function initializeDatabaseWithRetry({ mongoUri, googleConfig, mcpOAuthCon
       await GoogleConnection.createCollection();
       await GoogleConnection.createIndexes();
     }
-    await Promise.all([GoogleDriveMedia.init(), AIGenerationUsage.init(), GooglePostWeeklyGeneration.init(), NotificationDeliveryFailure.init()]);
+    await Promise.all([GoogleDriveMedia.init(), AIGenerationUsage.init(), GooglePostWeeklyGeneration.init(), GooglePostManualTestGeneration.init(), NotificationDeliveryFailure.init()]);
     if (mcpOAuthConfig?.enabled) {
       await Promise.all([OAuthClient.init(), OAuthAuthorizationCode.init(), OAuthAccessToken.init(), OAuthRefreshToken.init()]);
     }
