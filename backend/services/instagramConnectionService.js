@@ -92,7 +92,7 @@ export function createInstagramConnectionService({ config, connectionModel = Ins
           console.warn('Instagram client business identity was not returned', { code: error?.code || 'instagram_client_identity_unavailable' });
         }
       const grantedPermissions = typeof exchanged.raw?.scope === 'string' ? exchanged.raw.scope.split(/\s+/).filter(Boolean) : [];
-        const connection = await saveConnection({ workspace: claimed.workspace, connectedBy: claimed.initiatedBy, token: exchanged.accessToken, tokenType: exchanged.tokenType, expiresAt: exchanged.expiresAt, clientBusinessId: me?.client_business_id, metaUserId: me?.id, grantedPermissions, account: selectedAccount, accounts });
+        const connection = await saveConnection({ workspace: claimed.workspace, connectedBy: claimed.initiatedBy, token: exchanged.accessToken, tokenType: exchanged.tokenType, expiresAt: exchanged.expiresAt, metaUserId: me?.id, grantedPermissions, account: selectedAccount, accounts });
       return { result: accounts.length === 1 ? 'connected' : 'select_account', consumed: true, connection: publicConnection(connection) };
     } catch (providerError) {
       console.error('Instagram OAuth callback failed', { code: providerError?.code || 'instagram_oauth_failed', providerCode: providerError?.providerCode, providerMessage: providerError?.safeMessage, httpStatus: providerError?.httpStatus, errorName: providerError?.name });

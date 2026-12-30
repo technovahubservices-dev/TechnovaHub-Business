@@ -265,6 +265,18 @@ test('Unified Login account verification accepts an identity response without ac
   assert.equal(calls[0].url.includes('account_type'), false);
 });
 
+test('Instagram getMe requests only the regular User access-token-safe id field', async () => {
+  const calls = [];
+  const graph = createInstagramGraphService({ config, fetchImpl: async (url, options) => {
+    calls.push({ url: String(url), options });
+    return response({ id: 'meta-user-id' });
+  } });
+  const result = await graph.getMe('token-value');
+  assert.deepEqual(result, { id: 'meta-user-id' });
+  assert.equal(new URL(calls[0].url).searchParams.get('fields'), 'id');
+  assert.equal(new URL(calls[0].url).searchParams.has('client_business_id'), false);
+});
+
 test('connection verification preserves a previously stored account type when Unified Login omits it', async () => {
   const connection = {
     _id: 'connection-id', workspace: 'workspace-id', status: 'CONNECTED', instagramAccountId: 'ig-1',
