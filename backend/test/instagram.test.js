@@ -230,6 +230,7 @@ test('Instagram account selection preserves metaUserId from the initial OAuth co
 test('Instagram account selection loads both returned accounts and accepts the second account', async () => {
   let selectFields;
   let updateFilter;
+  let findCount = 0;
   const pending = {
     _id: 'connection-id', workspace: 'workspace-id', connectedBy: 'user-id', status: 'PENDING_SELECTION',
     pendingAccounts: [
@@ -242,7 +243,10 @@ test('Instagram account selection loads both returned accounts and accepts the s
     config,
     connectionModel: {
       findOne: (filter) => ({
-        select: (fields) => { selectFields = { filter, fields }; return { lean: async () => pending }; },
+        select: (fields) => {
+          if (findCount++ === 0) { selectFields = { filter, fields }; return { lean: async () => pending }; }
+          return { lean: async () => null };
+        },
       }),
       findOneAndUpdate: (filter, value) => { updateFilter = filter; return { lean: async () => ({ ...pending, ...value.$set }) }; },
     },
@@ -319,6 +323,105 @@ test('A disconnected connection is not reused as stale pending selection during 
   assert.equal(disconnected.filter._id, 'old-id');
   assert.equal(created.workspace, 'workspace-id');
   assert.equal(created.status, 'PENDING_SELECTION');
+});
+
+test('Selecting an account with a disconnected historical row reuses that row and re-encrypts credentials', async () => {
+  const pendingId = 'pending-id';
+  const historicalId = 'historical-id';
+  const pending = {
+    _id: pendingId, workspace: 'workspace-id', connectedBy: 'user-id', status: 'PENDING_SELECTION',
+    pendingAccounts: [{ id: 'ig-1', username: 'account' }],
+    credentials: { accessToken: encryptToken('token-value', config.encryptionKey, `instagram:workspace-id:${pendingId}:access`), tokenType: 'Bearer', expiresAt: null },
+  };
+  const historical = { _id: historicalId, workspace: 'workspace-id', instagramAccountId: 'ig-1', status: 'DISCONNECTED', connectedBy: 'old-user' };
+  let reused;
+  let fenced;
+  const service = createInstagramConnectionService({
+    config,
+    connectionModel: {
+      findOne: (filter) => ({
+        select: () => ({ lean: async () => filter.instagramAccountId ? historical : pending }),
+      }),
+      findOneAndUpdate: (filter, value) => { reused = { filter, value }; return { lean: async () => ({ ...historical, ...value.$set }) }; },
+      updateOne: async (filter, value) => { fenced = { filter, value }; },
+    },
+    oauthService: {},
+    graphService: { getAccount: async () => ({ id: 'ig-1', username: 'account', accountType: 'UNKNOWN' }) },
+  });
+  const result = await service.select({ workspace: 'workspace-id', userId: 'user-id', connectionId: pendingId, accountId: 'ig-1' });
+  assert.equal(result.instagramAccountId, 'ig-1');
+  assert.equal(reused.filter._id, historicalId);
+  assert.equal(reused.value.$set.credentials.accessToken !== pending.credentials.accessToken, true);
+  assert.equal(decryptToken(reused.value.$set.credentials.accessToken, config.encryptionKey, `instagram:workspace-id:${historicalId}:access`), 'token-value');
+  assert.equal(fenced.filter._id, pendingId);
+});
+
+test('Selecting an account with another pending row for the same user reuses the pending row', async () => {
+  const current = { _id: 'current-id', workspace: 'workspace-id', connectedBy: 'user-id', status: 'PENDING_SELECTION', pendingAccounts: [{ id: 'ig-1' }], credentials: { accessToken: encryptToken('token', config.encryptionKey, 'instagram:workspace-id:current-id:access') } };
+  const existing = { _id: 'existing-id', workspace: 'workspace-id', connectedBy: 'user-id', instagramAccountId: 'ig-1', status: 'PENDING_SELECTION' };
+  let targetUpdate;
+  const service = createInstagramConnectionService({
+    config,
+    connectionModel: {
+      findOne: (filter) => ({ select: () => ({ lean: async () => filter.instagramAccountId ? existing : current }) }),
+      findOneAndUpdate: (filter, value) => { targetUpdate = { filter, value }; return { lean: async () => ({ ...existing, ...value.$set }) }; },
+      updateOne: async () => {},
+    },
+    oauthService: {},
+    graphService: { getAccount: async () => ({ id: 'ig-1', username: 'account' }) },
+  });
+  const result = await service.select({ workspace: 'workspace-id', userId: 'user-id', connectionId: 'current-id', accountId: 'ig-1' });
+  assert.equal(result.connectionId, 'existing-id');
+  assert.equal(targetUpdate.filter._id, 'existing-id');
+  assert.equal(targetUpdate.value.$set.status, 'CONNECTED');
+});
+
+test('Concurrent duplicate selection returns the connected winner instead of weakening the unique index', async () => {
+  const current = { _id: 'current-id', workspace: 'workspace-id', connectedBy: 'user-id', status: 'PENDING_SELECTION', pendingAccounts: [{ id: 'ig-1' }], credentials: { accessToken: encryptToken('token', config.encryptionKey, 'instagram:workspace-id:current-id:access') } };
+  const winner = { _id: 'winner-id', workspace: 'workspace-id', instagramAccountId: 'ig-1', status: 'CONNECTED', instagramUsername: 'account' };
+  let findCount = 0;
+  let fenced;
+  const duplicate = Object.assign(new Error('duplicate key'), { code: 11000 });
+  const service = createInstagramConnectionService({
+    config,
+    connectionModel: {
+      findOne: (filter) => ({
+        select: () => ({ lean: async () => {
+          if (!filter.instagramAccountId) return current;
+          return findCount++ === 0 ? null : winner;
+        } }),
+        lean: async () => {
+          if (!filter.instagramAccountId) return current;
+          return findCount++ === 0 ? null : winner;
+        },
+      }),
+      findOneAndUpdate: () => ({ lean: async () => { throw duplicate; } }),
+      updateOne: async (filter, value) => { fenced = { filter, value }; },
+    },
+    oauthService: {},
+    graphService: { getAccount: async () => ({ id: 'ig-1', username: 'account' }) },
+  });
+  const result = await service.select({ workspace: 'workspace-id', userId: 'user-id', connectionId: 'current-id', accountId: 'ig-1' });
+  assert.equal(result.connectionId, 'winner-id');
+  assert.equal(fenced.filter._id, 'current-id');
+});
+
+test('Selecting a different account succeeds when another workspace account is already connected', async () => {
+  const current = { _id: 'pending-id', workspace: 'workspace-id', connectedBy: 'user-id', status: 'PENDING_SELECTION', pendingAccounts: [{ id: 'ig-new' }], credentials: { accessToken: encryptToken('token', config.encryptionKey, 'instagram:workspace-id:pending-id:access') } };
+  let selectedId;
+  const service = createInstagramConnectionService({
+    config,
+    connectionModel: {
+      findOne: (filter) => ({ select: () => ({ lean: async () => filter.instagramAccountId ? null : current }) }),
+      findOneAndUpdate: (_filter, value) => { selectedId = value.$set.instagramAccountId; return { lean: async () => ({ ...current, ...value.$set }) }; },
+      updateMany: async () => ({ modifiedCount: 0 }),
+    },
+    oauthService: {},
+    graphService: { getAccount: async () => ({ id: 'ig-new', username: 'new-account' }) },
+  });
+  const result = await service.select({ workspace: 'workspace-id', userId: 'user-id', connectionId: 'pending-id', accountId: 'ig-new' });
+  assert.equal(result.instagramAccountId, 'ig-new');
+  assert.equal(selectedId, 'ig-new');
 });
 
 test('Instagram discovery reports account_unavailable when user and Business portfolio edges are empty', async () => {

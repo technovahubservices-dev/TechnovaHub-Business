@@ -160,16 +160,78 @@ export function createInstagramConnectionService({ config, connectionModel = Ins
   }
 
   async function select({ workspace, userId, connectionId, accountId }) {
-    const connection = await connectionModel.findOne({ _id: connectionId, workspace, status: 'PENDING_SELECTION', connectedBy: userId }).select('+credentials +pendingAccounts').lean();
+    const connection = await connectionModel.findOne({ _id: connectionId, workspace, status: 'PENDING_SELECTION', connectedBy: userId }).select('+credentials +pendingAccounts +tokenMetadata').lean();
     const selected = normalizeAccounts(connection?.pendingAccounts).find((item) => item.id === String(accountId));
     if (!connection || !selected?.id || !connection.credentials?.accessToken) return null;
     const token = decryptToken(connection.credentials.accessToken, config.encryptionKey, tokenContext(workspace, connection._id));
     const verified = await graphService.getAccount(token, selected.id);
-    const updated = await connectionModel.findOneAndUpdate({ _id: connection._id, workspace, connectedBy: userId, status: 'PENDING_SELECTION' }, { $set: { connectedBy: userId, instagramAccountId: verified.id, instagramUsername: verified.username, accountType: verified.accountType, status: 'CONNECTED', connectedAt: new Date(), lastVerifiedAt: new Date(), pendingAccounts: [], ...(connection.metaUserId ? { metaUserId: connection.metaUserId } : {}) } }, { new: true }).lean();
+    const matching = await connectionModel.findOne({ workspace, instagramAccountId: String(verified.id) }).select('+credentials').lean();
+    const now = new Date();
+    const commonFields = {
+      connectedBy: userId,
+      instagramAccountId: String(verified.id),
+      instagramUsername: verified.username || selected.username,
+      accountType: verified.accountType || selected.accountType || 'UNKNOWN',
+      status: 'CONNECTED',
+      lastVerifiedAt: now,
+      pendingAccounts: [],
+      disconnectedAt: null,
+      ...(connection.metaUserId ? { metaUserId: connection.metaUserId } : {}),
+    };
+
+    // A disconnected historical row may still own the unique workspace/account
+    // identity. Reuse that row so publication history keeps its connection ID.
+    if (matching && String(matching._id) !== String(connection._id)) {
+      if (matching.status === 'CONNECTED') {
+        await connectionModel.updateOne({ _id: connection._id, workspace, connectedBy: userId, status: 'PENDING_SELECTION' }, { $set: { status: 'DISCONNECTED', disconnectedAt: now }, $unset: { credentials: 1, tokenMetadata: 1, pendingAccounts: 1 } });
+        return publicConnection(matching);
+      }
+      if (matching.status === 'PENDING_SELECTION' && String(matching.connectedBy) !== String(userId)) {
+        throw Object.assign(new Error('That Instagram account is already pending for another workspace member.'), { status: 409, code: 'instagram_account_selection_conflict' });
+      }
+      if (!['DISCONNECTED', 'RECONNECT_REQUIRED', 'PENDING_SELECTION'].includes(matching.status)) return null;
+      const targetCredentials = { accessToken: encryptToken(token, config.encryptionKey, tokenContext(workspace, matching._id)), tokenType: connection.credentials.tokenType || 'Bearer', expiresAt: connection.credentials.expiresAt };
+      const reused = await connectionModel.findOneAndUpdate(
+        { _id: matching._id, workspace, instagramAccountId: String(verified.id), status: matching.status },
+        { $set: { ...commonFields, connectedAt: matching.connectedAt || now, credentials: targetCredentials, tokenMetadata: { tokenType: targetCredentials.tokenType, expiresAt: targetCredentials.expiresAt } } },
+        { new: true },
+      ).lean();
+      if (reused) {
+        await connectionModel.updateOne({ _id: connection._id, workspace, connectedBy: userId, status: 'PENDING_SELECTION' }, { $set: { status: 'DISCONNECTED', disconnectedAt: now }, $unset: { credentials: 1, tokenMetadata: 1, pendingAccounts: 1 } });
+        return publicConnection(reused);
+      }
+      const raced = await connectionModel.findOne({ _id: matching._id, workspace, instagramAccountId: String(verified.id) }).lean();
+      if (raced?.status === 'CONNECTED') {
+        await connectionModel.updateOne({ _id: connection._id, workspace, connectedBy: userId, status: 'PENDING_SELECTION' }, { $set: { status: 'DISCONNECTED', disconnectedAt: now }, $unset: { credentials: 1, tokenMetadata: 1, pendingAccounts: 1 } });
+        return publicConnection(raced);
+      }
+      throw Object.assign(new Error('Instagram account selection changed concurrently. Try again.'), { status: 409, code: 'instagram_account_selection_conflict' });
+    }
+
+    let updated;
+    try {
+      updated = await connectionModel.findOneAndUpdate(
+        { _id: connection._id, workspace, connectedBy: userId, status: 'PENDING_SELECTION', instagramAccountId: { $in: ['', null] } },
+        { $set: { ...commonFields, connectedAt: connection.connectedAt || now } },
+        { new: true },
+      ).lean();
+    } catch (error) {
+      if (error?.code !== 11000) throw error;
+      const winner = await connectionModel.findOne({ workspace, instagramAccountId: String(verified.id) }).lean();
+      if (winner?.status === 'CONNECTED') {
+        await connectionModel.updateOne({ _id: connection._id, workspace, connectedBy: userId, status: 'PENDING_SELECTION' }, { $set: { status: 'DISCONNECTED', disconnectedAt: now }, $unset: { credentials: 1, tokenMetadata: 1, pendingAccounts: 1 } });
+        return publicConnection(winner);
+      }
+      throw Object.assign(new Error('Instagram account selection changed concurrently. Try again.'), { status: 409, code: 'instagram_account_selection_conflict', cause: error });
+    }
+    if (!updated) {
+      const winner = await connectionModel.findOne({ workspace, instagramAccountId: String(verified.id) }).lean();
+      if (winner?.status === 'CONNECTED') return publicConnection(winner);
+    }
     if (updated && typeof connectionModel.updateMany === 'function') {
       await connectionModel.updateMany(
         { workspace, connectedBy: userId, status: 'PENDING_SELECTION', _id: { $ne: connection._id } },
-        { $set: { status: 'DISCONNECTED', disconnectedAt: new Date() }, $unset: { credentials: 1, tokenMetadata: 1, pendingAccounts: 1 } },
+        { $set: { status: 'DISCONNECTED', disconnectedAt: now }, $unset: { credentials: 1, tokenMetadata: 1, pendingAccounts: 1 } },
       );
     }
     return publicConnection(updated);
