@@ -302,6 +302,25 @@ test('connection verification preserves a previously stored account type when Un
   assert.equal(Object.hasOwn(update.$set, 'accountType'), false);
 });
 
+test('Instagram disconnect completes locally when the stored access token cannot be decrypted', async () => {
+  let update;
+  let revokeCalls = 0;
+  const service = createInstagramConnectionService({
+    config,
+    oauthService: {},
+    graphService: { revoke: async () => { revokeCalls += 1; } },
+    connectionModel: {
+      findOne: () => ({ select: () => ({ lean: async () => ({ _id: 'connection-id', workspace: 'workspace-id', credentials: { accessToken: 'not-a-valid-aes-gcm-envelope' } }) }) }),
+      updateOne: async (filter, value) => { update = { filter, value }; return { matchedCount: 1 }; },
+    },
+  });
+  assert.equal(await service.disconnect({ workspace: 'workspace-id', connectionId: 'connection-id' }), true);
+  assert.equal(revokeCalls, 0);
+  assert.deepEqual(update.filter, { _id: 'connection-id', workspace: 'workspace-id' });
+  assert.equal(update.value.$set.status, 'DISCONNECTED');
+  assert.ok(update.value.$unset.credentials);
+});
+
 test('Unified Login Graph publication requests use form encoding', async () => {
   const calls = [];
   const graph = createInstagramGraphService({ config, fetchImpl: async (url, options) => { calls.push({ url: String(url), options }); return response({ id: 'container-1' }); } });

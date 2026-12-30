@@ -152,8 +152,14 @@ export function createInstagramConnectionService({ config, connectionModel = Ins
     const connection = await connectionModel.findOne({ _id: connectionId, workspace }).select('+credentials').lean();
     if (!connection) return false;
     if (connection.credentials?.accessToken) {
-      const token = decryptToken(connection.credentials.accessToken, config.encryptionKey, tokenContext(workspace, connection._id));
-      await graphService.revoke(token).catch((error) => console.warn('Instagram provider revocation did not complete', { code: error?.code || 'instagram_revoke_failed', providerCode: error?.providerCode }));
+      try {
+        const token = decryptToken(connection.credentials.accessToken, config.encryptionKey, tokenContext(workspace, connection._id));
+        await graphService.revoke(token);
+      } catch (error) {
+        // Local disconnect must remain possible when a legacy/corrupt token
+        // cannot be decrypted. Never log the token, key, or provider message.
+        console.warn('Instagram provider revocation skipped during disconnect', { code: error?.providerCode || error?.code || 'instagram_token_unavailable', errorName: error?.name });
+      }
     }
     await connectionModel.updateOne({ _id: connection._id, workspace }, { $set: { status: 'DISCONNECTED', disconnectedAt: new Date() }, $unset: { credentials: 1, tokenMetadata: 1, pendingAccounts: 1 } });
     return true;
