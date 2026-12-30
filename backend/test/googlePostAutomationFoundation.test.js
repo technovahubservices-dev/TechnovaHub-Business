@@ -27,6 +27,7 @@ test('Google Posts settings defaults are disabled and suggestions-only', async (
 test('first target-scoped GET creates defaults and recovers a workspace duplicate-key race', async (t) => {
   t.mock.method(GoogleConnection, 'findOne', () => ({ select: () => ({ lean: async () => ({ _id: connection }) }) }));
   t.mock.method(GoogleLocationLink, 'findOne', () => ({ lean: async () => ({ _id: 'link' }) }));
+  t.mock.method(GooglePostAutomationSettings, 'findOne', () => ({ lean: async () => null }));
   let attempts = 0;
   t.mock.method(GooglePostAutomationSettings, 'findOneAndUpdate', (filter, update) => ({
     lean: async () => {
@@ -46,6 +47,7 @@ test('first target-scoped GET creates defaults and recovers a workspace duplicat
 test('exact production-shaped GET does not use conflicting upsert operators', async (t) => {
   t.mock.method(GoogleConnection, 'findOne', () => ({ select: () => ({ lean: async () => ({ _id: connection }) }) }));
   t.mock.method(GoogleLocationLink, 'findOne', () => ({ lean: async () => ({ _id: 'link' }) }));
+  t.mock.method(GooglePostAutomationSettings, 'findOne', () => ({ lean: async () => null }));
   let update;
   t.mock.method(GooglePostAutomationSettings, 'findOneAndUpdate', (filter, value) => { update = { filter, value }; return { lean: async () => ({ ...filter, ...value.$set, timezone: 'UTC' }) }; });
   const out = res();
@@ -59,6 +61,7 @@ test('exact production-shaped GET does not use conflicting upsert operators', as
 });
 
 test('MongoDB conflict errors are sanitized instead of exposing numeric provider codes', async (t) => {
+  t.mock.method(GooglePostAutomationSettings, 'findOne', () => ({ lean: async () => null }));
   t.mock.method(GooglePostAutomationSettings, 'findOneAndUpdate', () => ({ lean: async () => { throw Object.assign(new Error('conflicting update operators'), { code: 40, name: 'MongoServerError' }); } }));
   const out = res();
   await createGooglePostAutomationController().get(req(), out);
@@ -69,6 +72,7 @@ test('MongoDB conflict errors are sanitized instead of exposing numeric provider
 
 test('workspace-only GET recovers a concurrent initialization duplicate-key race', async (t) => {
   let attempts = 0;
+  t.mock.method(GooglePostAutomationSettings, 'findOne', () => ({ lean: async () => null }));
   t.mock.method(GooglePostAutomationSettings, 'findOneAndUpdate', (filter, update) => ({
     lean: async () => {
       attempts += 1;
@@ -81,6 +85,20 @@ test('workspace-only GET recovers a concurrent initialization duplicate-key race
   assert.equal(out.statusCode, 200);
   assert.equal(out.value.settings.postMode, 'SUGGESTIONS_ONLY');
   assert.equal(attempts, 2);
+});
+
+test('existing target-scoped GET is strictly read-only and preserves settings target', async (t) => {
+  const existing = { workspace, googleConnection: connection, accountId: 'existing-account', locationId: 'existing-location', postMode: 'AUTOMATIC', automaticPostsEnabled: true, consentStatus: 'GRANTED', timezone: 'Asia/Kolkata' };
+  t.mock.method(GoogleConnection, 'findOne', () => ({ select: () => ({ lean: async () => ({ _id: connection }) }) }));
+  t.mock.method(GoogleLocationLink, 'findOne', () => ({ lean: async () => ({ _id: 'link' }) }));
+  t.mock.method(GooglePostAutomationSettings, 'findOne', (filter) => ({ lean: async () => filter.accountId === 'requested-account' ? null : existing }));
+  t.mock.method(GooglePostAutomationSettings, 'findOneAndUpdate', () => { throw new Error('GET must not write settings'); });
+  const out = res();
+  await createGooglePostAutomationController().get(req({}, { connectionId: connection, accountId: 'requested-account', locationId: 'requested-location' }), out);
+  assert.equal(out.statusCode, 200);
+  assert.equal(out.value.settings.googleConnection, connection);
+  assert.equal(out.value.settings.accountId, 'existing-account');
+  assert.equal(out.value.settings.postMode, 'AUTOMATIC');
 });
 
 test('settings update validates and persists calendar fields', async (t) => {

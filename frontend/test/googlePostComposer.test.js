@@ -60,6 +60,18 @@ test('Google Posts automation panel exposes persisted settings, consent and week
   assert.match(panel, /instagramApi\.status/);
 });
 
+test('Google Posts automation settings loading cancels stale requests and cleans polling', async () => {
+  const api = await readFile(new URL('../src/services/api.js', import.meta.url), 'utf8');
+  const panel = await readFile(new URL('../src/components/GooglePostAutomationPanel.jsx', import.meta.url), 'utf8');
+  assert.match(api, /oneTimeSchedules: async \(params = \{\}, signal\)/);
+  assert.match(panel, /googlePostAutomationApi\.oneTimeSchedules\(scope, controller\.signal\)/);
+  assert.match(panel, /const settingsLoadRef = useRef\(\{ sequence: 0, controller: null \}\)/);
+  assert.match(panel, /const controller = new AbortController\(\)/);
+  assert.match(panel, /settingsLoadRef\.current\.controller\?\.abort\(\)/);
+  assert.match(panel, /settingsLoadRef\.current\.sequence !== sequence/);
+  assert.match(panel, /clearInterval\(timer\)/);
+});
+
 test('manual test-draft generation warns about daily quota, guards repeated clicks and preserves deduplication feedback', async () => {
   const panel = await readFile(new URL('../src/components/GooglePostAutomationPanel.jsx', import.meta.url), 'utf8');
   assert.match(panel, /Generate one test draft\? This may consume your daily Gemini and image-generation quota\./);

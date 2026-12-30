@@ -62,16 +62,23 @@ export default function GooglePostAutomationPanel({ workspaceId, target, setTarg
   const [consent, setConsent] = useState(false);
   const [oneTimeSchedules, setOneTimeSchedules] = useState([]);
   const [oneTime, setOneTime] = useState({ localDate: '', localTime: '', category: 'STANDARD', instructions: '', mediaId: '' });
+  const settingsLoadRef = useRef({ sequence: 0, controller: null });
   const selectOneTimeMedia = useCallback((mediaId) => setOneTime((current) => ({ ...current, mediaId })), []);
   const scope = useMemo(() => scopeFor({ workspaceId, target, connection: { ...connection, connectionId: selectedConnectionId } }), [workspaceId, targetAccountId, targetLocationId, selectedConnectionId]);
   const instagramConnections = instagramState.connections.filter((item) => item.status === 'CONNECTED' && item.instagramAccountId);
   const selectedInstagramConnection = instagramConnections.find((item) => item.connectionId === form.instagramConnection) || instagramConnections[0];
 
   async function load() {
-    if (!complete) { setSettings(null); return; }
+    const sequence = settingsLoadRef.current.sequence + 1;
+    settingsLoadRef.current.sequence = sequence;
+    settingsLoadRef.current.controller?.abort();
+    if (!complete) { settingsLoadRef.current.controller = null; setSettings(null); return; }
+    const controller = new AbortController();
+    settingsLoadRef.current.controller = controller;
     setState((current) => ({ ...current, loading: true, error: '', errorCode: '' }));
     try {
-      const [result, scheduleResult] = await Promise.all([googlePostAutomationApi.settings(scope), googlePostAutomationApi.oneTimeSchedules(scope)]);
+      const [result, scheduleResult] = await Promise.all([googlePostAutomationApi.settings(scope, controller.signal), googlePostAutomationApi.oneTimeSchedules(scope, controller.signal)]);
+      if (controller.signal.aborted || settingsLoadRef.current.sequence !== sequence) return;
       const value = result.settings ?? {};
       setSettings(value);
       setOneTimeSchedules(scheduleResult.schedules ?? []);
@@ -79,7 +86,10 @@ export default function GooglePostAutomationPanel({ workspaceId, target, setTarg
       setConsent(value.consentStatus === 'GRANTED' && value.consentVersion === 'v1');
       setState((current) => ({ ...current, loading: false }));
     } catch (error) {
+      if (controller.signal.aborted || settingsLoadRef.current.sequence !== sequence) return;
       setState((current) => ({ ...current, loading: false, error: apiMessage(error, 'Unable to load Google Posts automation settings.'), errorCode: error.response?.data?.code || '' }));
+    } finally {
+      if (!controller.signal.aborted && settingsLoadRef.current.sequence === sequence) settingsLoadRef.current.controller = null;
     }
   }
 
@@ -98,7 +108,12 @@ export default function GooglePostAutomationPanel({ workspaceId, target, setTarg
     void load();
     if (!complete) return undefined;
     const timer = setInterval(() => { void load(); }, 30_000);
-    return () => clearInterval(timer);
+    return () => {
+      clearInterval(timer);
+      settingsLoadRef.current.sequence += 1;
+      settingsLoadRef.current.controller?.abort();
+      settingsLoadRef.current.controller = null;
+    };
   }, [complete, scope.businessId, scope.connectionId, scope.accountId, scope.locationId]);
 
   useEffect(() => {

@@ -108,7 +108,7 @@ export function createGooglePostAutomationController() {
         const invalid = targetInvalid(values); if (invalid) return res.status(invalid.status).json({ error: invalid.error, code: invalid.code });
         if (!await checkScope(req, values)) return res.status(403).json({ error: 'The selected Google location is not linked to this connection.', code: 'location_not_linked' });
       }
-      const persisted = await upsertAutomationSettings(values, {});
+      const persisted = await findAutomationSettings(values) ?? await upsertAutomationSettings(values, {});
       return res.json({ settings: safe(await refreshScheduleStatus(persisted, values)) });
     } catch (error) { return automationError(res, error, 'Google Post automation settings are temporarily unavailable.'); }
   };

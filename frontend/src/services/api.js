@@ -147,7 +147,7 @@ export const googlePostAutomationApi = {
   schedule: async (draftId, input) => (await api.post(`/google-post-scheduling/drafts/${draftId}/schedule`, input)).data,
   cancel: async (operationId, input) => (await api.post(`/google-post-scheduling/operations/${operationId}/cancel`, input)).data,
   reschedule: async (operationId, input) => (await api.post(`/google-post-scheduling/operations/${operationId}/reschedule`, input)).data,
-  oneTimeSchedules: async (params = {}) => (await api.get('/google-post-one-time-schedules', { params })).data,
+  oneTimeSchedules: async (params = {}, signal) => (await api.get('/google-post-one-time-schedules', { params, signal })).data,
   createOneTimeSchedule: async (input) => (await api.post('/google-post-one-time-schedules', input)).data,
   cancelOneTimeSchedule: async (id, input) => (await api.post(`/google-post-one-time-schedules/${id}/cancel`, input)).data,
   rescheduleOneTimeSchedule: async (id, input) => (await api.post(`/google-post-one-time-schedules/${id}/reschedule`, input)).data,
