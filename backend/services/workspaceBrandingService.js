@@ -61,7 +61,10 @@ export function createWorkspaceBrandingService({ assetService, settingsModel = G
     if (oldAssetId && assetService?.remove) await assetService.remove({ id: oldAssetId, workspaceId, userId }).catch(() => {});
     return { settings: { workspace: saved.workspace, logoUrl: saved.logoUrl || null, logoAssetId: saved.logoAssetId || null, businessAddress: saved.businessAddress || '' }, replacementAssetId };
   };
-  const loadForGeneration = async (workspaceId) => {
+  const loadForGeneration = async (workspaceOrScope) => {
+    const workspaceId = workspaceOrScope && typeof workspaceOrScope === 'object'
+      ? workspaceOrScope.workspace
+      : workspaceOrScope;
     const branding = await get(workspaceId);
     if (!branding.logoAssetId || !assetService?.readBuffer) return branding;
     try {

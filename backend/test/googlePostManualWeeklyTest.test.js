@@ -6,7 +6,7 @@ import Business from '../models/Business.js';
 import ContentDraft from '../models/ContentDraft.js';
 
 const scope = { connectionId: 'connection-1', accountId: 'account-1', locationId: 'location-1' };
-const request = () => ({ body: scope, query: {}, tenant: { businessId: '507f1f77bcf86cd799439701' }, user: { _id: '507f1f77bcf86cd799439702' } });
+const request = (role = 'administrator') => ({ body: scope, query: {}, tenant: { businessId: '507f1f77bcf86cd799439701', role }, user: { _id: '507f1f77bcf86cd799439702' } });
 const response = () => ({ statusCode: 200, body: null, status(code) { this.statusCode = code; return this; }, json(value) { this.body = value; return this; } });
 
 test('manual weekly test is disabled by default and does not call generation', async () => {
@@ -19,23 +19,40 @@ test('manual weekly test is disabled by default and does not call generation', a
   assert.equal(calls, 0);
 });
 
-test('enabled manual weekly tests use unique slots and remain draft-only', async () => {
+test('ordinary members cannot use the enabled manual weekly test', async () => {
+  let calls = 0;
+  const controller = createGooglePostManualWeeklyTestController({ service: { generate: async () => { calls += 1; } }, enabled: () => true, resolveScope: async () => true });
+  const result = response();
+  await controller(request('team_member'), result);
+  assert.equal(result.statusCode, 403);
+  assert.equal(result.body.code, 'admin_required');
+  assert.equal(calls, 0);
+});
+
+test('enabled manual weekly test is one-time per selected Google target and remains draft-only', async () => {
   const inputs = [];
+  const rows = new Map();
+  const audits = [];
   const controller = createGooglePostManualWeeklyTestController({
     service: { generate: async (input) => { inputs.push(input); return { _id: `draft-${inputs.length}`, status: 'DRAFT', approvalStatus: 'PENDING', mediaAsset: 'media-1' }; } },
     settingsModel: { findOne: () => ({ lean: async () => ({ timezone: 'Asia/Kolkata', enabledContentCategories: ['updates'] }) }) },
     resolveScope: async () => true,
+    manualTestModel: { findOne: (filter) => ({ lean: async () => rows.get(`${filter.workspace}:${filter.generationSlotKey}`) || null }) },
+    auditRecorder: async (event) => { audits.push(event); if (event.action.endsWith('started')) rows.set(`${event.workspace}:${event.resourceId}`, { _id: 'manual-test-claim' }); },
     enabled: () => true,
   });
   const first = response(); const second = response();
   await controller(request(), first); await controller(request(), second);
   assert.equal(first.statusCode, 201);
-  assert.equal(second.statusCode, 201);
-  assert.notEqual(inputs[0].slotKey, inputs[1].slotKey);
+  assert.equal(second.statusCode, 409);
+  assert.equal(second.body.code, 'manual_weekly_test_already_used');
+  assert.equal(inputs.length, 1);
   assert.equal(inputs[0].manualWeeklyTest, true);
   assert.equal(inputs[0].brandingMode, 'ONE_TIME_TEST');
   assert.equal(first.body.draft.status, 'DRAFT');
   assert.equal(first.body.draft.approvalStatus, 'PENDING');
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(audits.map((event) => event.action), ['google_post.manual_weekly_test_started', 'google_post.manual_weekly_test_completed']);
 });
 
 function inMemoryClaimModel() {

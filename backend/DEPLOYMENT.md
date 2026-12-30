@@ -310,8 +310,9 @@ by BullMQ, and recovered if a worker stops while a publication is processing.
 
 ### Manual weekly generation test override
 
-Keep `GOOGLE_POST_WEEKLY_MANUAL_TEST_OVERRIDE=false` by default. For a controlled
-administrator test, set it to `true` on the API service and restart that service.
+Keep `GOOGLE_POST_WEEKLY_MANUAL_TEST_OVERRIDE=false` by default. For one controlled
+administrator test per selected workspace/Google target, set it to `true` on the
+API service and restart that service.
 With an authenticated workspace administrator session, POST to
 `/api/google-post-generation/generate-weekly-test` with the selected
 `connectionId`, `accountId`, and `locationId` in the request body. The endpoint
@@ -322,4 +323,5 @@ the API service after testing.
 
 Manual test provider claims are stored in `GooglePostManualTestGeneration` and
 do not overwrite the normal `GooglePostWeeklyGeneration` record for the ISO
-week.
+week. The deterministic test key rejects subsequent requests for that target,
+preventing additional provider calls, charges or duplicate draft/media records.
