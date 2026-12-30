@@ -6,6 +6,7 @@ import InstagramPublication from '../models/InstagramPublication.js';
 import MediaAsset from '../models/MediaAsset.js';
 import { enqueueInstagramPublication } from '../services/jobQueue.js';
 import { validateInstagramImageUrl } from '../services/instagramPublishingService.js';
+import { createInstagramLifecycleService } from '../services/instagramLifecycleService.js';
 
 const maxImageBytes = 5 * 1024 * 1024;
 const maxCaptionLength = 2200;
@@ -42,7 +43,7 @@ function publicPublication(publication) {
   };
 }
 
-export function createInstagramController({ config, connectionService, driveMediaService } = {}) {
+export function createInstagramController({ config, connectionService, driveMediaService, lifecycleService = config?.appSecret ? createInstagramLifecycleService({ config }) : null } = {}) {
   const disabled = (_req, res) => res.status(503).json({ error: 'Instagram Unified Login is not configured.', code: 'instagram_not_configured' });
   if (!config?.enabled || !connectionService) return { disabled };
   const cookieName = config.secureCookie ? '__Host-technovahub-instagram' : 'technovahub-instagram';
@@ -62,6 +63,32 @@ export function createInstagramController({ config, connectionService, driveMedi
     destination.searchParams.set('instagram', outcome.result || 'authorization_failed');
     if (outcome.connection?.connectionId) destination.searchParams.set('connectionId', outcome.connection.connectionId);
     return res.redirect(303, destination.href);
+  }
+
+  async function deauthorize(req, res) {
+    try {
+      if (!lifecycleService) return res.status(503).json({ error: 'Instagram lifecycle callbacks are not configured.', code: 'instagram_lifecycle_not_configured' });
+      await lifecycleService.deauthorize(req.body?.signed_request || req.query?.signed_request);
+      return res.status(200).json({ success: true });
+    } catch (error) { return resultError(res, error, 'Unable to process Instagram deauthorization.'); }
+  }
+
+  async function dataDeletion(req, res) {
+    try {
+      if (!lifecycleService) return res.status(503).json({ error: 'Instagram lifecycle callbacks are not configured.', code: 'instagram_lifecycle_not_configured' });
+      const result = await lifecycleService.requestDeletion(req.body?.signed_request || req.query?.signed_request);
+      const origin = new URL(config.redirectUri).origin;
+      return res.status(200).json({ url: `${origin}/api/instagram/data-deletion/status?code=${encodeURIComponent(result.confirmationCode)}`, confirmation_code: result.confirmationCode });
+    } catch (error) { return resultError(res, error, 'Unable to process Instagram data deletion.'); }
+  }
+
+  async function dataDeletionStatus(req, res) {
+    try {
+      if (!lifecycleService) return res.status(503).json({ error: 'Instagram lifecycle callbacks are not configured.', code: 'instagram_lifecycle_not_configured' });
+      const result = await lifecycleService.status(req.query?.code);
+      if (!result) return res.status(404).json({ error: 'Deletion request not found.', code: 'instagram_deletion_not_found' });
+      return res.json({ confirmation_code: result.confirmationCode, status: result.status === 'COMPLETED' ? 'completed' : 'failed', requested_at: result.requestedAt, completed_at: result.completedAt || null });
+    } catch (error) { return resultError(res, error, 'Unable to load Instagram deletion status.'); }
   }
 
   async function status(req, res) {
@@ -181,5 +208,5 @@ export function createInstagramController({ config, connectionService, driveMedi
     } catch (error) { return resultError(res, error, 'Unable to cancel the Instagram publication.'); }
   }
 
-  return { start, callback, status, account, pendingAccounts, selectAccount, disconnect, uploadMedia, createPublication, history, details, cancel };
+  return { start, callback, deauthorize, dataDeletion, dataDeletionStatus, status, account, pendingAccounts, selectAccount, disconnect, uploadMedia, createPublication, history, details, cancel };
 }

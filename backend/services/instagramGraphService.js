@@ -42,12 +42,12 @@ function segment(value, name) {
   return encodeURIComponent(text);
 }
 
-export function createInstagramGraphService({ config, fetchImpl = globalThis.fetch, timeoutMs = 20_000 } = {}) {
+export function createInstagramGraphService({ config, fetchImpl = globalThis.fetch, timeoutMs = 20_000, logger = console } = {}) {
   if (!config?.enabled) throw new Error('Instagram Unified Login is not configured.');
   if (typeof fetchImpl !== 'function') throw new Error('Fetch is required for Meta Graph API access.');
   const base = `https://graph.facebook.com/${versionPath(config.graphApiVersion)}`;
 
-  async function request({ method = 'GET', path, token, query = {}, body, signal }) {
+  async function request({ method = 'GET', path, token, query = {}, body, signal, operation = 'graph_request' }) {
     const url = new URL(`${base}/${String(path || '').replace(/^\/+/, '')}`);
     Object.entries(query).forEach(([key, value]) => {
       if (value !== undefined && value !== null && value !== '') url.searchParams.set(key, String(value));
@@ -69,8 +69,13 @@ export function createInstagramGraphService({ config, fetchImpl = globalThis.fet
       const raw = await response.text();
       let data = null;
       try { data = raw ? JSON.parse(raw) : null; } catch { data = null; }
-      if (!response.ok) throw providerError(data, response, 'Instagram provider rejected the request.');
+      if (!response.ok) {
+        const error = providerError(data, response, 'Instagram provider rejected the request.');
+        logger.warn?.('Instagram Graph request failed', { operation, httpStatus: error.httpStatus, providerCode: error.providerCode, providerMessage: error.safeMessage });
+        throw error;
+      }
       if (!data || typeof data !== 'object') throw new InstagramGraphError('Instagram provider returned an invalid response.', { status: 502, code: 'provider_invalid_response' });
+      logger.info?.('Instagram Graph response', { operation, httpStatus: response.status, responseFields: Object.keys(data).slice(0, 20), dataItemCount: Array.isArray(data.data) ? data.data.length : undefined, totalCount: Number.isFinite(Number(data.summary?.total_count)) ? Number(data.summary.total_count) : undefined });
       return data;
     } catch (error) {
       if (error instanceof InstagramGraphError) throw error;
@@ -83,17 +88,14 @@ export function createInstagramGraphService({ config, fetchImpl = globalThis.fet
   }
 
   async function getMe(token) {
-    return request({ path: 'me', token, query: { fields: 'id,client_business_id' } });
+    return request({ path: 'me', token, query: { fields: 'id,client_business_id' }, operation: 'get_me' });
   }
 
   async function listAssignedAccounts(token) {
     const accounts = [];
     let after;
     for (let page = 0; page < 10; page += 1) {
-      // Unified Login returns IGUser identity fields here. `account_type` is
-      // not a supported IGUser field for this edge and makes the whole request
-      // fail with Meta's "nonexisting field" error.
-      const data = await request({ path: 'me/assigned_instagram_accounts', token, query: { fields: 'id,username', limit: 100, after } });
+      const data = await request({ path: 'me/assigned_instagram_accounts', token, operation: 'list_assigned_instagram_accounts' });
       if (Array.isArray(data.data)) accounts.push(...data.data);
       after = data.paging?.cursors?.after;
       if (!after || !Array.isArray(data.data) || data.data.length === 0) break;
@@ -105,11 +107,35 @@ export function createInstagramGraphService({ config, fetchImpl = globalThis.fet
     }));
   }
 
+  async function listBusinesses(token) {
+    const businesses = [];
+    let after;
+    for (let page = 0; page < 10; page += 1) {
+      const data = await request({ path: 'me/businesses', token, query: { fields: 'id', limit: 100, after }, operation: 'list_business_portfolios' });
+      if (Array.isArray(data.data)) businesses.push(...data.data);
+      after = data.paging?.cursors?.after;
+      if (!after || !Array.isArray(data.data) || data.data.length === 0) break;
+    }
+    return businesses.filter((business) => business?.id).map((business) => ({ id: String(business.id) }));
+  }
+
+  async function listBusinessInstagramAccounts(token, businessId) {
+    const accounts = [];
+    let after;
+    for (let page = 0; page < 10; page += 1) {
+      const data = await request({ path: `${segment(businessId, 'Business portfolio ID')}/instagram_accounts`, token, query: { fields: 'id,username', limit: 100, after }, operation: 'list_business_instagram_accounts' });
+      if (Array.isArray(data.data)) accounts.push(...data.data);
+      after = data.paging?.cursors?.after;
+      if (!after || !Array.isArray(data.data) || data.data.length === 0) break;
+    }
+    return accounts.filter((account) => account?.id).map((account) => ({ id: String(account.id), username: typeof account.username === 'string' ? account.username : '', accountType: 'UNKNOWN' }));
+  }
+
   async function getAccount(token, accountId) {
     // Keep verification limited to fields supported by the Unified Login
     // IGUser response. Account type is not required to publish and is not
     // available from this endpoint in the current Graph API.
-    const data = await request({ path: segment(accountId, 'Instagram account ID'), token, query: { fields: 'id,username' } });
+    const data = await request({ path: segment(accountId, 'Instagram account ID'), token, query: { fields: 'id,username' }, operation: 'get_instagram_account' });
     if (!data.id) throw new InstagramGraphError('Instagram did not return an account ID.', { status: 502, code: 'account_invalid_response' });
     return { id: String(data.id), username: typeof data.username === 'string' ? data.username : '', accountType: 'UNKNOWN' };
   }
@@ -139,5 +165,5 @@ export function createInstagramGraphService({ config, fetchImpl = globalThis.fet
     return request({ method: 'DELETE', path: 'me/permissions', token });
   }
 
-  return { request, getMe, listAssignedAccounts, getAccount, createMediaContainer, containerStatus, publishContainer, publishingLimit, revoke, baseUrl: base };
+  return { request, getMe, listAssignedAccounts, listBusinesses, listBusinessInstagramAccounts, getAccount, createMediaContainer, containerStatus, publishContainer, publishingLimit, revoke, baseUrl: base };
 }

@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { createHmac } from 'node:crypto';
 import fs from 'node:fs';
 import test from 'node:test';
 import { readMetaConfig } from '../config/meta.js';
@@ -6,6 +7,7 @@ import { decryptToken, encryptToken } from '../utils/tokenEncryption.js';
 import { createInstagramAuthorizationUrl, createInstagramOAuthService } from '../services/instagramOAuthService.js';
 import { createInstagramGraphService } from '../services/instagramGraphService.js';
 import { createInstagramConnectionService } from '../services/instagramConnectionService.js';
+import { createInstagramLifecycleService, verifyMetaSignedRequest } from '../services/instagramLifecycleService.js';
 import { publishInstagramPublication, recoverStaleInstagramPublications, validateInstagramImageUrl } from '../services/instagramPublishingService.js';
 
 const key = Buffer.alloc(32, 7).toString('base64');
@@ -18,6 +20,105 @@ test('Meta configuration validates Unified Login and never defaults the Graph ve
   assert.equal(parsed.graphApiVersion, 'v27.0');
   assert.equal(parsed.configId, 'config');
   assert.throws(() => readMetaConfig({ META_INSTAGRAM_ENABLED: 'true', META_APP_ID: 'id', META_APP_SECRET: 'secret', META_GRAPH_API_VERSION: '', META_INSTAGRAM_CONFIG_ID: 'config', META_INSTAGRAM_REDIRECT_URI: config.redirectUri, FRONTEND_URL: config.frontendUrl, META_TOKEN_ENCRYPTION_KEY: key }), /META_GRAPH_API_VERSION/);
+});
+
+function signedRequest(userId, secret = 'app-secret') {
+  const payload = Buffer.from(JSON.stringify({ algorithm: 'HMAC-SHA256', user_id: userId })).toString('base64url');
+  const signature = createHmac('sha256', secret).update(payload).digest('base64url');
+  return `${signature}.${payload}`;
+}
+
+test('Meta lifecycle signed requests are verified with the app secret', async () => {
+  const signed = await signedRequest('meta-user-1');
+  assert.deepEqual(verifyMetaSignedRequest(signed, 'app-secret'), { userId: 'meta-user-1' });
+  assert.throws(() => verifyMetaSignedRequest(signed, 'wrong-secret'), /Invalid Meta signed request/);
+  assert.throws(() => verifyMetaSignedRequest('malformed', 'app-secret'), /Invalid Meta signed request/);
+  assert.throws(() => verifyMetaSignedRequest(`${signed}.extra`, 'app-secret'), /Invalid Meta signed request/);
+});
+
+test('Instagram deauthorization revokes matching local credentials without touching publication history', async () => {
+  let update;
+  const lifecycle = createInstagramLifecycleService({
+    config,
+    connectionModel: { updateMany: async (filter, value) => { update = { filter, value }; return { modifiedCount: 2 }; } },
+    deletionModel: {},
+  });
+  const result = await lifecycle.deauthorize(await signedRequest('meta-user-1'));
+  assert.equal(result.affectedConnections, 2);
+  assert.deepEqual(update.filter, { metaUserId: 'meta-user-1' });
+  assert.equal(update.value.$set.status, 'DISCONNECTED');
+  assert.ok(update.value.$unset.credentials);
+  assert.ok(update.value.$unset.tokenMetadata);
+});
+
+test('Instagram data deletion returns an idempotent confirmation code and status', async () => {
+  let created;
+  let deletionUpdate;
+  const deletionModel = {
+    findOne: () => ({ lean: async () => null }),
+    create: async (value) => { created = value; return value; },
+  };
+  const lifecycle = createInstagramLifecycleService({
+    config,
+    connectionModel: { updateMany: async (_filter, update) => { deletionUpdate = update; return { modifiedCount: 1 }; } },
+    deletionModel,
+    now: () => new Date('2026-12-30T00:00:00Z'),
+  });
+  const result = await lifecycle.requestDeletion(await signedRequest('meta-user-2'));
+  assert.match(result.confirmationCode, /^[a-f0-9]{36}$/);
+  assert.equal(created.status, 'COMPLETED');
+  assert.equal(created.affectedConnections, 1);
+  assert.equal(deletionUpdate.$set.status, 'DISCONNECTED');
+  for (const field of ['credentials', 'tokenMetadata', 'pendingAccounts', 'metaUserId', 'instagramAccountId', 'instagramUsername', 'clientBusinessId', 'grantedPermissions']) assert.ok(deletionUpdate.$unset[field]);
+});
+
+test('duplicate Instagram deletion requests reuse the original confirmation code', async () => {
+  const existing = { confirmationCode: 'b'.repeat(36), status: 'COMPLETED', affectedConnections: 1 };
+  let writes = 0;
+  const lifecycle = createInstagramLifecycleService({
+    config,
+    connectionModel: { updateMany: async () => { writes += 1; return { modifiedCount: 1 }; } },
+    deletionModel: { findOne: () => ({ lean: async () => existing }) },
+  });
+  const result = await lifecycle.requestDeletion(signedRequest('meta-user-duplicate'));
+  assert.deepEqual(result, existing);
+  assert.equal(writes, 0);
+});
+
+test('missing Instagram deletion confirmation codes return no status', async () => {
+  const lifecycle = createInstagramLifecycleService({ config, deletionModel: { findOne: () => ({ select: () => ({ lean: async () => null }) }) } });
+  assert.equal(await lifecycle.status(), null);
+  assert.equal(await lifecycle.status('not-a-confirmation-code'), null);
+});
+
+test('Meta lifecycle callbacks do not affect connections with a different metaUserId', async () => {
+  let filter;
+  const lifecycle = createInstagramLifecycleService({
+    config,
+    connectionModel: { updateMany: async (value) => { filter = value; return { modifiedCount: 0 }; } },
+    deletionModel: {},
+  });
+  await lifecycle.deauthorize(signedRequest('meta-user-a'));
+  assert.deepEqual(filter, { metaUserId: 'meta-user-a' });
+});
+
+test('Instagram lifecycle controller exposes Meta-compatible deletion responses without authentication', async () => {
+  let body;
+  const controller = (await import('../controllers/instagramController.js')).createInstagramController({
+    config,
+    connectionService: { start: async () => ({}) },
+    lifecycleService: {
+      deauthorize: async () => ({ affectedConnections: 1 }),
+      requestDeletion: async () => ({ confirmationCode: 'a'.repeat(36), status: 'COMPLETED' }),
+      status: async () => ({ confirmationCode: 'a'.repeat(36), status: 'COMPLETED', requestedAt: new Date(), completedAt: new Date() }),
+    },
+  });
+  const responseFor = () => ({ status: () => ({ json: (value) => { body = value; } }), json: (value) => { body = value; } });
+  await controller.dataDeletion({ body: { signed_request: 'verified-by-mock' } }, responseFor());
+  assert.equal(body.confirmation_code, 'a'.repeat(36));
+  assert.match(body.url, /\/api\/instagram\/data-deletion\/status\?code=/);
+  await controller.dataDeletionStatus({ query: { code: 'a'.repeat(36) } }, responseFor());
+  assert.equal(body.status, 'completed');
 });
 
 test('Unified Login authorization URL uses config_id and no legacy Instagram OAuth host', () => {
@@ -73,10 +174,83 @@ test('Unified Login Graph calls use supported identity fields without account_ty
   const accounts = await graph.listAssignedAccounts('token-value');
   assert.deepEqual(accounts[0], { id: 'ig-1', username: 'testusert01', accountType: 'UNKNOWN' });
   assert.match(calls[0].url, /^https:\/\/graph\.facebook\.com\/v27\.0\/me\/assigned_instagram_accounts/);
-  assert.equal(new URL(calls[0].url).searchParams.get('fields'), 'id,username');
+  assert.equal(new URL(calls[0].url).search, '');
   assert.equal(calls[0].url.includes('account_type'), false);
   assert.equal(calls[0].options.headers.Authorization, 'Bearer token-value');
   assert.equal(calls[0].url.includes('instagram.com'), false);
+});
+
+test('Instagram discovery falls back to authorized Business portfolio assets without accepting client-supplied IDs', async () => {
+  let created;
+  const service = createInstagramConnectionService({
+    config,
+    oauthService: { claim: async () => ({ workspace: 'workspace-id', initiatedBy: 'user-id' }), exchangeCode: async () => ({ accessToken: 'token-value', tokenType: 'Bearer', raw: {} }) },
+    graphService: {
+      listAssignedAccounts: async () => [],
+      listBusinesses: async () => [{ id: 'business-1' }],
+      listBusinessInstagramAccounts: async (_token, businessId) => businessId === 'business-1' ? [{ id: 'ig-authorized', username: 'authorized' }] : [{ id: 'ig-unexpected', username: 'unexpected' }],
+      getAccount: async (_token, accountId) => ({ id: accountId, username: 'authorized' }),
+      getMe: async () => ({ id: 'meta-user', client_business_id: 'business-1' }),
+    },
+    connectionModel: {
+      findOne: () => ({ select: () => ({ lean: async () => null }) }),
+      create: async (value) => { created = value; return { ...value, _id: 'connection-id' }; },
+    },
+  });
+  const result = await service.callback({ state: 'state', browser: 'browser', code: 'code' });
+  assert.equal(result.result, 'connected');
+  assert.equal(created.instagramAccountId, 'ig-authorized');
+  assert.notEqual(created.instagramAccountId, 'ig-unexpected');
+  assert.equal(created.workspace, 'workspace-id');
+  assert.equal(created.metaUserId, 'meta-user');
+});
+
+test('Instagram account selection preserves metaUserId from the initial OAuth connection', async () => {
+  let update;
+  const pending = {
+    _id: 'connection-id', workspace: 'workspace-id', status: 'PENDING_SELECTION', metaUserId: 'meta-user-select',
+    pendingAccounts: [{ id: 'ig-1', username: 'pending' }],
+    credentials: { accessToken: encryptToken('token-value', config.encryptionKey, 'instagram:workspace-id:connection-id:access') },
+  };
+  const service = createInstagramConnectionService({
+    config,
+    connectionModel: {
+      findOne: () => ({ select: () => ({ lean: async () => pending }) }),
+      findOneAndUpdate: (_filter, value) => { update = value; return { lean: async () => ({ ...pending, ...value.$set }) }; },
+    },
+    oauthService: {},
+    graphService: { getAccount: async () => ({ id: 'ig-1', username: 'selected', accountType: 'UNKNOWN' }) },
+  });
+  const result = await service.select({ workspace: 'workspace-id', userId: 'user-id', connectionId: 'connection-id', accountId: 'ig-1' });
+  assert.equal(result.status, 'CONNECTED');
+  assert.equal(result.metaUserId, undefined);
+  assert.equal(update.$set.metaUserId, 'meta-user-select');
+});
+
+test('Instagram discovery reports account_unavailable when user and Business portfolio edges are empty', async () => {
+  const service = createInstagramConnectionService({
+    config,
+    oauthService: { claim: async () => ({ workspace: 'workspace-id', initiatedBy: 'user-id' }), exchangeCode: async () => ({ accessToken: 'token-value', raw: {} }) },
+    graphService: { listAssignedAccounts: async () => [], listBusinesses: async () => [], listBusinessInstagramAccounts: async () => [] },
+    connectionModel: {},
+  });
+  const result = await service.callback({ state: 'state', browser: 'browser', code: 'code' });
+  assert.deepEqual(result, { result: 'account_unavailable', consumed: true });
+});
+
+test('Instagram discovery turns a Business portfolio permission error into a sanitized authorization failure', async () => {
+  const error = Object.assign(new Error('Permission denied for business assets'), { code: 'instagram_provider_error', providerCode: '200', httpStatus: 403, safeMessage: 'Permission denied for business assets' });
+  let logged;
+  const service = createInstagramConnectionService({
+    config,
+    logger: { warn: (message, details) => { logged = { message, details }; }, info: () => {} },
+    oauthService: { claim: async () => ({ workspace: 'workspace-id', initiatedBy: 'user-id' }), exchangeCode: async () => ({ accessToken: 'token-value', raw: {} }) },
+    graphService: { listAssignedAccounts: async () => [], listBusinesses: async () => { throw error; }, listBusinessInstagramAccounts: async () => [] },
+    connectionModel: {},
+  });
+  const result = await service.callback({ state: 'state', browser: 'browser', code: 'code' });
+  assert.equal(result.result, 'authorization_failed');
+  assert.equal(logged, undefined);
 });
 
 test('Unified Login account verification accepts an identity response without account_type', async () => {

@@ -16,6 +16,9 @@ const schema = new mongoose.Schema({
   workspace: { type: mongoose.Schema.Types.ObjectId, ref: 'Business', required: true, index: true },
   connectedBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true },
   instagramAccountId: { type: String, default: '' },
+  // Meta's signed lifecycle callbacks identify the app user separately from
+  // the selected professional Instagram account.
+  metaUserId: { type: String, default: '', index: true },
   instagramUsername: { type: String, default: '' },
   accountType: { type: String, default: 'UNKNOWN' },
   credentials: { type: credentialsSchema, select: false },

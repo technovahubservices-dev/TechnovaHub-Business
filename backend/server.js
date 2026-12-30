@@ -60,6 +60,7 @@ import createInstagramRoutes from './routes/instagramRoutes.js';
 import InstagramConnection from './models/InstagramConnection.js';
 import InstagramOAuthState from './models/InstagramOAuthState.js';
 import InstagramPublication from './models/InstagramPublication.js';
+import InstagramDataDeletionRequest from './models/InstagramDataDeletionRequest.js';
 import GoogleDriveMedia from './models/GoogleDriveMedia.js';
 import AIGenerationUsage from './models/AIGenerationUsage.js';
 
@@ -127,7 +128,7 @@ async function initializeDatabaseWithRetry({ mongoUri, googleConfig, mcpOAuthCon
     await connectDatabase(mongoUri);
     await ensureGooglePostGenerationIndexes();
     await Promise.all([User.init(), Business.init(), SeoAuditSchedule.init()]);
-    await Promise.all([InstagramConnection.init(), InstagramOAuthState.init(), InstagramPublication.init()]);
+    await Promise.all([InstagramConnection.init(), InstagramOAuthState.init(), InstagramPublication.init(), InstagramDataDeletionRequest.init()]);
     if (googleConfig) {
       await GoogleConnection.createCollection();
       await GoogleConnection.createIndexes();

@@ -24,6 +24,9 @@ export default function createInstagramRoutes(jwtConfig, metaConfig, googleConfi
 
   router.use((_req, res, next) => { res.set({ 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer' }); next(); });
   router.get('/oauth/callback', oauthLimiter, cookieParser(), controller.callback || controller.disabled);
+  router.post('/deauthorize', controller.deauthorize || controller.disabled);
+  router.post('/data-deletion', controller.dataDeletion || controller.disabled);
+  router.get('/data-deletion/status', controller.dataDeletionStatus || controller.disabled);
   router.get('/status', ...workspace, controller.status || controller.disabled);
   router.post('/oauth/start', ...workspace, oauthLimiter, controller.start || controller.disabled);
   router.get('/account', ...workspace, controller.account || controller.disabled);
