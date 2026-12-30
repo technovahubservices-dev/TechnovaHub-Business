@@ -227,6 +227,100 @@ test('Instagram account selection preserves metaUserId from the initial OAuth co
   assert.equal(update.$set.metaUserId, 'meta-user-select');
 });
 
+test('Instagram account selection loads both returned accounts and accepts the second account', async () => {
+  let selectFields;
+  let updateFilter;
+  const pending = {
+    _id: 'connection-id', workspace: 'workspace-id', connectedBy: 'user-id', status: 'PENDING_SELECTION',
+    pendingAccounts: [
+      { id: '17841415324549366', username: 'testusert01' },
+      { id: '17841480523243864', username: 'technovahub_official' },
+    ],
+    credentials: { accessToken: encryptToken('token-value', config.encryptionKey, 'instagram:workspace-id:connection-id:access') },
+  };
+  const service = createInstagramConnectionService({
+    config,
+    connectionModel: {
+      findOne: (filter) => ({
+        select: (fields) => { selectFields = { filter, fields }; return { lean: async () => pending }; },
+      }),
+      findOneAndUpdate: (filter, value) => { updateFilter = filter; return { lean: async () => ({ ...pending, ...value.$set }) }; },
+    },
+    oauthService: {},
+    graphService: { getAccount: async (_token, accountId) => ({ id: accountId, username: 'technovahub_official', accountType: 'UNKNOWN' }) },
+  });
+  const result = await service.select({ workspace: 'workspace-id', userId: 'user-id', connectionId: 'connection-id', accountId: '17841480523243864' });
+  assert.equal(result.instagramAccountId, '17841480523243864');
+  assert.match(selectFields.fields, /\+pendingAccounts/);
+  assert.equal(selectFields.filter.connectedBy, 'user-id');
+  assert.equal(updateFilter.connectedBy, 'user-id');
+});
+
+test('Instagram account selection rejects a pending authorization from another workspace or user', async () => {
+  let graphCalls = 0;
+  let lookup;
+  const service = createInstagramConnectionService({
+    config,
+    connectionModel: {
+      findOne: (filter) => { lookup = filter; return { select: () => ({ lean: async () => null }) }; },
+    },
+    oauthService: {},
+    graphService: { getAccount: async () => { graphCalls += 1; return { id: 'ig-1' }; } },
+  });
+  assert.equal(await service.select({ workspace: 'workspace-b', userId: 'user-b', connectionId: 'connection-a', accountId: 'ig-1' }), null);
+  assert.equal(lookup.workspace, 'workspace-b');
+  assert.equal(lookup.connectedBy, 'user-b');
+  assert.equal(graphCalls, 0);
+});
+
+test('A new multi-account OAuth attempt refreshes the initiating user pending authorization', async () => {
+  let update;
+  const pending = { _id: 'pending-id', status: 'PENDING_SELECTION' };
+  const service = createInstagramConnectionService({
+    config,
+    oauthService: { claim: async () => ({ workspace: 'workspace-id', initiatedBy: 'user-id' }), exchangeCode: async () => ({ accessToken: 'token-value', tokenType: 'Bearer', raw: {} }) },
+    graphService: {
+      listAssignedAccounts: async () => [{ id: 'ig-1', username: 'first' }, { id: 'ig-2', username: 'second' }],
+      getMe: async () => ({ id: 'meta-user' }),
+    },
+    connectionModel: {
+      findOne: (filter) => {
+        assert.deepEqual(filter, { workspace: 'workspace-id', connectedBy: 'user-id', status: 'PENDING_SELECTION' });
+        return { select: () => ({ lean: async () => pending }) };
+      },
+      findOneAndUpdate: (filter, value) => { update = { filter, value }; return { select: () => ({ lean: async () => ({ ...pending, ...value.$set }) }) }; },
+      updateMany: async () => ({ modifiedCount: 0 }),
+    },
+  });
+  const result = await service.callback({ state: 'state', browser: 'browser', code: 'code' });
+  assert.equal(result.result, 'select_account');
+  assert.equal(update.filter._id, 'pending-id');
+  assert.deepEqual(update.value.$set.pendingAccounts.map((item) => item.id), ['ig-1', 'ig-2']);
+});
+
+test('A disconnected connection is not reused as stale pending selection during reconnect', async () => {
+  let findCalls = 0;
+  let disconnected;
+  let created;
+  const old = { _id: 'old-id', workspace: 'workspace-id', status: 'DISCONNECTED', credentials: null };
+  const service = createInstagramConnectionService({
+    config,
+    oauthService: { claim: async () => ({ workspace: 'workspace-id', initiatedBy: 'user-id' }), exchangeCode: async () => ({ accessToken: 'token-value', tokenType: 'Bearer', raw: {} }) },
+    graphService: { listAssignedAccounts: async () => [{ id: 'ig-1' }, { id: 'ig-2' }], getMe: async () => ({ id: 'meta-user' }) },
+    connectionModel: {
+      findOne: () => ({ select: () => ({ lean: async () => findCalls++ === 0 ? old : null }) }),
+      updateOne: async (filter, value) => { disconnected = { filter, value }; },
+      create: async (value) => { created = value; return { ...value, _id: 'new-id' }; },
+    },
+  });
+  assert.equal(await service.disconnect({ workspace: 'workspace-id', connectionId: 'old-id' }), true);
+  const result = await service.callback({ state: 'state', browser: 'browser', code: 'code' });
+  assert.equal(result.result, 'select_account');
+  assert.equal(disconnected.filter._id, 'old-id');
+  assert.equal(created.workspace, 'workspace-id');
+  assert.equal(created.status, 'PENDING_SELECTION');
+});
+
 test('Instagram discovery reports account_unavailable when user and Business portfolio edges are empty', async () => {
   const service = createInstagramConnectionService({
     config,

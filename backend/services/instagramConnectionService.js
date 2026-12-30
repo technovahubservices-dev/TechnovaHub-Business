@@ -35,7 +35,9 @@ export function createInstagramConnectionService({ config, connectionModel = Ins
 
   async function saveConnection({ workspace, connectedBy, token, tokenType, expiresAt, clientBusinessId, metaUserId, grantedPermissions, account, accounts }) {
     const selected = account ? normalizeAccounts([account])[0] : null;
-    const existing = selected ? await connectionModel.findOne({ workspace, instagramAccountId: selected.id }).select('+credentials').lean() : null;
+    const existing = selected
+      ? await connectionModel.findOne({ workspace, instagramAccountId: selected.id }).select('+credentials').lean()
+      : await connectionModel.findOne({ workspace, connectedBy, status: 'PENDING_SELECTION' }).select('+credentials').lean();
     const id = existing?._id || new mongoose.Types.ObjectId();
     const encrypted = encryptToken(token, config.encryptionKey, tokenContext(workspace, id));
     const accountType = selected?.accountType && selected.accountType !== 'UNKNOWN'
@@ -53,8 +55,24 @@ export function createInstagramConnectionService({ config, connectionModel = Ins
       ...(metaUserId ? { metaUserId: String(metaUserId) } : {}),
       ...(selected ? { disconnectedAt: null } : {}),
     };
-    if (existing) return connectionModel.findOneAndUpdate({ _id: id, workspace }, { $set: update }, { new: true }).select('+credentials').lean();
-    return connectionModel.create({ _id: id, ...update });
+    if (existing) {
+      const result = await connectionModel.findOneAndUpdate({ _id: id, workspace }, { $set: update }, { new: true }).select('+credentials').lean();
+      if (typeof connectionModel.updateMany === 'function') {
+        await connectionModel.updateMany(
+          { workspace, connectedBy, status: 'PENDING_SELECTION', _id: { $ne: id } },
+          { $set: { status: 'DISCONNECTED', disconnectedAt: new Date() }, $unset: { credentials: 1, tokenMetadata: 1, pendingAccounts: 1 } },
+        );
+      }
+      return result;
+    }
+    const result = await connectionModel.create({ _id: id, ...update });
+    if (typeof connectionModel.updateMany === 'function') {
+      await connectionModel.updateMany(
+        { workspace, connectedBy, status: 'PENDING_SELECTION', _id: { $ne: id } },
+        { $set: { status: 'DISCONNECTED', disconnectedAt: new Date() }, $unset: { credentials: 1, tokenMetadata: 1, pendingAccounts: 1 } },
+      );
+    }
+    return result;
   }
 
   async function callback({ state, browser, code, error }) {
@@ -128,23 +146,32 @@ export function createInstagramConnectionService({ config, connectionModel = Ins
     }
   }
 
-  async function status(workspace) {
-    const connections = await connectionModel.find({ workspace, status: { $ne: 'DISCONNECTED' } }).select('+pendingAccounts').sort({ updatedAt: -1 }).lean();
+  async function status(workspace, userId) {
+    const filter = userId
+      ? { workspace, $or: [{ status: { $nin: ['DISCONNECTED', 'PENDING_SELECTION'] } }, { status: 'PENDING_SELECTION', connectedBy: userId }] }
+      : { workspace, status: { $ne: 'DISCONNECTED' } };
+    const connections = await connectionModel.find(filter).select('+pendingAccounts').sort({ updatedAt: -1 }).lean();
     return { enabled: true, connected: connections.some((item) => item.status === 'CONNECTED'), connections: connections.map(publicConnection) };
   }
 
-  async function accounts(workspace, connectionId) {
-    const connection = await connectionModel.findOne({ _id: connectionId, workspace, status: 'PENDING_SELECTION' }).select('+pendingAccounts').lean();
+  async function accounts(workspace, connectionId, userId) {
+    const connection = await connectionModel.findOne({ _id: connectionId, workspace, status: 'PENDING_SELECTION', ...(userId ? { connectedBy: userId } : {}) }).select('+pendingAccounts').lean();
     return connection ? { connectionId: String(connection._id), accounts: normalizeAccounts(connection.pendingAccounts) } : null;
   }
 
   async function select({ workspace, userId, connectionId, accountId }) {
-    const connection = await connectionModel.findOne({ _id: connectionId, workspace, status: 'PENDING_SELECTION' }).select('+credentials').lean();
+    const connection = await connectionModel.findOne({ _id: connectionId, workspace, status: 'PENDING_SELECTION', connectedBy: userId }).select('+credentials +pendingAccounts').lean();
     const selected = normalizeAccounts(connection?.pendingAccounts).find((item) => item.id === String(accountId));
     if (!connection || !selected?.id || !connection.credentials?.accessToken) return null;
     const token = decryptToken(connection.credentials.accessToken, config.encryptionKey, tokenContext(workspace, connection._id));
     const verified = await graphService.getAccount(token, selected.id);
-    const updated = await connectionModel.findOneAndUpdate({ _id: connection._id, workspace, status: 'PENDING_SELECTION' }, { $set: { connectedBy: userId, instagramAccountId: verified.id, instagramUsername: verified.username, accountType: verified.accountType, status: 'CONNECTED', connectedAt: new Date(), lastVerifiedAt: new Date(), pendingAccounts: [], ...(connection.metaUserId ? { metaUserId: connection.metaUserId } : {}) } }, { new: true }).lean();
+    const updated = await connectionModel.findOneAndUpdate({ _id: connection._id, workspace, connectedBy: userId, status: 'PENDING_SELECTION' }, { $set: { connectedBy: userId, instagramAccountId: verified.id, instagramUsername: verified.username, accountType: verified.accountType, status: 'CONNECTED', connectedAt: new Date(), lastVerifiedAt: new Date(), pendingAccounts: [], ...(connection.metaUserId ? { metaUserId: connection.metaUserId } : {}) } }, { new: true }).lean();
+    if (updated && typeof connectionModel.updateMany === 'function') {
+      await connectionModel.updateMany(
+        { workspace, connectedBy: userId, status: 'PENDING_SELECTION', _id: { $ne: connection._id } },
+        { $set: { status: 'DISCONNECTED', disconnectedAt: new Date() }, $unset: { credentials: 1, tokenMetadata: 1, pendingAccounts: 1 } },
+      );
+    }
     return publicConnection(updated);
   }
 

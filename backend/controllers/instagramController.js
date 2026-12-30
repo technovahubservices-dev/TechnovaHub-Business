@@ -92,13 +92,13 @@ export function createInstagramController({ config, connectionService, driveMedi
   }
 
   async function status(req, res) {
-    try { return res.json(await connectionService.status(workspaceId(req))); }
+    try { return res.json(await connectionService.status(workspaceId(req), req.user._id)); }
     catch (error) { return resultError(res, error, 'Unable to load Instagram connection status.'); }
   }
 
   async function account(req, res) {
     try {
-      const statusValue = await connectionService.status(workspaceId(req));
+      const statusValue = await connectionService.status(workspaceId(req), req.user._id);
       const connection = statusValue.connections.find((item) => item.status === 'CONNECTED' && (!req.query.connectionId || item.connectionId === String(req.query.connectionId)));
       if (!connection) return res.status(404).json({ error: 'No connected Instagram account was found.', code: 'instagram_account_missing' });
       const verified = await connectionService.verify({ workspace: workspaceId(req), connectionId: connection.connectionId });
@@ -108,7 +108,7 @@ export function createInstagramController({ config, connectionService, driveMedi
 
   async function pendingAccounts(req, res) {
     try {
-      const value = await connectionService.accounts(workspaceId(req), req.query.connectionId);
+      const value = await connectionService.accounts(workspaceId(req), req.query.connectionId, req.user._id);
       return value ? res.json(value) : res.status(404).json({ error: 'Instagram account selection is no longer available.', code: 'instagram_selection_missing' });
     } catch (error) { return resultError(res, error, 'Unable to load Instagram accounts.'); }
   }
