@@ -565,6 +565,7 @@ export function createGooglePostGenerationService({ gemini, businessContextLoade
       requireWeeklyQuota();
       const timezone = settings.timezone;
       const drafts = [];
+      const skippedSlots = [];
       const slotsByWeek = new Map();
       for (const slot of weeklyGenerationSlots(settings, now, leadTimeMs)) {
         const weekKey = automaticWeeklyWeekKey({ scheduledAt: slot.scheduledAt, timezone });
@@ -573,7 +574,10 @@ export function createGooglePostGenerationService({ gemini, businessContextLoade
       for (const { scheduledAt } of slotsByWeek.values()) {
         const scope = { workspace, googleConnection, accountId, locationId, scheduledAt, topicType: 'STANDARD' };
         const existing = await ContentDraft.findOne(scope).lean();
-        if (existing) continue;
+        if (existing) {
+          skippedSlots.push({ scheduledAt, reasonCode: 'existing_draft', draftId: String(existing._id) });
+          continue;
+        }
         const slotKey = generationSlotKey(scope);
         const weekKey = automaticWeeklyWeekKey({ scheduledAt, timezone });
         const allSlots = weeklyGenerationSlots(settings, now, leadTimeMs, { dueOnly: false });
@@ -583,10 +587,14 @@ export function createGooglePostGenerationService({ gemini, businessContextLoade
         try {
           drafts.push(await generate({ workspace, googleConnection, accountId, locationId, scheduledAt, timezone, category, userId, slotKey, automaticWeekly: true, weeklyWeekKey: weekKey }));
         } catch (error) {
-          if (error?.code === 'weekly_generation_already_consumed') continue;
+          if (error?.code === 'weekly_generation_already_consumed') {
+            skippedSlots.push({ scheduledAt, generationSlotKey: slotKey, reasonCode: error.code });
+            continue;
+          }
           throw error;
         }
       }
+      Object.defineProperty(drafts, 'skippedSlots', { value: skippedSlots, enumerable: false });
       return drafts;
     },
   };

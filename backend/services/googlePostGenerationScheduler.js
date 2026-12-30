@@ -229,9 +229,11 @@ export async function runWeeklyGooglePostGeneration({ gemini, redis, logger = co
     const token = `${process.pid}:${workspace}:generation`;
     const lockKey = `technovahub:google-post-generation:${workspace}`;
     if (!await acquireRecoveryLock(redis, lockKey, token, 10 * 60 * 1000)) continue;
+    let dueSlotCount = 0;
     try {
       logger.info?.('Google Post generation stage started', { workspace, mode: settings.postMode, scheduledTimezone: settings.timezone });
       const dueSlots = weeklyGenerationSlots(settings, runAt, generationLeadTimeMs);
+      dueSlotCount = dueSlots.length;
       logger.info?.('Google Post generation slots evaluated', {
         workspace,
         now: runAt.toISOString(),
@@ -243,6 +245,7 @@ export async function runWeeklyGooglePostGeneration({ gemini, redis, logger = co
         nextDueGenerationAt: dueSlots[0]?.generationAt?.toISOString(),
       });
       const generatedDrafts = await service.weekly({ workspace: settings.workspace, googleConnection: settings.googleConnection, accountId: settings.accountId, locationId: settings.locationId, settings, userId: connection.user, now: runAt, leadTimeMs: generationLeadTimeMs });
+      const skippedSlots = Array.isArray(generatedDrafts.skippedSlots) ? generatedDrafts.skippedSlots : [];
       // Keep one draft per persisted slot even if a provider or recovered run
       // returns the same slot more than once in a single batch.
       const seenSlots = new Set();
@@ -281,8 +284,9 @@ export async function runWeeklyGooglePostGeneration({ gemini, redis, logger = co
       }
       const operations = settings.postMode === 'AUTOMATIC' && typeof operationModel.find === 'function' ? await operationModel.find({ workspace: settings.workspace, googleConnection: settings.googleConnection, accountId: settings.accountId, locationId: settings.locationId, status: { $in: ['SCHEDULED', 'QUEUED'] } }).sort({ scheduledAt: 1 }).limit(1).lean() : [];
       const scheduleStatus = calculateGooglePostScheduleStatus(settings, new Date(), 24 * 60 * 60 * 1000, operations[0]?.scheduledAt ?? null);
-      const result = { workspace, generated: drafts.length, scheduled: scheduled.filter((item) => item.queued).length, deduplicated: scheduled.filter((item) => item.deduplicated).length, mode: settings.postMode, status: drafts.length || scheduled.length ? 'COMPLETED' : 'NO_DUE_SLOTS' };
-      const executionStatus = { lastResult: result.status === 'COMPLETED' ? 'SUCCESS' : 'NO_DUE_SLOTS', lastError: null, generatedCount: drafts.length, ...scheduleStatus };
+      const skippedReason = skippedSlots[0]?.reasonCode ?? null;
+      const result = { workspace, generated: drafts.length, scheduled: scheduled.filter((item) => item.queued).length, deduplicated: scheduled.filter((item) => item.deduplicated).length, dueSlotCount, skipped: skippedSlots.length, skippedSlots, mode: settings.postMode, status: drafts.length || scheduled.length ? 'COMPLETED' : skippedSlots.length ? 'SKIPPED' : 'NO_DUE_SLOTS', ...(skippedReason ? { reasonCode: skippedReason } : {}) };
+      const executionStatus = { lastResult: result.status === 'COMPLETED' ? 'SUCCESS' : result.status, lastError: skippedReason, generatedCount: drafts.length, ...scheduleStatus };
       if (result.status === 'COMPLETED') executionStatus.lastSuccessAt = runAt;
       await writeStatus(executionStatus);
       logger.info?.('Google Post weekly generation completed', result);
@@ -290,7 +294,7 @@ export async function runWeeklyGooglePostGeneration({ gemini, redis, logger = co
     } catch (error) {
       logger.warn?.('Google Post weekly generation failed', { workspace, errorName: error?.name, code: error?.code ?? 'weekly_generation_failed', errorMessage: String(error?.message ?? 'weekly generation failed').slice(0, 200) });
       await writeStatus({ lastResult: 'FAILED', lastError: error?.code ?? 'weekly_generation_failed' });
-      results.push({ workspace, generated: 0, status: 'FAILED', reasonCode: error?.code ?? 'weekly_generation_failed' });
+      results.push({ workspace, generated: 0, scheduled: 0, dueSlotCount, status: 'FAILED', reasonCode: error?.code ?? 'weekly_generation_failed' });
     } finally { await releaseRecoveryLock(redis, lockKey, token).catch(() => {}); }
   }
     if (settingsRows.length < pageSize) break;

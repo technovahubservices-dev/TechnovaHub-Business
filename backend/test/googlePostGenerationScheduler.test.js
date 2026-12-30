@@ -114,6 +114,44 @@ test('NO_DUE_SLOTS replaces a previous SUCCESS and persists as a valid status', 
   assert.notEqual(updates.at(-1).update.$set.generationStatus.lastResult, 'SUCCESS');
 });
 
+test('a due slot blocked by the duplicate guard is reported as SKIPPED, not NO_DUE_SLOTS', async () => {
+  const updates = [];
+  const settings = { workspace: 'workspace-duplicate-slot', googleConnection: 'connection-duplicate-slot', accountId: 'account-duplicate-slot', locationId: 'location-duplicate-slot', postMode: 'SUGGESTIONS_ONLY', timezone: 'UTC', preferredPostingDays: [1], preferredPostingTimes: ['10:00'], generationLeadTimeMinutes: 60 };
+  const skipped = [];
+  Object.defineProperty(skipped, 'skippedSlots', { value: [{ generationSlotKey: 'slot-duplicate', reasonCode: 'existing_draft' }], enumerable: false });
+  const result = await runWeeklyGooglePostGeneration({
+    now: new Date('2027-01-04T09:30:00.000Z'),
+    settingsModel: { find: () => ({ sort: () => ({ limit: () => ({ lean: async () => [settings] }) }) }), updateOne: async (_filter, update) => { updates.push(update); } },
+    connectionModel: { findOne: () => ({ select: () => ({ lean: async () => ({ _id: settings.googleConnection, user: 'user-duplicate-slot' }) }) }) },
+    linkModel: { findOne: () => ({ select: () => ({ lean: async () => ({ _id: 'link-duplicate-slot' }) }) }) },
+    generationService: { weekly: async () => skipped },
+    redis: { set: async () => 'OK', eval: async () => 1 },
+  });
+  assert.equal(result[0].dueSlotCount, 1);
+  assert.equal(result[0].status, 'SKIPPED');
+  assert.equal(result[0].reasonCode, 'existing_draft');
+  assert.equal(updates.at(-1).$set.generationStatus.lastResult, 'SKIPPED');
+  assert.equal(updates.at(-1).$set.generationStatus.lastError, 'existing_draft');
+});
+
+test('a due slot blocked by weekly quota is reported as FAILED with its retryable reason', async () => {
+  const updates = [];
+  const settings = { workspace: 'workspace-quota-slot', googleConnection: 'connection-quota-slot', accountId: 'account-quota-slot', locationId: 'location-quota-slot', postMode: 'SUGGESTIONS_ONLY', timezone: 'UTC', preferredPostingDays: [1], preferredPostingTimes: ['10:00'], generationLeadTimeMinutes: 60 };
+  const result = await runWeeklyGooglePostGeneration({
+    now: new Date('2027-01-04T09:30:00.000Z'),
+    settingsModel: { find: () => ({ sort: () => ({ limit: () => ({ lean: async () => [settings] }) }) }), updateOne: async (_filter, update) => { updates.push(update); } },
+    connectionModel: { findOne: () => ({ select: () => ({ lean: async () => ({ _id: settings.googleConnection, user: 'user-quota-slot' }) }) }) },
+    linkModel: { findOne: () => ({ select: () => ({ lean: async () => ({ _id: 'link-quota-slot' }) }) }) },
+    generationService: { weekly: async () => { throw Object.assign(new Error('weekly quota unavailable'), { code: 'weekly_quota_unavailable' }); } },
+    redis: { set: async () => 'OK', eval: async () => 1 },
+  });
+  assert.equal(result[0].dueSlotCount, 1);
+  assert.equal(result[0].status, 'FAILED');
+  assert.equal(result[0].reasonCode, 'weekly_quota_unavailable');
+  assert.equal(updates.at(-1).$set.generationStatus.lastResult, 'FAILED');
+  assert.equal(updates.at(-1).$set.generationStatus.lastError, 'weekly_quota_unavailable');
+});
+
 test('scheduler logs structured status persistence failures without sensitive data', async () => {
   const logs = [];
   const settings = { workspace: 'workspace-status-error', googleConnection: 'connection-status-error', accountId: 'account-status-error', locationId: 'location-status-error', postMode: 'SUGGESTIONS_ONLY', timezone: 'UTC' };
@@ -514,4 +552,23 @@ test('December 15 13:05 Asia/Kolkata is due before publication and is not a NO_D
   assert.equal(slots.length, 1);
   assert.equal(slots[0].scheduledAt.toISOString(), '2026-12-15T07:35:00.000Z');
   assert.equal(slots[0].generationAt.toISOString(), '2026-12-14T07:35:00.000Z');
+});
+
+test('Dec 30 2026 at 14:52 Asia/Kolkata returns the 14:57 slot with a 15-minute lead', async () => {
+  const { weeklyGenerationSlots } = await import('../services/googlePostGenerationService.js');
+  const settings = {
+    postingFrequency: 'WEEKLY',
+    preferredPostingDays: [3],
+    preferredPostingTimes: ['14:57'],
+    timezone: 'Asia/Kolkata',
+    generationLeadTimeMinutes: 15,
+  };
+  const now = new Date('2026-12-30T09:22:00.000Z');
+  const slots = weeklyGenerationSlots(settings, now);
+  assert.equal(new Intl.DateTimeFormat('en-IN', { timeZone: 'Asia/Kolkata', weekday: 'short' }).format(now), 'Wed');
+  assert.equal(slots.length, 1);
+  assert.equal(slots[0].scheduledAt.toISOString(), '2026-12-30T09:27:00.000Z');
+  assert.equal(slots[0].generationAt.toISOString(), '2026-12-30T09:12:00.000Z');
+  assert.equal(slots[0].generationAt <= now, true);
+  assert.equal(slots[0].scheduledAt > now, true);
 });
