@@ -16,7 +16,7 @@ export const navigation = [
     { label: 'Calendar', to: '/calendar', icon: CalendarDays },
     { label: 'Services', to: '/catalog', icon: Wrench },
   ] },
-  { group: 'Preferences', items: [{ label: 'Settings', to: '/settings', icon: Settings }] },
+  { group: 'Preferences', items: [{ label: 'Settings', to: '/settings', icon: Settings }, { label: 'Branding Settings', to: '/settings/branding', icon: Image }] },
   { group: 'Growth', items: [{ label: 'SEO & reports', to: '/seo-reports', icon: BarChart3 }, { label: 'Attributes', to: '/attributes', icon: SlidersHorizontal }] },
   { group: 'Automation', items: [{ label: 'Management center', to: '/management', icon: CheckSquare }, { label: 'Checklist', to: '/checklist', icon: ClipboardCheck }] },
 ];

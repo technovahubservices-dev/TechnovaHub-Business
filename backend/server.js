@@ -223,7 +223,7 @@ async function start() {
   app.use('/api/review-replies', createReviewReplyRoutes(jwtConfig, googleConfig));
   app.use('/api/ai', createAiRoutes(jwtConfig, aiConfig, googleConfig));
   app.use('/api/ai-settings', createAISettingsRoutes(jwtConfig));
-  app.use('/api/google-post-automation', createGooglePostAutomationRoutes(jwtConfig));
+  app.use('/api/google-post-automation', createGooglePostAutomationRoutes(jwtConfig, googleConfig));
   app.use('/api/google-post-generation', createGooglePostGenerationRoutes(jwtConfig, createGeminiService(aiConfig), googleConfig, openAIConfig));
   app.use('/api/google-post-scheduling', createGooglePostSchedulingRoutes(jwtConfig, googleConfig, metaConfig));
   app.use('/api/google-post-one-time-schedules', createGooglePostOneTimeScheduleRoutes(jwtConfig));

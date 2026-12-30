@@ -16,6 +16,11 @@ const schema = new mongoose.Schema({
   preferredPostingDays: { type: [Number], default: [] }, preferredPostingTimes: { type: [String], default: [] },
   generationLeadTimeMinutes: { type: Number, min: 15, max: 1440, default: 1440 },
   timezone: { type: String, default: 'UTC', maxlength: 100 },
+  // Branding is optional. The original logo remains in the workspace-scoped
+  // MediaAsset store; logoUrl is a refreshed signed URL for the UI.
+  logoUrl: { type: String, default: null, maxlength: 2048 },
+  logoAssetId: { type: mongoose.Schema.Types.ObjectId, ref: 'MediaAsset', default: null },
+  businessAddress: { type: String, default: '', trim: true, maxlength: 500 },
   enabledContentCategories: { type: [String], default: [] },
   googleConnection: { type: mongoose.Schema.Types.ObjectId, ref: 'GoogleConnection' },
   accountId: String, locationId: String,

@@ -15,6 +15,9 @@
     "migrate:google-review-indexes": "node scripts/migrateGoogleReviewIndexes.js",
     "migrate:ttl-indexes": "node scripts/migrateTTLExpiresAtIndexes.js",
     "migrate:google-drive-media-indexes": "node scripts/migrateGoogleDriveMediaIndexes.js",
+    "diagnose:google-drive-media-preview": "node scripts/diagnoseGoogleDriveMediaPreview.js",
+    "verify:google-drive-media-access": "node scripts/verifyGoogleDriveMediaFileAccess.js",
+    "migrate:google-drive-media-connections": "node scripts/migrateGoogleDriveMediaConnectionReferences.js",
     "migrate:review-processing-claim-indexes": "node scripts/migrateReviewProcessingClaimIndexes.js",
     "register:mcp-oauth-client": "node scripts/registerMcpOAuthClient.js"
   },

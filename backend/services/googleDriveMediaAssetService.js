@@ -185,6 +185,17 @@ export function createGoogleDriveMediaAssetService({ connectionService, assetMod
     return { stream: streamValue, mimeType: verified.mimeType, size: verified.size };
   }
 
+  async function readBuffer({ assetId, workspaceId }) {
+    const asset = await assetModel.findOne({ _id: assetId, workspace: workspaceId, status: 'ready' }).lean();
+    if (!asset) throw Object.assign(new Error('The branding image is unavailable.'), { code: 'branding_logo_unavailable', status: 404 });
+    const url = tokenFor(asset);
+    const token = String(url).split('/').pop();
+    const result = await stream(token);
+    const chunks = [];
+    for await (const chunk of result.stream) chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+    return { buffer: Buffer.concat(chunks), mimeType: result.mimeType, size: result.size };
+  }
+
   async function remove({ id, workspaceId, userId }) {
     const asset = await assetModel.findOne({ _id: id, workspace: workspaceId, status: 'ready' }).lean();
     if (!asset) return false;
@@ -193,5 +204,5 @@ export function createGoogleDriveMediaAssetService({ connectionService, assetMod
     return true;
   }
 
-  return { upload, uploadForWorkspace, list, stream, remove, verifyToken, tokenFor, verifyAsset, refreshPublicUrl };
+  return { upload, uploadForWorkspace, list, stream, readBuffer, remove, verifyToken, tokenFor, verifyAsset, refreshPublicUrl };
 }

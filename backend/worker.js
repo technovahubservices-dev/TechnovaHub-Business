@@ -43,6 +43,8 @@ import { createMonthlyAnalyticsReportService, MONTHLY_REPORT_JOB } from './servi
 import { googlePerformanceClient } from './services/googlePerformanceClient.js';
 import { enqueuePreviousMonthReports, startMonthlyReportScheduler } from './services/monthlyReportScheduler.js';
 import { createGoogleDriveMediaService } from './services/googleDriveMediaService.js';
+import { createGoogleDriveMediaAssetService } from './services/googleDriveMediaAssetService.js';
+import { createWorkspaceBrandingService } from './services/workspaceBrandingService.js';
 import AIGenerationUsage from './models/AIGenerationUsage.js';
 import GoogleDriveMedia from './models/GoogleDriveMedia.js';
 import { deliverPostPublishedEmailNotification } from './services/postPublishedEmailService.js';
@@ -203,6 +205,9 @@ if (!redis) {
     instagramRecoveryScheduler?.unref?.();
     if (instagramConnection) await recoverStaleInstagramPublications({ enqueue: enqueueInstagramPublication }).catch((error) => console.error('Instagram startup recovery failed', { errorName: error?.name, code: error?.code ?? 'instagram_recovery_failed' }));
     const googleDriveMedia = googleConnection ? createGoogleDriveMediaService({ connectionService: googleConnection }) : null;
+    const brandingLoader = googleConnection
+      ? createWorkspaceBrandingService({ assetService: createGoogleDriveMediaAssetService({ connectionService: googleConnection }) }).loadForGeneration
+      : null;
     if (googleConnection) googleConnection.mediaService = googleDriveMedia;
     const weeklyCrossPublisher = instagramConnection && googleDriveMedia
       ? createGoogleInstagramCrossPublishService({ assetModel: GoogleDriveMedia, assetReadyStatuses: ['AVAILABLE', 'RESERVED'], allowUnknownSize: true, driveMediaService: googleDriveMedia })
@@ -212,7 +217,7 @@ if (!redis) {
     const monthlyReportScheduler = startMonthlyReportScheduler({ run: () => enqueuePreviousMonthReports({ queue }), logger: console });
     console.info('Monthly analytics report scheduler initialized', { intervalMs: Number(process.env.MONTHLY_REPORT_INTERVAL_MS || 60 * 60 * 1000) });
     const recoverAllGooglePostWorkspaces = createGooglePostRecoveryRunner({ googleConnection, redisClient, recover: (options) => recoverStaleGooglePostOperations({ ...options, queue }) });
-    const generationService = createGooglePostGenerationService({ gemini: ai, imageGenerator, driveMediaService: googleDriveMedia, settingsModel: WorkspaceAISettings, usageModel: AIGenerationUsage, generationLimits: openAIConfig, businessContextLoader: createGooglePostProfileContextLoader({ connectionService: googleConnection, profileClient: googleBusinessProfileClient }), keywordContextLoader: createGooglePostKeywordContextLoader({ connectionService: googleConnection, performanceClient: googlePerformanceClient }) });
+    const generationService = createGooglePostGenerationService({ gemini: ai, imageGenerator, driveMediaService: googleDriveMedia, brandingLoader, settingsModel: WorkspaceAISettings, usageModel: AIGenerationUsage, generationLimits: openAIConfig, businessContextLoader: createGooglePostProfileContextLoader({ connectionService: googleConnection, profileClient: googleBusinessProfileClient }), keywordContextLoader: createGooglePostKeywordContextLoader({ connectionService: googleConnection, performanceClient: googlePerformanceClient }) });
     const postGenerationIntervalMs = googlePostSchedulerIntervalMs();
     const postSchedulers = initializeGooglePostSchedulers({
       googleConnection,

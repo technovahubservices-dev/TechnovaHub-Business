@@ -18,6 +18,7 @@ import ReviewsPage from './pages/ReviewsPage';
 import PhotosPage from './pages/PhotosPage';
 import AnalyticsPage from './pages/AnalyticsPage';
 import SettingsPage from './pages/SettingsPage';
+import BrandingSettingsPage from './pages/BrandingSettingsPage';
 import InstagramPage from './pages/InstagramPage';
 import CatalogPage from './pages/CatalogPage';
 import ManagementPage from './pages/ManagementPage';
@@ -84,6 +85,7 @@ export default function App() {
       <Route path="ai-studio" element={<AiStudioPage />} />
       <Route path="calendar" element={<CalendarPage />} />
       <Route path="settings" element={<SettingsPage />} />
+      <Route path="settings/branding" element={<BrandingSettingsPage />} />
       <Route path="catalog" element={<CatalogPage />} />
       <Route path="management" element={<ManagementPage />} />
       <Route path="seo-reports" element={<SeoReportsPage />} />

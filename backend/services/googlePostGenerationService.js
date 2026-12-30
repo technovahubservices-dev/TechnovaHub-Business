@@ -8,6 +8,7 @@ import { assertTimezone, localWallTimeToUtc } from './postTimezone.js';
 import { fetchMonthlyKeywords, previousCompletedMonth, reportPeriod } from './monthlyAnalyticsReportService.js';
 import { googlePerformanceClient } from './googlePerformanceClient.js';
 import { reserveAIGenerationQuota } from './aiGenerationQuotaService.js';
+import { composeBrandedImage } from './brandingImageCompositionService.js';
 import GoogleDriveMedia from '../models/GoogleDriveMedia.js';
 import BusinessCatalogItem from '../models/BusinessCatalogItem.js';
 import { isReusableGeneratedMedia } from './googleDriveMediaService.js';
@@ -165,7 +166,7 @@ const openAIContextValue = (value, max = 400) => {
   try { return JSON.stringify(value).slice(0, max); } catch { return ''; }
 };
 
-export function buildOpenAIImagePrompt({ safetyPrefix, verifiedContext = {}, imageDescription, title, content, topicPlan, topicFamily } = {}) {
+export function buildOpenAIImagePrompt({ safetyPrefix, verifiedContext = {}, imageDescription, title, content, topicPlan, topicFamily, brandingAddress = '' } = {}) {
   const contextItemText = (item) => typeof item === 'string'
     ? item
     : [item?.name, item?.category, item?.description].filter(Boolean).join(': ');
@@ -204,6 +205,7 @@ export function buildOpenAIImagePrompt({ safetyPrefix, verifiedContext = {}, ima
     `Topic-specific visual direction: ${openAIContextText(topicPlan?.label, 180) || 'Keep the visual relevant to the generated post.'}; format: ${openAIContextText(topicPlan?.format, 100) || 'educational post'}.`,
     `Generated post title: ${postTitle || 'Not provided'}`,
     `Generated post content: ${postContent || 'Not provided'}`,
+    brandingAddress ? `A trusted backend will render this exact business address in the final image footer: ${JSON.stringify(openAIContextText(brandingAddress, 500))}. Do not alter, paraphrase, or invent address text.` : 'No business address is configured; do not invent one.',
     `${brandingInstruction} Maintain clean spacing, accessible contrast, and PNG-ready artwork. Treat absent fields as unknown; never fill them with assumptions.`,
   ].join(' ');
   return prompt.slice(0, 4000);
@@ -281,7 +283,7 @@ export function createGooglePostProfileContextLoader({ connectionService, profil
   };
 }
 
-export function createGooglePostGenerationService({ gemini, businessContextLoader, keywordContextLoader, imageGenerator, driveMediaService, mediaModel = GoogleDriveMedia, catalogModel = BusinessCatalogItem, catalogLoader, settingsModel = null, workspacePreferencesLoader, usageModel = null, generationLimits = {}, weeklyModel = GooglePostWeeklyGeneration, semanticSimilarity, contentRegenerationLimit = 2, recentContentLimit = 30, recentContentLoader, logger = console, now = () => new Date() }) {
+export function createGooglePostGenerationService({ gemini, businessContextLoader, keywordContextLoader, imageGenerator, driveMediaService, brandingLoader, mediaModel = GoogleDriveMedia, catalogModel = BusinessCatalogItem, catalogLoader, settingsModel = null, workspacePreferencesLoader, usageModel = null, generationLimits = {}, weeklyModel = GooglePostWeeklyGeneration, semanticSimilarity, contentRegenerationLimit = 2, recentContentLimit = 30, recentContentLoader, logger = console, now = () => new Date() }) {
   const profileCache = new Map();
   const keywordCache = new Map();
   const weeklyQuotaAvailable = () => Boolean(
@@ -337,6 +339,11 @@ export function createGooglePostGenerationService({ gemini, businessContextLoade
       logger.warn?.('Google Post generation workspace preferences unavailable', { workspace: String(workspace), code: error?.code ?? 'workspace_preferences_unavailable' });
       return null;
     }
+  };
+  const loadBranding = async (workspace) => {
+    if (!brandingLoader) return null;
+    try { return await brandingLoader({ workspace }); }
+    catch (error) { logger.warn?.('Google Post branding context unavailable', { workspace: String(workspace), code: error?.code ?? 'branding_unavailable' }); return null; }
   };
   const imagePipelineEnabled = Boolean(imageGenerator?.generate && imageGenerator.configured !== false && driveMediaService?.uploadGeneratedImage);
   const reserveQuota = (workspace, kind, limit) => usageModel && Number.isInteger(Number(limit))
@@ -494,6 +501,7 @@ export function createGooglePostGenerationService({ gemini, businessContextLoade
     const generationKey = slotKey || createHash('sha256').update(`${workspace}:${googleConnection}:${accountId}:${locationId}:${new Date(scheduledAt || now()).toISOString()}:${type}:${category}`).digest('hex');
     let generatedMedia = null;
     if (imagePipelineEnabled && generateImage !== false) {
+      const branding = automaticWeekly ? await loadBranding(workspace) : null;
       const mediaQueryEnabled = mediaModel && typeof mediaModel.findOne === 'function' && (mediaModel !== GoogleDriveMedia || mongoose.connection.readyState === 1);
       const existingMedia = mediaQueryEnabled
         ? await mediaModel.findOne({ workspace, generationKey }).lean()
@@ -513,12 +521,17 @@ export function createGooglePostGenerationService({ gemini, businessContextLoade
         } else {
           await reserveQuota(workspace, 'IMAGE', generationLimits.maxImageGenerationsPerDay);
           const safetyPrefix = 'Create a polished square promotional artwork. Use the visual description only as creative direction. Do not add claims, text, prices, dates, contact details, offers, logos, or trademarks that are not present in the verified context or post. Use professional, clean, modern branding, strong composition, accessible contrast, and no tiny unreadable text.';
-          const imagePrompt = buildOpenAIImagePrompt({ safetyPrefix, verifiedContext, topicPlan, topicFamily: topicPlan.family, imageDescription: result.imageDescription, title: result.title, content: result.content });
+          const imagePrompt = buildOpenAIImagePrompt({ safetyPrefix, verifiedContext, topicPlan, topicFamily: topicPlan.family, imageDescription: result.imageDescription, title: result.title, content: result.content, brandingAddress: branding?.businessAddress });
           try {
             const image = await imageGenerator.generate({ prompt: imagePrompt, workspace, generationKey, ...(automaticWeekly ? { retryLimit: 0 } : {}) });
             const generatedMimeType = image.mimeType || 'image/png';
-            const generatedExtension = image.extension || (generatedMimeType === 'image/jpeg' ? 'jpeg' : generatedMimeType.slice('image/'.length));
-            generatedMedia = await driveMediaService.uploadGeneratedImage({ buffer: image.buffer, mimeType: generatedMimeType, filename: `google-post-${generationKey.slice(0, 16)}.${generatedExtension}`, generationKey, workspaceId: workspace, connectionId: googleConnection, userId, generationMetadata: { model: image.model || imageGenerator.model, category, topicFamily: topicPlan.family, type, topic: topicPlan.topic, imageDescription: result.imageDescription, generatedAt: now() } });
+            const outputFormat = generatedMimeType === 'image/jpeg' ? 'jpeg' : generatedMimeType === 'image/webp' ? 'webp' : 'png';
+            const finalBuffer = branding && (branding.logoBuffer || branding.businessAddress)
+              ? await composeBrandedImage({ backgroundBuffer: image.buffer, logoBuffer: branding.logoBuffer, businessAddress: branding.businessAddress, outputFormat })
+              : image.buffer;
+            const finalMimeType = generatedMimeType;
+            const generatedExtension = image.extension || (finalMimeType === 'image/jpeg' ? 'jpeg' : finalMimeType.slice('image/'.length));
+            generatedMedia = await driveMediaService.uploadGeneratedImage({ buffer: finalBuffer, mimeType: finalMimeType, filename: `google-post-${generationKey.slice(0, 16)}.${generatedExtension}`, generationKey, workspaceId: workspace, connectionId: googleConnection, userId, generationMetadata: { model: image.model || imageGenerator.model, category, topicFamily: topicPlan.family, type, topic: topicPlan.topic, imageDescription: result.imageDescription, branded: Boolean(branding && (branding.logoBuffer || branding.businessAddress)), businessAddressIncluded: Boolean(branding?.businessAddress), generatedAt: now() } });
             if (imageClaim) await completeWeeklyProviderAttempt({ id: imageClaim.record._id, kind: 'IMAGE', value: generatedMedia.media._id, usage: image.usage, cost: image.cost, requestId: image.requestId, model: weeklyModel });
           } catch (error) {
             if (imageClaim) await failWeeklyProviderAttempt({ id: imageClaim.record._id, kind: 'IMAGE', error, uncertain: true, model: weeklyModel }).catch(() => {});
