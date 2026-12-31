@@ -7,6 +7,7 @@ import GoogleLocationLink from '../models/GoogleLocationLink.js';
 import GooglePostWeeklyGeneration from '../models/GooglePostWeeklyGeneration.js';
 import { createGooglePostGenerationService } from '../services/googlePostGenerationService.js';
 import { claimWeeklyProviderAttempt } from '../services/googlePostWeeklyGenerationGuard.js';
+import { isAIQuotaBypassAuthorized, isDevelopmentAIQuotaBypassAuthorized, isProductionAIQuotaTestAuthorized } from '../config/development.js';
 
 const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64');
 const scope = { workspace: 'workspace-quota', googleConnection: 'connection-quota', accountId: 'account-quota', locationId: 'location-quota', userId: 'user-quota' };
@@ -208,6 +209,108 @@ test('successful same-slot image generation is reused without another OpenAI cal
   assert.equal(imageCalls, 1);
   assert.equal(uploadCalls, 1);
   assert.equal(weeklyModel.snapshot().imageState, 'COMPLETED');
+});
+
+test('authorized development AI quota bypass calls both providers once while preserving slot deduplication', async (t) => {
+  const previous = {
+    NODE_ENV: process.env.NODE_ENV,
+    bypass: process.env.TECHNOVAHUB_DEV_AI_QUOTA_BYPASS,
+    workspace: process.env.TECHNOVAHUB_DEV_AI_QUOTA_BYPASS_WORKSPACE_ID,
+    user: process.env.TECHNOVAHUB_DEV_AI_QUOTA_BYPASS_USER_ID,
+  };
+  process.env.NODE_ENV = 'development';
+  process.env.TECHNOVAHUB_DEV_AI_QUOTA_BYPASS = 'true';
+  process.env.TECHNOVAHUB_DEV_AI_QUOTA_BYPASS_WORKSPACE_ID = scope.workspace;
+  process.env.TECHNOVAHUB_DEV_AI_QUOTA_BYPASS_USER_ID = 'owner-quota';
+  t.after(() => {
+    for (const [key, value] of Object.entries({ NODE_ENV: previous.NODE_ENV, TECHNOVAHUB_DEV_AI_QUOTA_BYPASS: previous.bypass, TECHNOVAHUB_DEV_AI_QUOTA_BYPASS_WORKSPACE_ID: previous.workspace, TECHNOVAHUB_DEV_AI_QUOTA_BYPASS_USER_ID: previous.user })) {
+      if (value === undefined) delete process.env[key]; else process.env[key] = value;
+    }
+  });
+
+  const normalWeeklyModel = { findOneAndUpdate: async () => { throw new Error('normal weekly allowance must not be used by the bypass'); } };
+  const bypassWeeklyModel = inMemoryWeeklyModel();
+  let draft = null;
+  let geminiCalls = 0;
+  let imageCalls = 0;
+  let usageCalls = 0;
+  t.mock.method(Business, 'findById', () => chain({ businessName: 'Quota Test Business', owner: 'owner-quota', members: [] }));
+  t.mock.method(GoogleLocationLink, 'findOne', () => chain(null));
+  t.mock.method(ContentDraft, 'findOne', (filter) => chain(filter.generationSlotKey ? draft : null));
+  t.mock.method(ContentDraft, 'create', async (value) => { draft = { _id: 'draft-bypass', ...value }; return draft; });
+
+  const service = createGooglePostGenerationService({
+    weeklyModel: normalWeeklyModel,
+    manualWeeklyModel: bypassWeeklyModel,
+    gemini: { model: 'gemini-test', generate: async () => { geminiCalls += 1; return JSON.stringify({ content: 'A quota bypass test update', imageDescription: 'A verified service visual.' }); } },
+    imageGenerator: { configured: true, model: 'image-test', generate: async () => { imageCalls += 1; return { buffer: png, model: 'image-test' }; } },
+    driveMediaService: { uploadGeneratedImage: async () => ({ media: { _id: 'media-bypass', status: 'PENDING_REVIEW' } }) },
+    mediaModel: { findOne: () => chain(null) },
+    usageModel: { findOneAndUpdate: async () => { usageCalls += 1; throw new Error('daily allowance must be bypassed'); } },
+    generationLimits: { maxTextGenerationsPerDay: 0, maxImageGenerationsPerDay: 0 },
+  });
+  const input = { ...scope, userId: 'owner-quota', scheduledAt: new Date('2027-01-04T10:00:00Z'), slotKey: 'authorized-bypass-slot', automaticWeekly: true, weeklyWeekKey: '2027-W01', testingQuotaBypass: true };
+  const first = await service.generate(input);
+  const second = await service.generate(input);
+  assert.equal(first._id, 'draft-bypass');
+  assert.equal(second._id, 'draft-bypass');
+  assert.equal(geminiCalls, 1);
+  assert.equal(imageCalls, 1);
+  assert.equal(usageCalls, 0);
+  assert.equal(bypassWeeklyModel.snapshot().textState, 'COMPLETED');
+  assert.equal(bypassWeeklyModel.snapshot().imageState, 'COMPLETED');
+});
+
+test('AI quota bypass is locked to development, the exact workspace, and the configured owner or administrator', (t) => {
+  const previous = { NODE_ENV: process.env.NODE_ENV, bypass: process.env.TECHNOVAHUB_DEV_AI_QUOTA_BYPASS, workspace: process.env.TECHNOVAHUB_DEV_AI_QUOTA_BYPASS_WORKSPACE_ID, user: process.env.TECHNOVAHUB_DEV_AI_QUOTA_BYPASS_USER_ID };
+  t.after(() => {
+    for (const [key, value] of Object.entries({ NODE_ENV: previous.NODE_ENV, TECHNOVAHUB_DEV_AI_QUOTA_BYPASS: previous.bypass, TECHNOVAHUB_DEV_AI_QUOTA_BYPASS_WORKSPACE_ID: previous.workspace, TECHNOVAHUB_DEV_AI_QUOTA_BYPASS_USER_ID: previous.user })) {
+      if (value === undefined) delete process.env[key]; else process.env[key] = value;
+    }
+  });
+  process.env.NODE_ENV = 'development';
+  process.env.TECHNOVAHUB_DEV_AI_QUOTA_BYPASS = 'true';
+  process.env.TECHNOVAHUB_DEV_AI_QUOTA_BYPASS_WORKSPACE_ID = 'workspace-lock';
+  process.env.TECHNOVAHUB_DEV_AI_QUOTA_BYPASS_USER_ID = 'admin-lock';
+  const business = { owner: 'owner-lock', members: [{ user: 'admin-lock', role: 'administrator' }] };
+  assert.equal(isDevelopmentAIQuotaBypassAuthorized({ workspace: 'workspace-lock', userId: 'admin-lock', business }), true);
+  assert.equal(isDevelopmentAIQuotaBypassAuthorized({ workspace: 'workspace-lock', userId: 'owner-lock', business }), false);
+  assert.equal(isDevelopmentAIQuotaBypassAuthorized({ workspace: 'other-workspace', userId: 'admin-lock', business }), false);
+  process.env.NODE_ENV = 'production';
+  assert.equal(isDevelopmentAIQuotaBypassAuthorized({ workspace: 'workspace-lock', userId: 'admin-lock', business }), false);
+});
+
+test('production AI quota test mode requires exact owner scope, a future expiry, and an explicit flag', (t) => {
+  const keys = ['NODE_ENV', 'TECHNOVAHUB_DEV_AI_QUOTA_BYPASS', 'TECHNOVAHUB_DEV_AI_QUOTA_BYPASS_WORKSPACE_ID', 'TECHNOVAHUB_DEV_AI_QUOTA_BYPASS_USER_ID', 'TECHNOVAHUB_PROD_AI_QUOTA_TEST_MODE', 'TECHNOVAHUB_PROD_AI_QUOTA_TEST_WORKSPACE_ID', 'TECHNOVAHUB_PROD_AI_QUOTA_TEST_OWNER_USER_ID', 'TECHNOVAHUB_PROD_AI_QUOTA_TEST_EXPIRES_AT'];
+  const previous = Object.fromEntries(keys.map((key) => [key, process.env[key]]));
+  t.after(() => {
+    for (const key of keys) {
+      if (previous[key] === undefined) delete process.env[key]; else process.env[key] = previous[key];
+    }
+  });
+  for (const key of keys) delete process.env[key];
+  const business = { owner: 'owner-production', members: [{ user: 'administrator-production', role: 'administrator' }] };
+  const now = new Date('2027-01-01T00:00:00.000Z');
+  const scope = { workspace: 'workspace-production', userId: 'owner-production', business, now };
+
+  assert.equal(isProductionAIQuotaTestAuthorized(scope), false);
+  assert.equal(isAIQuotaBypassAuthorized(scope), false);
+
+  process.env.NODE_ENV = 'production';
+  process.env.TECHNOVAHUB_PROD_AI_QUOTA_TEST_MODE = 'true';
+  process.env.TECHNOVAHUB_PROD_AI_QUOTA_TEST_WORKSPACE_ID = 'workspace-production';
+  process.env.TECHNOVAHUB_PROD_AI_QUOTA_TEST_OWNER_USER_ID = 'owner-production';
+  process.env.TECHNOVAHUB_PROD_AI_QUOTA_TEST_EXPIRES_AT = '2027-01-01T00:05:00.000Z';
+  assert.equal(isProductionAIQuotaTestAuthorized(scope), true);
+  assert.equal(isAIQuotaBypassAuthorized(scope), true);
+  assert.equal(isProductionAIQuotaTestAuthorized({ ...scope, workspace: 'other-workspace' }), false);
+  assert.equal(isProductionAIQuotaTestAuthorized({ ...scope, userId: 'administrator-production' }), false);
+
+  process.env.TECHNOVAHUB_PROD_AI_QUOTA_TEST_EXPIRES_AT = '2026-12-31T23:59:59.000Z';
+  assert.equal(isProductionAIQuotaTestAuthorized(scope), false);
+  process.env.TECHNOVAHUB_PROD_AI_QUOTA_TEST_MODE = 'false';
+  process.env.TECHNOVAHUB_PROD_AI_QUOTA_TEST_EXPIRES_AT = '2027-01-01T00:05:00.000Z';
+  assert.equal(isProductionAIQuotaTestAuthorized(scope), false);
 });
 
 test('same-slot retries reuse the persisted Gemini result without another provider call', async (t) => {

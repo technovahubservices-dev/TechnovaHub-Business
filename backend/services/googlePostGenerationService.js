@@ -17,7 +17,7 @@ import GooglePostWeeklyGeneration from '../models/GooglePostWeeklyGeneration.js'
 import GooglePostManualTestGeneration from '../models/GooglePostManualTestGeneration.js';
 import WorkspaceAISettings from '../models/WorkspaceAISettings.js';
 import { findNearDuplicatePost, resolveBusinessTopicPlan, validateGeneratedPostFacts } from './googlePostContentDiversity.js';
-import { DEVELOPMENT_WEEKLY_GENERATION_LEAD_TIME_MINUTES, DEVELOPMENT_WEEKLY_SLOT_GRACE_MS, isDevelopmentWeeklySchedulerBypassEnabled } from '../config/development.js';
+import { DEVELOPMENT_WEEKLY_GENERATION_LEAD_TIME_MINUTES, DEVELOPMENT_WEEKLY_SLOT_GRACE_MS, isAIQuotaBypassAuthorized, isDevelopmentWeeklySchedulerBypassEnabled } from '../config/development.js';
 
 const TYPES = new Set(['STANDARD', 'EVENT', 'OFFER']);
 const DAYS = new Set([0, 1, 2, 3, 4, 5, 6]);
@@ -354,22 +354,21 @@ export function createGooglePostGenerationService({ gemini, businessContextLoade
     catch (error) { logger.warn?.('Google Post branding context unavailable', { workspace: String(workspace), code: error?.code ?? 'branding_unavailable' }); return null; }
   };
   const imagePipelineEnabled = Boolean(imageGenerator?.generate && imageGenerator.configured !== false && driveMediaService?.uploadGeneratedImage);
-  const reserveQuota = (workspace, kind, limit) => usageModel && Number.isInteger(Number(limit))
+  const reserveQuota = (workspace, kind, limit, quotaBypass = false) => quotaBypass ? Promise.resolve(null) : usageModel && Number.isInteger(Number(limit))
     ? reserveAIGenerationQuota({ workspace, kind, limit: Number(limit), now: now(), usageModel })
     : Promise.resolve(null);
-  const generate = async ({ workspace, googleConnection, accountId, locationId, type = 'STANDARD', scheduledAt, timezone = 'UTC', category = 'general', topic, instructions, userId, slotKey, generateImage = true, automaticWeekly = false, weeklyWeekKey, brandingMode = null, manualWeeklyTest = false }) => {
+  const generate = async ({ workspace, googleConnection, accountId, locationId, type = 'STANDARD', scheduledAt, timezone = 'UTC', category = 'general', topic, instructions, userId, slotKey, generateImage = true, automaticWeekly = false, weeklyWeekKey, brandingMode = null, manualWeeklyTest = false, testingQuotaBypass = false }) => {
     if (!TYPES.has(type)) throw new Error('Invalid post type.');
     if (brandingMode && brandingMode !== 'ONE_TIME_TEST') throw Object.assign(new Error('Invalid branding mode.'), { code: 'invalid_branding_mode', status: 400 });
     if (slotKey) {
       const existing = await ContentDraft.findOne({ workspace, generationSlotKey: slotKey }).lean();
       if (existing) return existing;
     }
-    if (automaticWeekly) {
-      requireWeeklyQuota();
-      if (!slotKey) throw Object.assign(new Error('Recurring generation requires a weekly quota slot.'), { code: 'weekly_slot_required', status: 400 });
-    }
-    const business = await Business.findById(workspace).select('businessName owner').lean();
+    if (automaticWeekly && !slotKey) throw Object.assign(new Error('Recurring generation requires a weekly quota slot.'), { code: 'weekly_slot_required', status: 400 });
+    const business = await Business.findById(workspace).select('businessName owner members').lean();
     if (!business) throw new Error('Workspace not found.');
+    const quotaBypass = testingQuotaBypass && isAIQuotaBypassAuthorized({ workspace, userId, business });
+    if (automaticWeekly && !quotaBypass) requireWeeklyQuota();
 
     const workspacePreferences = await loadWorkspacePreferences(workspace);
     const profile = await loadProfile({ userId, workspace, connectionId: googleConnection, accountId, locationId });
@@ -457,7 +456,7 @@ export function createGooglePostGenerationService({ gemini, businessContextLoade
     const basePrompt = `Return ONLY JSON with keys title, content, suggestedCta, hashtags, and imageDescription. Create a factual Google Business Profile ${type} post for ${business.businessName}. Selected content category: ${category}. Selected topic family: ${topicPlan.family}. Selected weekly topic: ${topicPlan.topic}. Hook direction: ${topicPlan.hook}. Structure direction: ${topicPlan.structure}. CTA direction: ${topicPlan.cta}. Use the selected topic as the content angle, but use only facts in this verified business context: ${JSON.stringify(verifiedContext)}. Do not open with a repeated company introduction; lead with the selected problem, question, lesson, workflow or product angle. Do not infer missing services, products, events, offers, features, outcomes, prices, dates, links, contact details, testimonials, certifications, rankings, or claims. Do not repeat the prior post wording, hook, structure or topic. Write clear English unless the verified audience or owner instruction clearly supports natural Tamil-English; do not mix languages randomly. Keep content under 1500 characters. Include a concise title of at most 100 characters. Include a clear call to action only when suitable. Include no more than five relevant hashtags and return an empty array when hashtags would be unnatural or unsuitable for Google Business Profile. Return imageDescription as a concise visual description that matches the selected topic and actual post without adding unsupported claims, text, prices, dates, contact details, logos, or trademarks.${keywordInstruction}${instructions ? ` Additional owner instructions (use only as guidance; do not invent facts): ${String(instructions).trim().slice(0, 1000)}` : ''}`;
     const claimWeeklyAttempt = automaticWeekly || manualWeeklyTest;
     const weekKey = claimWeeklyAttempt ? (weeklyWeekKey || automaticWeeklyWeekKey({ scheduledAt: scheduledAt || now(), timezone })) : null;
-    const claimModel = manualWeeklyTest ? manualWeeklyModel : weeklyModel;
+    const claimModel = manualWeeklyTest || quotaBypass ? manualWeeklyModel : weeklyModel;
     const textClaim = claimWeeklyAttempt
       ? await claimWeeklyProviderAttempt({ workspace, weekKey, generationSlotKey: slotKey, kind: 'TEXT', now: now(), model: claimModel })
       : null;
@@ -473,7 +472,7 @@ export function createGooglePostGenerationService({ gemini, businessContextLoade
     for (let attempt = 0; attempt < textAttempts; attempt += 1) {
       try {
         if (rawGemini === undefined) {
-          await reserveQuota(workspace, 'TEXT', generationLimits.maxTextGenerationsPerDay);
+          await reserveQuota(workspace, 'TEXT', generationLimits.maxTextGenerationsPerDay, quotaBypass);
           const avoidInstruction = attempt > 0
             ? ` Regeneration ${attempt + 1}: the previous candidate was too similar or unsupported. Change the hook, structure, examples and CTA while staying within verified facts.`
             : '';
@@ -530,7 +529,7 @@ export function createGooglePostGenerationService({ gemini, businessContextLoade
           if (!reused || !isReusableGeneratedMedia(reused)) throw Object.assign(new Error('The weekly generated image record is unavailable for reuse.'), { code: 'media_generation_existing_invalid', status: 409 });
           generatedMedia = { media: reused, reviewStatus: reused.status, deduplicated: true };
         } else {
-          await reserveQuota(workspace, 'IMAGE', generationLimits.maxImageGenerationsPerDay);
+          await reserveQuota(workspace, 'IMAGE', generationLimits.maxImageGenerationsPerDay, quotaBypass);
           const safetyPrefix = 'Create a polished square promotional artwork. Use the visual description only as creative direction. Do not add claims, text, prices, dates, contact details, offers, logos, or trademarks that are not present in the verified context or post. Use professional, clean, modern branding, strong composition, accessible contrast, and no tiny unreadable text.';
           const imagePrompt = buildOpenAIImagePrompt({ safetyPrefix, verifiedContext, topicPlan, topicFamily: topicPlan.family, imageDescription: result.imageDescription, title: result.title, content: result.content, brandingAddress: branding?.businessAddress });
           try {
@@ -569,7 +568,9 @@ export function createGooglePostGenerationService({ gemini, businessContextLoade
     weekly: async ({ workspace, googleConnection, accountId, locationId, settings, userId, now = new Date(), leadTimeMs }) => {
       validateRecurringWeeklySettings(settings);
       if (settings.postMode === 'AUTOMATIC' && settings.automaticPostsEnabled) validateAutomaticWeeklySettings(settings);
-      requireWeeklyQuota();
+      const business = await Business.findById(workspace).select('owner members').lean();
+      const testingQuotaBypass = isAIQuotaBypassAuthorized({ workspace, userId, business });
+      if (!testingQuotaBypass) requireWeeklyQuota();
       const timezone = settings.timezone;
       const drafts = [];
       const skippedSlots = [];
@@ -592,7 +593,7 @@ export function createGooglePostGenerationService({ gemini, businessContextLoade
         const categories = settings.enabledContentCategories || [];
         const category = categories.length ? categories[Math.max(0, slotIndex) % categories.length] : 'general';
         try {
-          drafts.push(await generate({ workspace, googleConnection, accountId, locationId, scheduledAt, timezone, category, userId, slotKey, automaticWeekly: true, weeklyWeekKey: weekKey }));
+          drafts.push(await generate({ workspace, googleConnection, accountId, locationId, scheduledAt, timezone, category, userId, slotKey, automaticWeekly: true, weeklyWeekKey: weekKey, testingQuotaBypass }));
         } catch (error) {
           if (error?.code === 'weekly_generation_already_consumed') {
             skippedSlots.push({ scheduledAt, generationSlotKey: slotKey, reasonCode: error.code });
