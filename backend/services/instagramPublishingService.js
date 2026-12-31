@@ -55,6 +55,9 @@ function errorDetails(error, retryable = false) {
     code: error?.code || 'instagram_publication_failed',
     message: safeMessage(error?.safeMessage || error?.message || 'Instagram publication failed.'),
     ...(error?.providerCode ? { providerCode: safeMessage(error.providerCode) } : {}),
+    ...(error?.providerSubcode ? { providerSubcode: safeMessage(error.providerSubcode) } : {}),
+    ...(error?.providerType ? { providerType: safeMessage(error.providerType) } : {}),
+    ...(error?.fbtraceId ? { fbtraceId: safeMessage(error.fbtraceId) } : {}),
     ...(Number.isInteger(error?.status) ? { httpStatus: error.status } : {}),
     retryable: Boolean(retryable),
   };

@@ -16,6 +16,9 @@ export class InstagramGraphError extends Error {
 const providerError = (body, response, fallback) => {
   const error = body?.error && typeof body.error === 'object' ? body.error : body;
   const code = error?.code ?? error?.error_subcode ?? 'provider_error';
+  const subcode = error?.error_subcode;
+  const type = error?.type;
+  const fbtraceId = error?.fbtrace_id;
   const status = Number(response?.status);
   const rateLimited = status === 429 || [4, 17, 32, 613].includes(Number(code));
   const authRequired = status === 401 || Number(code) === 190;
@@ -23,6 +26,9 @@ const providerError = (body, response, fallback) => {
     code: 'instagram_provider_error',
     status: Number.isInteger(status) ? status : 502,
     providerCode: safeText(code),
+    ...(subcode !== undefined ? { providerSubcode: safeText(subcode) } : {}),
+    ...(type ? { providerType: safeText(type) } : {}),
+    ...(fbtraceId ? { fbtraceId: safeText(fbtraceId) } : {}),
     httpStatus: Number.isInteger(status) ? status : undefined,
     retryable: rateLimited || status >= 500,
     rateLimited,
@@ -71,7 +77,7 @@ export function createInstagramGraphService({ config, fetchImpl = globalThis.fet
       try { data = raw ? JSON.parse(raw) : null; } catch { data = null; }
       if (!response.ok) {
         const error = providerError(data, response, 'Instagram provider rejected the request.');
-        logger.warn?.('Instagram Graph request failed', { operation, endpoint: `${url.origin}${url.pathname}`, httpStatus: error.httpStatus, providerCode: error.providerCode, providerMessage: error.safeMessage });
+        logger.warn?.('Instagram Graph request failed', { operation, endpoint: `${url.origin}${url.pathname}`, httpStatus: error.httpStatus, providerCode: error.providerCode, providerSubcode: error.providerSubcode, providerType: error.providerType, fbtraceId: error.fbtraceId, providerMessage: error.safeMessage });
         throw error;
       }
       if (!data || typeof data !== 'object') throw new InstagramGraphError('Instagram provider returned an invalid response.', { status: 502, code: 'provider_invalid_response' });
@@ -151,24 +157,24 @@ export function createInstagramGraphService({ config, fetchImpl = globalThis.fet
   }
 
   async function createMediaContainer(token, accountId, { imageUrl, caption }) {
-    const data = await request({ method: 'POST', path: `${segment(accountId, 'Instagram account ID')}/media`, token, body: { image_url: imageUrl, ...(caption ? { caption } : {}) } });
+    const data = await request({ method: 'POST', path: `${segment(accountId, 'Instagram account ID')}/media`, token, body: { image_url: imageUrl, ...(caption ? { caption } : {}) }, operation: 'create_media_container' });
     if (!data.id) throw new InstagramGraphError('Instagram did not return a media container ID.', { status: 502, code: 'container_invalid_response' });
     return { id: String(data.id) };
   }
 
   async function containerStatus(token, containerId) {
-    const data = await request({ path: segment(containerId, 'Media container ID'), token, query: { fields: 'status_code' } });
+    const data = await request({ path: segment(containerId, 'Media container ID'), token, query: { fields: 'status_code' }, operation: 'get_container_status' });
     return typeof data.status_code === 'string' ? data.status_code : '';
   }
 
   async function publishContainer(token, accountId, containerId) {
-    const data = await request({ method: 'POST', path: `${segment(accountId, 'Instagram account ID')}/media_publish`, token, body: { creation_id: containerId } });
+    const data = await request({ method: 'POST', path: `${segment(accountId, 'Instagram account ID')}/media_publish`, token, body: { creation_id: containerId }, operation: 'publish_media_container' });
     if (!data.id) throw new InstagramGraphError('Instagram did not return a published media ID.', { status: 502, code: 'publication_invalid_response' });
     return { id: String(data.id) };
   }
 
   async function publishingLimit(token, accountId) {
-    return request({ path: `${segment(accountId, 'Instagram account ID')}/content_publishing_limit`, token });
+    return request({ path: `${segment(accountId, 'Instagram account ID')}/content_publishing_limit`, token, operation: 'get_content_publishing_limit' });
   }
 
   async function revoke(token) {

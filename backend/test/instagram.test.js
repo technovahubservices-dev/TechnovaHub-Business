@@ -215,6 +215,24 @@ test('Instagram account verification records provider error 100 against the disc
   assert.equal(requestUrl.searchParams.get('fields'), 'id,username');
 });
 
+test('Instagram Graph diagnostics retain Meta subcode, type and fbtrace ID without exposing the token', async () => {
+  const logs = [];
+  const graph = createInstagramGraphService({ config, logger: { warn: (_message, details) => logs.push(details) }, fetchImpl: async () => response({ error: { code: 10, error_subcode: 2207051, type: 'OAuthException', message: 'Application does not have permission for this action', fbtrace_id: 'trace-123' } }, 400) });
+  await assert.rejects(() => graph.createMediaContainer('secret-token-value', '17841415324549366', { imageUrl: 'https://cdn.example.test/image.jpg', caption: 'Test' }), (error) => {
+    assert.equal(error.providerCode, '10');
+    assert.equal(error.providerSubcode, '2207051');
+    assert.equal(error.providerType, 'OAuthException');
+    assert.equal(error.fbtraceId, 'trace-123');
+    return true;
+  });
+  assert.equal(logs[0].operation, 'create_media_container');
+  assert.equal(logs[0].endpoint, 'https://graph.facebook.com/v27.0/17841415324549366/media');
+  assert.equal(logs[0].providerSubcode, '2207051');
+  assert.equal(logs[0].providerType, 'OAuthException');
+  assert.equal(logs[0].fbtraceId, 'trace-123');
+  assert.equal(JSON.stringify(logs).includes('secret-token-value'), false);
+});
+
 test('Instagram discovery falls back to authorized Business portfolio assets without accepting client-supplied IDs', async () => {
   let created;
   const service = createInstagramConnectionService({
