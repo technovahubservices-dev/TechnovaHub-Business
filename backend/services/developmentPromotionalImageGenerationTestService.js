@@ -40,10 +40,12 @@ export function assertDevelopmentPromotionalImageTestEnvironment(env = process.e
   if (!isPromotionalImageTestEnabled(env)) {
     throw Object.assign(new Error(`Creative testing requires an explicit ${DEVELOPMENT_PROMOTIONAL_IMAGE_TEST_ENV}=true development flag or ${PRODUCTION_PROMOTIONAL_IMAGE_TEST_ENV}=true production flag.`), { code: 'creative_testing_disabled', status: 404 });
   }
-  requiredEnvironmentValue(env, DEVELOPMENT_ENVIRONMENT.redisNamespace);
+  const namespace = env.NODE_ENV === 'development'
+    ? requiredEnvironmentValue(env, DEVELOPMENT_ENVIRONMENT.redisNamespace)
+    : undefined;
   requiredEnvironmentValue(env, 'GEMINI_API_KEY');
   requiredEnvironmentValue(env, 'OPENAI_API_KEY');
-  return { namespace: String(env[DEVELOPMENT_ENVIRONMENT.redisNamespace]).trim() };
+  return { namespace };
 }
 
 export function developmentPromotionalImageTestSlotKey(scope) {

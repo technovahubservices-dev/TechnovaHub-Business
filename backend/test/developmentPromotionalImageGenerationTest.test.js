@@ -37,6 +37,25 @@ test('development image test uses only an in-memory test namespace and provider 
   assert.doesNotThrow(() => assertDevelopmentPromotionalImageTestEnvironment({ ...baseEnv(), MONGODB_URI: 'production-uri', REDIS_URL: 'production-redis' }));
 });
 
+test('production creative testing does not require or use the development Redis namespace', () => {
+  const result = assertDevelopmentPromotionalImageTestEnvironment({
+    NODE_ENV: 'production',
+    TECHNOVAHUB_PROD_PROMOTIONAL_IMAGE_TEST: 'true',
+    GEMINI_API_KEY: 'production-gemini-key',
+    OPENAI_API_KEY: 'production-openai-key',
+  });
+  assert.equal(result.namespace, undefined);
+});
+
+test('development creative testing still requires its development Redis namespace', () => {
+  assert.throws(() => assertDevelopmentPromotionalImageTestEnvironment({
+    NODE_ENV: 'development',
+    TECHNOVAHUB_DEV_PROMOTIONAL_IMAGE_TEST: 'true',
+    GEMINI_API_KEY: 'development-gemini-key',
+    OPENAI_API_KEY: 'development-openai-key',
+  }), /TECHNOVAHUB_DEV_TEST_REDIS_NAMESPACE is required/i);
+});
+
 test('development slot is deterministic and distinct from ONE_TIME_TEST', () => {
   const first = developmentPromotionalImageTestSlotKey(fixture);
   const second = developmentPromotionalImageTestSlotKey(fixture);
