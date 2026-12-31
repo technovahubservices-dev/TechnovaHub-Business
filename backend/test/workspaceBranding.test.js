@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import sharp from 'sharp';
-import { composeBrandedImage } from '../services/brandingImageCompositionService.js';
+import { calculateCompositionLayout, composeBrandedImage, prepareLogoOverlay, validateCompositionLayout } from '../services/brandingImageCompositionService.js';
 import { createWorkspaceBrandingService, sanitizeBusinessAddress } from '../services/workspaceBrandingService.js';
 import { createGooglePostGenerationService } from '../services/googlePostGenerationService.js';
 import Business from '../models/Business.js';
@@ -45,6 +45,74 @@ test('final composition includes the original logo and exact address while prese
   assert.equal(metadata.width, 400);
   assert.equal(metadata.height, 400);
   assert.notDeepEqual(result, background);
+});
+
+test('transparent PNG logos preserve their alpha channel during preparation', async () => {
+  const logo = await sharp({ create: { width: 40, height: 20, channels: 4, background: { r: 0, g: 0, b: 0, alpha: 0 } } })
+    .composite([{ input: Buffer.from('<svg width="40" height="20"><rect x="8" y="4" width="24" height="12" fill="#e53935"/></svg>') }])
+    .png().toBuffer();
+  const prepared = await prepareLogoOverlay(logo);
+  const metadata = await sharp(prepared).metadata();
+  assert.equal(metadata.hasAlpha, true);
+  const { data, info } = await sharp(prepared).raw().toBuffer({ resolveWithObject: true });
+  assert.equal(data[((2 * info.width + 2) * info.channels) + (info.channels - 1)], 0);
+});
+
+test('opaque white PNG backgrounds are removed only when they are a connected edge background', async () => {
+  const logo = await sharp({ create: { width: 40, height: 20, channels: 3, background: '#ffffff' } })
+    .composite([{ input: Buffer.from('<svg width="40" height="20"><rect x="12" y="5" width="16" height="10" fill="#1565c0"/></svg>') }])
+    .flatten({ background: '#ffffff' })
+    .png().toBuffer();
+  const prepared = await prepareLogoOverlay(logo);
+  const { data, info } = await sharp(prepared).ensureAlpha().raw().toBuffer({ resolveWithObject: true });
+  const edgeAlpha = data[3];
+  const centreAlpha = data[((10 * info.width + 20) * 4) + 3];
+  assert.equal(edgeAlpha, 0);
+  assert.equal(centreAlpha, 255);
+});
+
+test('non-white opaque logos are not altered and logo pixels stay left of the address column', async () => {
+  const background = await sharp({ create: { width: 400, height: 200, channels: 3, background: '#336699' } }).png().toBuffer();
+  const logo = await sharp({ create: { width: 300, height: 100, channels: 3, background: '#e53935' } }).png().toBuffer();
+  const prepared = await prepareLogoOverlay(logo);
+  assert.deepEqual(prepared, logo);
+  const result = await composeBrandedImage({ backgroundBuffer: background, logoBuffer: logo, businessAddress: '12 Main Street, Chennai 600001, India', outputFormat: 'png' });
+  const metadata = await sharp(result).metadata();
+  assert.equal(metadata.width, 400);
+  assert.equal(metadata.height, 200);
+  const { data, info } = await sharp(result).raw().toBuffer({ resolveWithObject: true });
+  const redPixels = [];
+  for (let y = 0; y < info.height; y += 1) {
+    for (let x = 0; x < info.width; x += 1) {
+      const offset = (y * info.width + x) * info.channels;
+      if (data[offset] > 180 && data[offset + 1] < 100 && data[offset + 2] < 100) redPixels.push(x);
+    }
+  }
+  assert.ok(redPixels.length > 0);
+  assert.ok(Math.max(...redPixels) < 120);
+});
+
+test('composition validation rejects overlap and accepts separated logo, text and address regions', () => {
+  assert.throws(() => validateCompositionLayout({ width: 400, height: 400, elements: [
+    { name: 'headline', left: 20, top: 20, right: 250, bottom: 120 },
+    { name: 'logo', left: 200, top: 80, right: 300, bottom: 150 },
+  ] }), (error) => error.code === 'promotional_elements_overlap');
+  assert.equal(validateCompositionLayout({ width: 400, height: 400, elements: [
+    { name: 'headline', left: 20, top: 20, right: 250, bottom: 120 },
+    { name: 'logo', left: 20, top: 300, right: 100, bottom: 350 },
+    { name: 'address', left: 130, top: 300, right: 380, bottom: 390 },
+  ] }), true);
+});
+
+test('long headlines, CTAs and unbroken words fit or fail clearly without silent truncation', async () => {
+  const layout = calculateCompositionLayout({ width: 800, height: 800, footerHeight: 80, headline: 'Supercalifragilisticexpialidocious customer guidance for a considered decision', cta: 'Review the next practical step before choosing this service.' });
+  assert.ok(layout.titleLines.some((line) => line.includes('Supercalifragilisticexpialidocious'.slice(0, 20))));
+  assert.ok(layout.bottom <= 800 - 80);
+  const background = await sharp({ create: { width: 800, height: 800, channels: 3, background: '#24415f' } }).png().toBuffer();
+  const result = await composeBrandedImage({ backgroundBuffer: background, headline: 'Supercalifragilisticexpialidocious customer guidance for a considered decision', cta: 'Review the next practical step before choosing this service.', outputFormat: 'png' });
+  const metadata = await sharp(result).metadata();
+  assert.equal(metadata.width, 800);
+  assert.throws(() => calculateCompositionLayout({ width: 160, height: 160, footerHeight: 120, headline: 'A headline that cannot safely fit in the remaining poster area', cta: 'A CTA that cannot safely fit either.' }), (error) => error.code === 'promotional_text_does_not_fit');
 });
 
 test('missing branding leaves the generated image unchanged and does not block generation', async () => {

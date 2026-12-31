@@ -18,6 +18,7 @@ import GooglePostManualTestGeneration from '../models/GooglePostManualTestGenera
 import WorkspaceAISettings from '../models/WorkspaceAISettings.js';
 import { findNearDuplicatePost, resolveBusinessTopicPlan, validateGeneratedPostFacts } from './googlePostContentDiversity.js';
 import { DEVELOPMENT_WEEKLY_GENERATION_LEAD_TIME_MINUTES, DEVELOPMENT_WEEKLY_SLOT_GRACE_MS, isAIQuotaBypassAuthorized, isDevelopmentWeeklySchedulerBypassEnabled } from '../config/development.js';
+import { buildPromotionalCreativeDirection } from './promotionalCreativeDirectionService.js';
 
 const TYPES = new Set(['STANDARD', 'EVENT', 'OFFER']);
 const DAYS = new Set([0, 1, 2, 3, 4, 5, 6]);
@@ -174,7 +175,7 @@ const openAIContextValue = (value, max = 400) => {
   try { return JSON.stringify(value).slice(0, max); } catch { return ''; }
 };
 
-export function buildOpenAIImagePrompt({ safetyPrefix, verifiedContext = {}, imageDescription, title, content, topicPlan, topicFamily, brandingAddress = '' } = {}) {
+export function buildOpenAIImagePrompt({ safetyPrefix, verifiedContext = {}, imageDescription, title, content, topicPlan, topicFamily, brandingAddress = '', creativeDirection = null, generationKey = '' } = {}) {
   const contextItemText = (item) => typeof item === 'string'
     ? item
     : [item?.name, item?.category, item?.description].filter(Boolean).join(': ');
@@ -211,6 +212,7 @@ export function buildOpenAIImagePrompt({ safetyPrefix, verifiedContext = {}, ima
     `Gemini image description: ${visualDirection || 'No additional visual direction was provided; use only the verified business context.'}`,
     `Selected post topic: ${openAIContextText(topicPlan?.topic || topicFamily, 500) || 'Use only the verified business context.'}`,
     `Topic-specific visual direction: ${openAIContextText(topicPlan?.label, 180) || 'Keep the visual relevant to the generated post.'}; format: ${openAIContextText(topicPlan?.format, 100) || 'educational post'}.`,
+    `Art direction: ${JSON.stringify(creativeDirection || buildPromotionalCreativeDirection({ topicPlan, verifiedContext, generationKey }))}`,
     `Generated post title: ${postTitle || 'Not provided'}`,
     `Generated post content: ${postContent || 'Not provided'}`,
     brandingAddress ? `A trusted backend will render this exact business address in the final image footer: ${JSON.stringify(openAIContextText(brandingAddress, 500))}. Do not alter, paraphrase, or invent address text.` : 'No business address is configured; do not invent one.',
@@ -530,14 +532,15 @@ export function createGooglePostGenerationService({ gemini, businessContextLoade
           generatedMedia = { media: reused, reviewStatus: reused.status, deduplicated: true };
         } else {
           await reserveQuota(workspace, 'IMAGE', generationLimits.maxImageGenerationsPerDay, quotaBypass);
-          const safetyPrefix = 'Create a polished square promotional artwork. Use the visual description only as creative direction. Do not add claims, text, prices, dates, contact details, offers, logos, or trademarks that are not present in the verified context or post. Use professional, clean, modern branding, strong composition, accessible contrast, and no tiny unreadable text.';
-          const imagePrompt = buildOpenAIImagePrompt({ safetyPrefix, verifiedContext, topicPlan, topicFamily: topicPlan.family, imageDescription: result.imageDescription, title: result.title, content: result.content, brandingAddress: branding?.businessAddress });
+          const safetyPrefix = 'Create a polished square promotional artwork background only. Do not render any words, letters, numbers, captions, labels, UI text, watermarks, signatures, logos, brand marks, or typography; a trusted backend will add exact text and the original uploaded logo. Do not add claims, prices, dates, contact details, offers, or trademarks. Use relevant, high-quality imagery, strong composition, accessible contrast, deliberate negative space, and no tiny unreadable details.';
+          const creativeDirection = buildPromotionalCreativeDirection({ topicPlan, verifiedContext, generationKey });
+          const imagePrompt = buildOpenAIImagePrompt({ safetyPrefix, verifiedContext, topicPlan, topicFamily: topicPlan.family, imageDescription: result.imageDescription, title: result.title, content: result.content, brandingAddress: branding?.businessAddress, creativeDirection, generationKey });
           try {
             const image = await imageGenerator.generate({ prompt: imagePrompt, workspace, generationKey, ...(automaticWeekly ? { retryLimit: 0 } : {}) });
             const generatedMimeType = image.mimeType || 'image/png';
             const outputFormat = generatedMimeType === 'image/jpeg' ? 'jpeg' : generatedMimeType === 'image/webp' ? 'webp' : 'png';
-            const finalBuffer = branding && (branding.logoBuffer || branding.businessAddress)
-              ? await composeBrandedImage({ backgroundBuffer: image.buffer, logoBuffer: branding.logoBuffer, businessAddress: branding.businessAddress, outputFormat })
+            const finalBuffer = branding || result.title || result.suggestedCta
+              ? await composeBrandedImage({ backgroundBuffer: image.buffer, logoBuffer: branding?.logoBuffer, businessAddress: branding?.businessAddress, headline: result.title, cta: result.suggestedCta, textPlacement: creativeDirection.textPlacement, outputFormat })
               : image.buffer;
             const finalMimeType = generatedMimeType;
             const generatedExtension = image.extension || (finalMimeType === 'image/jpeg' ? 'jpeg' : finalMimeType.slice('image/'.length));
