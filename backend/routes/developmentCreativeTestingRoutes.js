@@ -1,17 +1,8 @@
 import { Router } from 'express';
 import { readFile } from 'node:fs/promises';
-import { rateLimit } from 'express-rate-limit';
 import { requireAuth } from '../middleware/authMiddleware.js';
 import { requireTenantAccess } from '../middleware/tenantMiddleware.js';
 import { runDevelopmentPromotionalImageGenerationTestScript } from '../scripts/runDevelopmentPromotionalImageGenerationTest.js';
-
-export const CREATIVE_TEST_RATE_LIMIT_VERSION = 'v2';
-
-export function creativeTestingRateLimitKey(req, env = process.env) {
-  const actor = String(req.user?._id || req.ip || 'unknown');
-  const version = String(env.TECHNOVAHUB_PROD_PROMOTIONAL_IMAGE_TEST_RATE_LIMIT_VERSION || CREATIVE_TEST_RATE_LIMIT_VERSION);
-  return `creative-testing:${version}:${actor}`;
-}
 
 export function createDevelopmentCreativeTestingController({ runTest = runDevelopmentPromotionalImageGenerationTestScript, env = process.env } = {}) {
   let inFlight = false;
@@ -58,6 +49,8 @@ export default function createDevelopmentCreativeTestingRoutes(jwtConfig, option
   const env = options.env || process.env;
   router.use(requireAuth(jwtConfig));
   router.use(requireTenantAccess({ getBusinessId: (req) => req.user?.activeWorkspace }));
-  router.post('/generate', rateLimit({ windowMs: 15 * 60 * 1000, limit: 1, keyGenerator: (req) => creativeTestingRateLimitKey(req, env), standardHeaders: 'draft-8', legacyHeaders: false, message: { error: 'Creative testing is temporarily rate limited.', code: 'creative_testing_rate_limited' } }), createDevelopmentCreativeTestingController({ ...options, env }));
+  // TEMPORARY: remove this endpoint-specific rate limiter after the controlled live test.
+  // Authentication, tenant validation, role authorization, and the concurrent-generation lock remain active.
+  router.post('/generate', createDevelopmentCreativeTestingController({ ...options, env }));
   return router;
 }

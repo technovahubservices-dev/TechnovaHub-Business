@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { createDevelopmentCreativeTestingController, creativeTestingRateLimitKey } from '../routes/developmentCreativeTestingRoutes.js';
+import { createDevelopmentCreativeTestingController } from '../routes/developmentCreativeTestingRoutes.js';
 
 const response = () => ({ statusCode: 200, body: null, status(code) { this.statusCode = code; return this; }, json(value) { this.body = value; return this; } });
 
@@ -23,7 +23,7 @@ test('creative testing endpoint requires owner or administrator', async () => {
   assert.equal(called, false);
 });
 
-test('production creative testing requires the explicit flag and accepts owner or administrator roles', async () => {
+test('production creative testing requires the explicit flag and allows repeated authorized requests during the temporary test window', async () => {
   let called = 0;
   const env = { NODE_ENV: 'production', TECHNOVAHUB_PROD_PROMOTIONAL_IMAGE_TEST: 'true' };
   const controller = createDevelopmentCreativeTestingController({ env, runTest: async () => { called += 1; return { status: 'GENERATED', draft: { status: 'DRAFT', approvalStatus: 'PENDING' } }; } });
@@ -47,15 +47,6 @@ test('creative testing rejects concurrent generation in the same process', async
   assert.equal(second.statusCode, 409);
   release();
   await first;
-});
-
-test('creative testing uses a fresh versioned per-user rate-limit bucket', () => {
-  const request = { user: { _id: 'administrator-1' }, ip: '198.51.100.10' };
-  const oldBucket = creativeTestingRateLimitKey(request, { TECHNOVAHUB_PROD_PROMOTIONAL_IMAGE_TEST_RATE_LIMIT_VERSION: 'v1' });
-  const freshBucket = creativeTestingRateLimitKey(request, { TECHNOVAHUB_PROD_PROMOTIONAL_IMAGE_TEST_RATE_LIMIT_VERSION: 'v2' });
-  const otherUserBucket = creativeTestingRateLimitKey({ user: { _id: 'administrator-2' }, ip: request.ip }, { TECHNOVAHUB_PROD_PROMOTIONAL_IMAGE_TEST_RATE_LIMIT_VERSION: 'v2' });
-  assert.notEqual(oldBucket, freshBucket);
-  assert.notEqual(freshBucket, otherUserBucket);
 });
 
 test('creative testing response is sanitized and reports no production actions', async () => {
