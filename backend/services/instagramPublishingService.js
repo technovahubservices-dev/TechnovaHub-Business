@@ -8,6 +8,7 @@ import { InstagramGraphError } from './instagramGraphService.js';
 
 const LEASE_MS = 120_000;
 const MAX_ATTEMPTS = 3;
+const ACCOUNT_PERMISSION_ERROR = 'INSTAGRAM_ACCOUNT_PERMISSION_MISMATCH';
 const safeMessage = (value) => String(value ?? 'Instagram publication failed.')
   .replace(/bearer\s+[^\s]+/gi, 'Bearer [redacted]')
   .replace(/https?:\/\/[^\s]+/gi, '[endpoint]')
@@ -58,8 +59,75 @@ function errorDetails(error, retryable = false) {
     ...(error?.providerSubcode ? { providerSubcode: safeMessage(error.providerSubcode) } : {}),
     ...(error?.providerType ? { providerType: safeMessage(error.providerType) } : {}),
     ...(error?.fbtraceId ? { fbtraceId: safeMessage(error.fbtraceId) } : {}),
+    ...(error?.permission ? { permission: safeMessage(error.permission) } : {}),
+    ...(error?.instagramAccountId ? { instagramAccountId: safeMessage(error.instagramAccountId) } : {}),
+    ...(Array.isArray(error?.permissionTargets) ? { permissionTargets: error.permissionTargets.map(safeMessage).slice(0, 100) } : {}),
+    ...(error?.reasonCode ? { reasonCode: safeMessage(error.reasonCode) } : {}),
     ...(Number.isInteger(error?.status) ? { httpStatus: error.status } : {}),
     retryable: Boolean(retryable),
+  };
+}
+
+function granularPermission(data, permission) {
+  const scopes = Array.isArray(data?.scopes) ? data.scopes.map(String) : null;
+  const entry = Array.isArray(data?.granular_scopes)
+    ? data.granular_scopes.find((item) => String(item?.scope || '') === permission)
+    : null;
+  const targets = Array.isArray(entry?.target_ids)
+    ? entry.target_ids.map(String).filter(Boolean).slice(0, 100)
+    : [];
+  return {
+    granted: scopes === null || scopes.includes(permission),
+    targetIds: targets,
+    targetStatus: targets.length ? 'AVAILABLE' : 'UNAVAILABLE',
+  };
+}
+
+export function validateInstagramAccountPermission(debug, accountId) {
+  const selectedAccountId = String(accountId || '').trim();
+  const contentPublish = granularPermission(debug, 'instagram_content_publish');
+  const basic = granularPermission(debug, 'instagram_basic');
+
+  if (!contentPublish.granted) {
+    throw Object.assign(new Error(`Instagram account ${selectedAccountId} is not covered by the effective instagram_content_publish permission.`), {
+      code: ACCOUNT_PERMISSION_ERROR,
+      status: 403,
+      permission: 'instagram_content_publish',
+      instagramAccountId: selectedAccountId,
+      permissionTargets: contentPublish.targetIds,
+      permissionTargetStatus: contentPublish.targetStatus,
+      reasonCode: 'permission_missing',
+    });
+  }
+  if (contentPublish.targetIds.length && !contentPublish.targetIds.includes(selectedAccountId)) {
+    throw Object.assign(new Error(`Instagram account ${selectedAccountId} is not covered by instagram_content_publish permission targets: ${contentPublish.targetIds.join(', ')}.`), {
+      code: ACCOUNT_PERMISSION_ERROR,
+      status: 403,
+      permission: 'instagram_content_publish',
+      instagramAccountId: selectedAccountId,
+      permissionTargets: contentPublish.targetIds,
+      permissionTargetStatus: contentPublish.targetStatus,
+      reasonCode: 'target_mismatch',
+    });
+  }
+  if (basic.targetIds.length && !basic.targetIds.includes(selectedAccountId)) {
+    throw Object.assign(new Error(`Instagram account ${selectedAccountId} is not covered by instagram_basic permission targets: ${basic.targetIds.join(', ')}.`), {
+      code: ACCOUNT_PERMISSION_ERROR,
+      status: 403,
+      permission: 'instagram_basic',
+      instagramAccountId: selectedAccountId,
+      permissionTargets: basic.targetIds,
+      permissionTargetStatus: basic.targetStatus,
+      reasonCode: 'target_mismatch',
+    });
+  }
+  return {
+    allowed: true,
+    instagramAccountId: selectedAccountId,
+    checks: {
+      instagram_content_publish: { status: contentPublish.targetStatus, targetIds: contentPublish.targetIds },
+      instagram_basic: { status: basic.targetStatus, targetIds: basic.targetIds },
+    },
   };
 }
 
@@ -135,6 +203,10 @@ export async function publishInstagramPublication({ publicationId, workspaceId, 
       imageUrl = await validateInstagramImageUrl(imageUrl, { fetchImpl, lookupImpl });
       let containerId = publication.providerContainerId;
       if (!containerId) {
+        if (typeof graph.debugToken === 'function') {
+          const debug = await graph.debugToken(token);
+          validateInstagramAccountPermission(debug, connection.instagramAccountId);
+        }
         try {
           const limit = await graph.publishingLimit(token, connection.instagramAccountId);
           const used = Number(limit?.data?.quota_usage ?? limit?.quota_usage);

@@ -8,7 +8,7 @@ import { createInstagramAuthorizationUrl, createInstagramOAuthService } from '..
 import { createInstagramGraphService, InstagramGraphError } from '../services/instagramGraphService.js';
 import { createInstagramConnectionService } from '../services/instagramConnectionService.js';
 import { createInstagramLifecycleService, verifyMetaSignedRequest } from '../services/instagramLifecycleService.js';
-import { publishInstagramPublication, recoverStaleInstagramPublications, validateInstagramImageUrl } from '../services/instagramPublishingService.js';
+import { publishInstagramPublication, recoverStaleInstagramPublications, validateInstagramImageUrl, validateInstagramAccountPermission } from '../services/instagramPublishingService.js';
 
 const key = Buffer.alloc(32, 7).toString('base64');
 const config = { enabled: true, appId: 'app-id', appSecret: 'app-secret', graphApiVersion: 'v27.0', configId: 'config-id', redirectUri: 'https://api.example.test/api/instagram/oauth/callback', frontendUrl: 'https://app.example.test/', encryptionKey: Buffer.alloc(32, 7), secureCookie: true };
@@ -231,6 +231,69 @@ test('Instagram Graph diagnostics retain Meta subcode, type and fbtrace ID witho
   assert.equal(logs[0].providerType, 'OAuthException');
   assert.equal(logs[0].fbtraceId, 'trace-123');
   assert.equal(JSON.stringify(logs).includes('secret-token-value'), false);
+});
+
+test('Instagram account permission validation accepts matching granular targets', () => {
+  const result = validateInstagramAccountPermission({
+    scopes: ['instagram_basic', 'instagram_content_publish'],
+    granular_scopes: [
+      { scope: 'instagram_basic', target_ids: ['17841415324549366'] },
+      { scope: 'instagram_content_publish', target_ids: ['17841415324549366'] },
+    ],
+  }, '17841415324549366');
+  assert.equal(result.allowed, true);
+  assert.equal(result.checks.instagram_content_publish.status, 'AVAILABLE');
+});
+
+test('Instagram account permission validation rejects a target belonging to another account', () => {
+  assert.throws(
+    () => validateInstagramAccountPermission({
+      scopes: ['instagram_basic', 'instagram_content_publish'],
+      granular_scopes: [
+        { scope: 'instagram_basic', target_ids: ['17841480523243864'] },
+        { scope: 'instagram_content_publish', target_ids: ['17841480523243864'] },
+      ],
+    }, '17841415324549366'),
+    (error) => {
+      assert.equal(error.code, 'INSTAGRAM_ACCOUNT_PERMISSION_MISMATCH');
+      assert.equal(error.permission, 'instagram_content_publish');
+      assert.equal(error.instagramAccountId, '17841415324549366');
+      assert.deepEqual(error.permissionTargets, ['17841480523243864']);
+      assert.match(error.message, /17841415324549366/);
+      assert.match(error.message, /17841480523243864/);
+      return true;
+    },
+  );
+});
+
+test('Instagram account permission validation does not reject valid scopes when granular targets are unavailable', () => {
+  const result = validateInstagramAccountPermission({
+    scopes: ['instagram_basic', 'instagram_content_publish'],
+  }, '17841415324549366');
+  assert.equal(result.allowed, true);
+  assert.equal(result.checks.instagram_content_publish.status, 'UNAVAILABLE');
+  assert.equal(result.checks.instagram_basic.status, 'UNAVAILABLE');
+});
+
+test('Instagram publishing blocks before /media when account permission targets mismatch', async () => {
+  let claim = true;
+  let mediaCalls = 0;
+  const publication = { _id: 'publication-id', workspace: 'workspace-id', instagramConnection: 'connection-id', mediaUrl: 'https://cdn.example.test/image.jpg', caption: 'Hello', status: 'PROCESSING', providerContainerId: null };
+  const model = {
+    findOneAndUpdate: () => ({ lean: async () => { if (!claim) return null; claim = false; return publication; } }),
+    updateOne: async (_filter, update) => { assert.equal(update.$set.status, 'FAILED'); return { matchedCount: 1 }; },
+  };
+  const graph = {
+    debugToken: async () => ({ scopes: ['instagram_basic', 'instagram_content_publish'], granular_scopes: [{ scope: 'instagram_content_publish', target_ids: ['17841480523243864'] }] }),
+    publishingLimit: async () => { throw new Error('publishing limit must not run'); },
+    createMediaContainer: async () => { mediaCalls += 1; return { id: 'container-id' }; },
+  };
+  const connectionService = { graphService: graph, access: async (_workspace, _connection, operation) => operation({ connection: { instagramAccountId: '17841415324549366' }, token: 'token' }) };
+  const result = await publishInstagramPublication({ publicationId: 'publication-id', workspaceId: 'workspace-id', connectionService, publicationModel: model, fetchImpl: async () => response({}, 200, { 'content-type': 'image/jpeg' }), lookupImpl: async () => [{ address: '93.184.216.34' }], now: () => new Date('2026-12-21T10:00:00Z'), sleep: async () => {} });
+  assert.equal(result.status, 'FAILED');
+  assert.equal(result.reasonCode, 'INSTAGRAM_ACCOUNT_PERMISSION_MISMATCH');
+  assert.equal(mediaCalls, 0);
+  assert.equal(result.error.instagramAccountId, '17841415324549366');
 });
 
 test('Instagram discovery falls back to authorized Business portfolio assets without accepting client-supplied IDs', async () => {

@@ -97,6 +97,31 @@ export function createInstagramGraphService({ config, fetchImpl = globalThis.fet
     return request({ path: 'me', token, query: { fields: 'id,client_business_id' }, operation: 'get_me' });
   }
 
+  async function debugToken(token) {
+    if (!config.appId || !config.appSecret) throw new InstagramGraphError('Instagram token diagnostics are not configured.', { status: 503, code: 'instagram_token_debug_not_configured' });
+    const url = new URL(`${base}/debug_token`);
+    url.searchParams.set('input_token', token);
+    url.searchParams.set('access_token', `${config.appId}|${config.appSecret}`);
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    try {
+      const response = await fetchImpl(url, { headers: { Accept: 'application/json' }, signal: controller.signal });
+      const raw = await response.text();
+      let data = null;
+      try { data = raw ? JSON.parse(raw) : null; } catch { data = null; }
+      if (!response.ok || !data?.data || typeof data.data !== 'object') {
+        throw providerError(data, response, 'Meta rejected the Instagram token diagnostic request.');
+      }
+      return data.data;
+    } catch (error) {
+      if (error instanceof InstagramGraphError) throw error;
+      if (error?.name === 'AbortError') throw new InstagramGraphError('Instagram token diagnostics timed out.', { status: 504, code: 'provider_timeout', retryable: true });
+      throw new InstagramGraphError('Unable to reach Meta token diagnostics.', { status: 502, code: 'provider_unreachable', retryable: true });
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
   async function listAssignedAccounts(token) {
     const accounts = [];
     let after;
@@ -227,5 +252,5 @@ export function createInstagramGraphService({ config, fetchImpl = globalThis.fet
     return request({ method: 'DELETE', path: 'me/permissions', token });
   }
 
-  return { request, getMe, listAssignedAccounts, listBusinesses, listBusinessInstagramAccounts, listUserPages, listBusinessPages, getAccount, createMediaContainer, containerStatus, publishContainer, publishingLimit, revoke, baseUrl: base };
+  return { request, getMe, debugToken, listAssignedAccounts, listBusinesses, listBusinessInstagramAccounts, listUserPages, listBusinessPages, getAccount, createMediaContainer, containerStatus, publishContainer, publishingLimit, revoke, baseUrl: base };
 }
