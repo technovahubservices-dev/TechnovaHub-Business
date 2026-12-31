@@ -121,7 +121,10 @@ export function createInstagramConnectionService({ config, connectionModel = Ins
       if (!accounts.length) logger.warn?.('Instagram account discovery returned no authorized accounts', { discoverySource, accountCount: 0 });
       if (!accounts.length) return { result: 'account_unavailable', consumed: true };
       let selectedAccount = accounts.length === 1 ? accounts[0] : null;
-      if (selectedAccount) {
+      // Portfolio discovery already supplied the IG user ID and username from
+      // the authorized asset edge. Do not re-query that ID as a top-level
+      // Instagram node with the OAuth user token.
+      if (selectedAccount && discoverySource !== 'business_portfolio_owned_instagram_assets') {
         try {
           selectedAccount = await graphService.getAccount(exchanged.accessToken, selectedAccount.id);
         } catch (error) {
@@ -155,21 +158,17 @@ export function createInstagramConnectionService({ config, connectionModel = Ins
   }
 
   async function verify({ workspace, connectionId }) {
-    const { connection, token } = await getCredential(workspace, connectionId);
-    try {
-      const account = await graphService.getAccount(token, connection.instagramAccountId);
-      const accountUpdate = { instagramUsername: account.username, lastVerifiedAt: new Date() };
-      // Current Unified Login account responses do not include account type.
-      // Do not replace a previously known value with UNKNOWN during verify.
-      if (account.accountType && account.accountType !== 'UNKNOWN') accountUpdate.accountType = account.accountType;
-      await connectionModel.updateOne({ _id: connection._id, workspace, status: 'CONNECTED' }, { $set: accountUpdate });
-      return account;
-    } catch (error) {
-      if (error instanceof InstagramGraphError && error.authRequired) {
-        await connectionModel.updateOne({ _id: connection._id, workspace }, { $set: { status: 'RECONNECT_REQUIRED' }, $unset: { credentials: 1 } }).catch(() => {});
-      }
-      throw error;
-    }
+    const { connection } = await getCredential(workspace, connectionId);
+    const account = {
+      id: String(connection.instagramAccountId),
+      username: connection.instagramUsername || '',
+      accountType: connection.accountType || 'UNKNOWN',
+    };
+    await connectionModel.updateOne(
+      { _id: connection._id, workspace, status: 'CONNECTED' },
+      { $set: { instagramUsername: account.username, lastVerifiedAt: new Date() } },
+    );
+    return account;
   }
 
   async function status(workspace, userId) {
@@ -190,14 +189,17 @@ export function createInstagramConnectionService({ config, connectionModel = Ins
     const selected = normalizeAccounts(connection?.pendingAccounts).find((item) => item.id === String(accountId));
     if (!connection || !selected?.id || !connection.credentials?.accessToken) return null;
     const token = decryptToken(connection.credentials.accessToken, config.encryptionKey, tokenContext(workspace, connection._id));
-    const verified = await graphService.getAccount(token, selected.id);
-    const matching = await connectionModel.findOne({ workspace, instagramAccountId: String(verified.id) }).select('+credentials').lean();
+    // The pending account list is the authenticated OAuth discovery result.
+    // Business Portfolio accounts must not be re-read as /{ig_user_id}; that
+    // direct node lookup is not available for this token context.
+    const selectedIdentity = { id: selected.id, username: selected.username, accountType: selected.accountType };
+    const matching = await connectionModel.findOne({ workspace, instagramAccountId: selectedIdentity.id }).select('+credentials').lean();
     const now = new Date();
     const commonFields = {
       connectedBy: userId,
-      instagramAccountId: String(verified.id),
-      instagramUsername: verified.username || selected.username,
-      accountType: verified.accountType || selected.accountType || 'UNKNOWN',
+      instagramAccountId: selectedIdentity.id,
+      instagramUsername: selectedIdentity.username,
+      accountType: selectedIdentity.accountType || 'UNKNOWN',
       status: 'CONNECTED',
       lastVerifiedAt: now,
       pendingAccounts: [],
@@ -218,7 +220,7 @@ export function createInstagramConnectionService({ config, connectionModel = Ins
       if (!['DISCONNECTED', 'RECONNECT_REQUIRED', 'PENDING_SELECTION'].includes(matching.status)) return null;
       const targetCredentials = { accessToken: encryptToken(token, config.encryptionKey, tokenContext(workspace, matching._id)), tokenType: connection.credentials.tokenType || 'Bearer', expiresAt: connection.credentials.expiresAt };
       const reused = await connectionModel.findOneAndUpdate(
-        { _id: matching._id, workspace, instagramAccountId: String(verified.id), status: matching.status },
+        { _id: matching._id, workspace, instagramAccountId: selectedIdentity.id, status: matching.status },
         { $set: { ...commonFields, connectedAt: matching.connectedAt || now, credentials: targetCredentials, tokenMetadata: { tokenType: targetCredentials.tokenType, expiresAt: targetCredentials.expiresAt } } },
         { new: true },
       ).lean();
@@ -226,7 +228,7 @@ export function createInstagramConnectionService({ config, connectionModel = Ins
         await connectionModel.updateOne({ _id: connection._id, workspace, connectedBy: userId, status: 'PENDING_SELECTION' }, { $set: { status: 'DISCONNECTED', disconnectedAt: now }, $unset: { credentials: 1, tokenMetadata: 1, pendingAccounts: 1 } });
         return publicConnection(reused);
       }
-      const raced = await connectionModel.findOne({ _id: matching._id, workspace, instagramAccountId: String(verified.id) }).lean();
+      const raced = await connectionModel.findOne({ _id: matching._id, workspace, instagramAccountId: selectedIdentity.id }).lean();
       if (raced?.status === 'CONNECTED') {
         await connectionModel.updateOne({ _id: connection._id, workspace, connectedBy: userId, status: 'PENDING_SELECTION' }, { $set: { status: 'DISCONNECTED', disconnectedAt: now }, $unset: { credentials: 1, tokenMetadata: 1, pendingAccounts: 1 } });
         return publicConnection(raced);
@@ -243,7 +245,7 @@ export function createInstagramConnectionService({ config, connectionModel = Ins
       ).lean();
     } catch (error) {
       if (error?.code !== 11000) throw error;
-      const winner = await connectionModel.findOne({ workspace, instagramAccountId: String(verified.id) }).lean();
+      const winner = await connectionModel.findOne({ workspace, instagramAccountId: selectedIdentity.id }).lean();
       if (winner?.status === 'CONNECTED') {
         await connectionModel.updateOne({ _id: connection._id, workspace, connectedBy: userId, status: 'PENDING_SELECTION' }, { $set: { status: 'DISCONNECTED', disconnectedAt: now }, $unset: { credentials: 1, tokenMetadata: 1, pendingAccounts: 1 } });
         return publicConnection(winner);
@@ -251,7 +253,7 @@ export function createInstagramConnectionService({ config, connectionModel = Ins
       throw Object.assign(new Error('Instagram account selection changed concurrently. Try again.'), { status: 409, code: 'instagram_account_selection_conflict', cause: error });
     }
     if (!updated) {
-      const winner = await connectionModel.findOne({ workspace, instagramAccountId: String(verified.id) }).lean();
+      const winner = await connectionModel.findOne({ workspace, instagramAccountId: selectedIdentity.id }).lean();
       if (winner?.status === 'CONNECTED') return publicConnection(winner);
     }
     if (updated && typeof connectionModel.updateMany === 'function') {

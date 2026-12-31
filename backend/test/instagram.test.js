@@ -193,6 +193,28 @@ test('Business Portfolio fallback reads owned Instagram assets and stores the IG
   assert.equal(calls[0].url.includes('/instagram_accounts'), false);
 });
 
+test('Business Portfolio fallback ignores assets without an ig_user_id', async () => {
+  const graph = createInstagramGraphService({ config, fetchImpl: async () => response({ data: [{ id: 'asset-only', ig_username: 'not-selectable' }, { id: 'asset-id', ig_user_id: 'ig-user-id', ig_username: 'selectable' }] }) });
+  const accounts = await graph.listBusinessInstagramAccounts('token-value', '2065160907521932');
+  assert.deepEqual(accounts, [{ id: 'ig-user-id', username: 'selectable', accountType: 'UNKNOWN' }]);
+});
+
+test('Instagram account verification records provider error 100 against the discovered IG user node', async () => {
+  const calls = [];
+  const graph = createInstagramGraphService({ config, fetchImpl: async (url, options) => {
+    calls.push({ url: String(url), options });
+    return response({ error: { code: 100, message: 'Unsupported get request.' } }, 400);
+  } });
+  await assert.rejects(
+    () => graph.getAccount('oauth-user-token', '17841415324549366'),
+    (error) => error instanceof InstagramGraphError && error.providerCode === '100' && error.httpStatus === 400,
+  );
+  const requestUrl = new URL(calls[0].url);
+  assert.equal(requestUrl.href, 'https://graph.facebook.com/v27.0/17841415324549366?fields=id%2Cusername');
+  assert.equal(calls[0].options.headers.Authorization, 'Bearer oauth-user-token');
+  assert.equal(requestUrl.searchParams.get('fields'), 'id,username');
+});
+
 test('Instagram discovery falls back to authorized Business portfolio assets without accepting client-supplied IDs', async () => {
   let created;
   const service = createInstagramConnectionService({
@@ -234,7 +256,7 @@ test('Instagram account selection preserves metaUserId from the initial OAuth co
       findOneAndUpdate: (_filter, value) => { update = value; return { lean: async () => ({ ...pending, ...value.$set }) }; },
     },
     oauthService: {},
-    graphService: { getAccount: async () => ({ id: 'ig-1', username: 'selected', accountType: 'UNKNOWN' }) },
+    graphService: { getAccount: async () => { throw new Error('selection must use the pending discovery result'); } },
   });
   const result = await service.select({ workspace: 'workspace-id', userId: 'user-id', connectionId: 'connection-id', accountId: 'ig-1' });
   assert.equal(result.status, 'CONNECTED');
@@ -266,13 +288,48 @@ test('Instagram account selection loads both returned accounts and accepts the s
       findOneAndUpdate: (filter, value) => { updateFilter = filter; return { lean: async () => ({ ...pending, ...value.$set }) }; },
     },
     oauthService: {},
-    graphService: { getAccount: async (_token, accountId) => ({ id: accountId, username: 'technovahub_official', accountType: 'UNKNOWN' }) },
+    graphService: { getAccount: async () => { throw new Error('selection must use the pending discovery result'); } },
   });
   const result = await service.select({ workspace: 'workspace-id', userId: 'user-id', connectionId: 'connection-id', accountId: '17841480523243864' });
   assert.equal(result.instagramAccountId, '17841480523243864');
   assert.match(selectFields.fields, /\+pendingAccounts/);
   assert.equal(selectFields.filter.connectedBy, 'user-id');
   assert.equal(updateFilter.connectedBy, 'user-id');
+});
+
+test('Instagram account selection accepts either Business Portfolio ig_user_id without a direct Graph lookup', async () => {
+  for (const selectedId of ['17841415324549366', '17841480523243864']) {
+    let update;
+    let graphCalls = 0;
+    const accounts = [
+      { id: '17841415324549366', username: 'testusert01' },
+      { id: '17841480523243864', username: 'technovahub_official' },
+    ];
+    const pending = {
+      _id: `connection-${selectedId}`,
+      workspace: 'workspace-id',
+      connectedBy: 'user-id',
+      status: 'PENDING_SELECTION',
+      pendingAccounts: accounts,
+      credentials: { accessToken: encryptToken('token-value', config.encryptionKey, `instagram:workspace-id:connection-${selectedId}:access`) },
+    };
+    const service = createInstagramConnectionService({
+      config,
+      connectionModel: {
+        findOne: (filter) => ({
+          select: () => ({ lean: async () => filter.instagramAccountId ? null : pending }),
+        }),
+        findOneAndUpdate: (_filter, value) => { update = value; return { lean: async () => ({ ...pending, ...value.$set }) }; },
+      },
+      oauthService: {},
+      graphService: { getAccount: async () => { graphCalls += 1; throw new Error('direct account lookup must not run'); } },
+    });
+    const result = await service.select({ workspace: 'workspace-id', userId: 'user-id', connectionId: pending._id, accountId: selectedId });
+    assert.equal(result.instagramAccountId, selectedId);
+    assert.equal(result.instagramUsername, accounts.find((account) => account.id === selectedId).username);
+    assert.equal(update.$set.instagramAccountId, selectedId);
+    assert.equal(graphCalls, 0);
+  }
 });
 
 test('Instagram account selection rejects a pending authorization from another workspace or user', async () => {
@@ -531,17 +588,15 @@ test('connection verification preserves a previously stored account type when Un
     findOne: () => ({ select: () => ({ lean: async () => connection }) }),
     updateOne: async (_filter, value) => { update = value; return { matchedCount: 1 }; },
   };
-  let verifiedId;
   const service = createInstagramConnectionService({
     config,
     connectionModel,
     oauthService: {},
-    graphService: { getAccount: async (_token, accountId) => { verifiedId = accountId; return { id: 'ig-1', username: 'testusert01' }; } },
+    graphService: { getAccount: async () => { throw new Error('connected verification must use stored discovery identity'); } },
   });
   const result = await service.verify({ workspace: 'workspace-id', connectionId: 'connection-id' });
-  assert.equal(verifiedId, 'ig-1');
-  assert.deepEqual(result, { id: 'ig-1', username: 'testusert01' });
-  assert.equal(update.$set.instagramUsername, 'testusert01');
+  assert.deepEqual(result, { id: 'ig-1', username: 'old-name', accountType: 'BUSINESS' });
+  assert.equal(update.$set.instagramUsername, 'old-name');
   assert.equal(Object.hasOwn(update.$set, 'accountType'), false);
 });
 
@@ -607,7 +662,6 @@ test('Instagram publication creates a container, checks it, publishes once, and 
     updateOne: (filter, update) => { calls.push({ kind: 'step', filter, update }); return Promise.resolve({ matchedCount: 1 }); },
   };
   const graph = {
-    getAccount: async (_token, accountId) => { accountIds.push(accountId); return { id: 'ig-id', username: 'testusert01' }; },
     publishingLimit: async (_token, accountId) => { accountIds.push(accountId); return { data: { quota_usage: 0 } }; },
     createMediaContainer: async (_token, accountId) => { accountIds.push(accountId); return { id: 'container-id' }; },
     containerStatus: async () => 'FINISHED',
@@ -617,7 +671,7 @@ test('Instagram publication creates a container, checks it, publishes once, and 
   const result = await publishInstagramPublication({ publicationId: 'publication-id', workspaceId: 'workspace-id', connectionService, publicationModel: model, fetchImpl: async () => response({}, 200, { 'content-type': 'image/jpeg', 'content-length': '100' }), lookupImpl: async () => [{ address: '93.184.216.34' }], now: () => new Date('2026-12-21T10:00:00Z'), sleep: async () => {} });
   assert.equal(result.status, 'PUBLISHED');
   assert.equal(result.publication.instagramMediaId, 'media-id');
-  assert.deepEqual(accountIds, ['ig-id', 'ig-id', 'ig-id', 'ig-id']);
+  assert.deepEqual(accountIds, ['ig-id', 'ig-id', 'ig-id']);
   assert.ok(calls.some((call) => call.kind === 'step' && call.update.$set.providerContainerId === 'container-id'));
   assert.ok(calls.some((call) => call.kind === 'claim_or_complete' && call.update.$set.status === 'PUBLISHED'));
 });

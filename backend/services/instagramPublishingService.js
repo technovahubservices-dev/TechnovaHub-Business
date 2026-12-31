@@ -115,8 +115,6 @@ export async function publishInstagramPublication({ publicationId, workspaceId, 
   try {
     const result = await connectionService.access(workspaceId, publication.instagramConnection, async ({ connection, token }) => {
       const graph = connectionService.graphService;
-      const account = await graph.getAccount(token, connection.instagramAccountId);
-      if (String(account.id) !== String(connection.instagramAccountId)) throw Object.assign(new Error('The connected Instagram account could not be verified.'), { code: 'instagram_account_verification_failed', status: 409 });
       let imageUrl = publication.mediaUrl;
       if (publication.mediaAsset) {
         if (!driveMediaService?.refreshForPublication) throw Object.assign(new Error('Google Drive media storage is not configured for this Instagram publication.'), { code: 'instagram_drive_not_configured', status: 503 });

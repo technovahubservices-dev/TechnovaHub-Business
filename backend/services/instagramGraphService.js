@@ -133,7 +133,9 @@ export function createInstagramGraphService({ config, fetchImpl = globalThis.fet
       if (!after || !Array.isArray(data.data) || data.data.length === 0) break;
     }
     return accounts.map((account) => ({
-      id: account?.ig_user_id || account?.id,
+      // The Business Portfolio asset ID is not the Instagram user ID used by
+      // the publishing API. Never fall back to the asset ID here.
+      id: account?.ig_user_id,
       username: account?.ig_username || account?.username,
       accountType: 'UNKNOWN',
     })).filter((account) => account.id).map((account) => ({ ...account, id: String(account.id), username: typeof account.username === 'string' ? account.username : '' }));
