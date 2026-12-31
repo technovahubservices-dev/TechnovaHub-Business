@@ -81,36 +81,62 @@ export function createInstagramConnectionService({ config, connectionModel = Ins
     if (error) return { result: 'cancelled', consumed: true };
     try {
       const exchanged = await oauthService.exchangeCode(code);
-        let accounts = await graphService.listAssignedAccounts(exchanged.accessToken);
-        let discoverySource = 'user_assigned_instagram_accounts';
-        if (!accounts.length && typeof graphService.listBusinesses === 'function' && typeof graphService.listBusinessInstagramAccounts === 'function') {
-          const businesses = await graphService.listBusinesses(exchanged.accessToken);
-          const portfolioAccounts = await Promise.all(businesses.map((business) => graphService.listBusinessInstagramAccounts(exchanged.accessToken, business.id)));
-          const seen = new Set();
-          accounts = portfolioAccounts.flat().filter((account) => account?.id && !seen.has(String(account.id)) && seen.add(String(account.id)));
-          discoverySource = 'business_portfolio_instagram_accounts';
-          logger.info?.('Instagram account discovery completed', { discoverySource, businessCount: businesses.length, accountCount: accounts.length });
-        }
-        if (!accounts.length) logger.warn?.('Instagram account discovery returned no authorized accounts', { discoverySource, accountCount: 0 });
-      if (!accounts.length) return { result: 'account_unavailable', consumed: true };
-        let selectedAccount = accounts.length === 1 ? accounts[0] : null;
-        if (selectedAccount) {
-          try {
-            selectedAccount = await graphService.getAccount(exchanged.accessToken, selectedAccount.id);
-          } catch (error) {
-            if (error instanceof InstagramGraphError && error.authRequired) throw error;
-            console.warn('Instagram account details were not returned', { code: error?.code || 'instagram_account_details_unavailable' });
-          }
-        }
-        let me = null;
+      const grantedPermissions = typeof exchanged.raw?.scope === 'string' ? exchanged.raw.scope.split(/[,\s]+/).filter(Boolean) : [];
+      logger.info?.('Instagram OAuth token exchanged', { tokenType: exchanged.tokenType || 'Bearer', grantedPermissions, hasExpiry: Boolean(exchanged.expiresAt) });
+      let accounts = await graphService.listAssignedAccounts(exchanged.accessToken);
+      let discoverySource = 'user_assigned_instagram_accounts';
+      if (!accounts.length && typeof graphService.listBusinesses === 'function' && typeof graphService.listBusinessInstagramAccounts === 'function') {
+        discoverySource = 'business_portfolio_owned_instagram_assets';
         try {
-          me = await graphService.getMe(exchanged.accessToken);
+          const businesses = await graphService.listBusinesses(exchanged.accessToken);
+          const portfolioResults = await Promise.allSettled(businesses.map((business) => graphService.listBusinessInstagramAccounts(exchanged.accessToken, business.id)));
+          const portfolioAccounts = [];
+          portfolioResults.forEach((result, index) => {
+            if (result.status === 'fulfilled') {
+              if (Array.isArray(result.value)) portfolioAccounts.push(...result.value);
+              return;
+            }
+            logger.warn?.('Instagram Business Portfolio lookup skipped', {
+              discoverySource,
+              businessId: businesses[index]?.id ? String(businesses[index].id) : undefined,
+              code: result.reason?.code || 'instagram_provider_error',
+              providerCode: result.reason?.providerCode,
+              httpStatus: result.reason?.httpStatus || result.reason?.status,
+              providerMessage: result.reason?.safeMessage,
+            });
+          });
+          const seen = new Set();
+          accounts = portfolioAccounts.filter((account) => account?.id && !seen.has(String(account.id)) && seen.add(String(account.id)));
+          logger.info?.('Instagram account discovery completed', { discoverySource, businessCount: businesses.length, accountCount: accounts.length });
+        } catch (portfolioError) {
+          logger.warn?.('Instagram Business Portfolio discovery unavailable', {
+            discoverySource,
+            code: portfolioError?.code || 'instagram_provider_error',
+            providerCode: portfolioError?.providerCode,
+            httpStatus: portfolioError?.httpStatus || portfolioError?.status,
+            providerMessage: portfolioError?.safeMessage,
+          });
+        }
+      }
+      if (!accounts.length) logger.warn?.('Instagram account discovery returned no authorized accounts', { discoverySource, accountCount: 0 });
+      if (!accounts.length) return { result: 'account_unavailable', consumed: true };
+      let selectedAccount = accounts.length === 1 ? accounts[0] : null;
+      if (selectedAccount) {
+        try {
+          selectedAccount = await graphService.getAccount(exchanged.accessToken, selectedAccount.id);
         } catch (error) {
           if (error instanceof InstagramGraphError && error.authRequired) throw error;
-          console.warn('Instagram client business identity was not returned', { code: error?.code || 'instagram_client_identity_unavailable' });
+          logger.warn?.('Instagram account details were not returned', { code: error?.code || 'instagram_account_details_unavailable' });
         }
-      const grantedPermissions = typeof exchanged.raw?.scope === 'string' ? exchanged.raw.scope.split(/\s+/).filter(Boolean) : [];
-        const connection = await saveConnection({ workspace: claimed.workspace, connectedBy: claimed.initiatedBy, token: exchanged.accessToken, tokenType: exchanged.tokenType, expiresAt: exchanged.expiresAt, metaUserId: me?.id, grantedPermissions, account: selectedAccount, accounts });
+      }
+      let me = null;
+      try {
+        me = await graphService.getMe(exchanged.accessToken);
+      } catch (error) {
+        if (error instanceof InstagramGraphError && error.authRequired) throw error;
+        logger.warn?.('Instagram client business identity was not returned', { code: error?.code || 'instagram_client_identity_unavailable' });
+      }
+      const connection = await saveConnection({ workspace: claimed.workspace, connectedBy: claimed.initiatedBy, token: exchanged.accessToken, tokenType: exchanged.tokenType, expiresAt: exchanged.expiresAt, clientBusinessId: me?.client_business_id, metaUserId: me?.id, grantedPermissions, account: selectedAccount, accounts });
       return { result: accounts.length === 1 ? 'connected' : 'select_account', consumed: true, connection: publicConnection(connection) };
     } catch (providerError) {
       console.error('Instagram OAuth callback failed', { code: providerError?.code || 'instagram_oauth_failed', providerCode: providerError?.providerCode, providerMessage: providerError?.safeMessage, httpStatus: providerError?.httpStatus, errorName: providerError?.name });

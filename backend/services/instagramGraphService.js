@@ -71,11 +71,11 @@ export function createInstagramGraphService({ config, fetchImpl = globalThis.fet
       try { data = raw ? JSON.parse(raw) : null; } catch { data = null; }
       if (!response.ok) {
         const error = providerError(data, response, 'Instagram provider rejected the request.');
-        logger.warn?.('Instagram Graph request failed', { operation, httpStatus: error.httpStatus, providerCode: error.providerCode, providerMessage: error.safeMessage });
+        logger.warn?.('Instagram Graph request failed', { operation, endpoint: `${url.origin}${url.pathname}`, httpStatus: error.httpStatus, providerCode: error.providerCode, providerMessage: error.safeMessage });
         throw error;
       }
       if (!data || typeof data !== 'object') throw new InstagramGraphError('Instagram provider returned an invalid response.', { status: 502, code: 'provider_invalid_response' });
-      logger.info?.('Instagram Graph response', { operation, httpStatus: response.status, responseFields: Object.keys(data).slice(0, 20), dataItemCount: Array.isArray(data.data) ? data.data.length : undefined, totalCount: Number.isFinite(Number(data.summary?.total_count)) ? Number(data.summary.total_count) : undefined });
+      logger.info?.('Instagram Graph response', { operation, endpoint: `${url.origin}${url.pathname}`, httpStatus: response.status, responseFields: Object.keys(data).slice(0, 20), dataItemCount: Array.isArray(data.data) ? data.data.length : undefined, totalCount: Number.isFinite(Number(data.summary?.total_count)) ? Number(data.summary.total_count) : undefined });
       return data;
     } catch (error) {
       if (error instanceof InstagramGraphError) throw error;
@@ -95,7 +95,7 @@ export function createInstagramGraphService({ config, fetchImpl = globalThis.fet
     const accounts = [];
     let after;
     for (let page = 0; page < 10; page += 1) {
-      const data = await request({ path: 'me/assigned_instagram_accounts', token, operation: 'list_assigned_instagram_accounts' });
+      const data = await request({ path: 'me/assigned_instagram_accounts', token, query: { after }, operation: 'list_assigned_instagram_accounts' });
       if (Array.isArray(data.data)) accounts.push(...data.data);
       after = data.paging?.cursors?.after;
       if (!after || !Array.isArray(data.data) || data.data.length === 0) break;
@@ -111,7 +111,7 @@ export function createInstagramGraphService({ config, fetchImpl = globalThis.fet
     const businesses = [];
     let after;
     for (let page = 0; page < 10; page += 1) {
-      const data = await request({ path: 'me/businesses', token, query: { fields: 'id', limit: 100, after }, operation: 'list_business_portfolios' });
+      const data = await request({ path: 'me/businesses', token, query: { after }, operation: 'list_business_portfolios' });
       if (Array.isArray(data.data)) businesses.push(...data.data);
       after = data.paging?.cursors?.after;
       if (!after || !Array.isArray(data.data) || data.data.length === 0) break;
@@ -123,12 +123,20 @@ export function createInstagramGraphService({ config, fetchImpl = globalThis.fet
     const accounts = [];
     let after;
     for (let page = 0; page < 10; page += 1) {
-      const data = await request({ path: `${segment(businessId, 'Business portfolio ID')}/instagram_accounts`, token, query: { fields: 'id,username', limit: 100, after }, operation: 'list_business_instagram_accounts' });
+      // Business Portfolio accounts are InstagramBusinessAsset objects. The
+      // old /instagram_accounts edge is an IGUser edge and is not the
+      // Business Portfolio asset-discovery contract used by Unified Login.
+      // The asset ID is not the publishable IG user ID, so prefer ig_user_id.
+      const data = await request({ path: `${segment(businessId, 'Business portfolio ID')}/owned_instagram_assets`, token, query: { after }, operation: 'list_business_owned_instagram_assets' });
       if (Array.isArray(data.data)) accounts.push(...data.data);
       after = data.paging?.cursors?.after;
       if (!after || !Array.isArray(data.data) || data.data.length === 0) break;
     }
-    return accounts.filter((account) => account?.id).map((account) => ({ id: String(account.id), username: typeof account.username === 'string' ? account.username : '', accountType: 'UNKNOWN' }));
+    return accounts.map((account) => ({
+      id: account?.ig_user_id || account?.id,
+      username: account?.ig_username || account?.username,
+      accountType: 'UNKNOWN',
+    })).filter((account) => account.id).map((account) => ({ ...account, id: String(account.id), username: typeof account.username === 'string' ? account.username : '' }));
   }
 
   async function getAccount(token, accountId) {

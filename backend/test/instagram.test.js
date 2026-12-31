@@ -5,7 +5,7 @@ import test from 'node:test';
 import { readMetaConfig } from '../config/meta.js';
 import { decryptToken, encryptToken } from '../utils/tokenEncryption.js';
 import { createInstagramAuthorizationUrl, createInstagramOAuthService } from '../services/instagramOAuthService.js';
-import { createInstagramGraphService } from '../services/instagramGraphService.js';
+import { createInstagramGraphService, InstagramGraphError } from '../services/instagramGraphService.js';
 import { createInstagramConnectionService } from '../services/instagramConnectionService.js';
 import { createInstagramLifecycleService, verifyMetaSignedRequest } from '../services/instagramLifecycleService.js';
 import { publishInstagramPublication, recoverStaleInstagramPublications, validateInstagramImageUrl } from '../services/instagramPublishingService.js';
@@ -180,11 +180,24 @@ test('Unified Login Graph calls use supported identity fields without account_ty
   assert.equal(calls[0].url.includes('instagram.com'), false);
 });
 
+test('Business Portfolio fallback reads owned Instagram assets and stores the IG user ID', async () => {
+  const calls = [];
+  const graph = createInstagramGraphService({ config, fetchImpl: async (url, options) => {
+    calls.push({ url: String(url), options });
+    return response({ data: [{ id: 'asset-id', ig_user_id: 'ig-user-id', ig_username: 'owned-account' }] });
+  } });
+  const accounts = await graph.listBusinessInstagramAccounts('token-value', '2065160907521932');
+  assert.deepEqual(accounts, [{ id: 'ig-user-id', username: 'owned-account', accountType: 'UNKNOWN' }]);
+  assert.equal(new URL(calls[0].url).href, 'https://graph.facebook.com/v27.0/2065160907521932/owned_instagram_assets');
+  assert.equal(calls[0].options.headers.Authorization, 'Bearer token-value');
+  assert.equal(calls[0].url.includes('/instagram_accounts'), false);
+});
+
 test('Instagram discovery falls back to authorized Business portfolio assets without accepting client-supplied IDs', async () => {
   let created;
   const service = createInstagramConnectionService({
     config,
-    oauthService: { claim: async () => ({ workspace: 'workspace-id', initiatedBy: 'user-id' }), exchangeCode: async () => ({ accessToken: 'token-value', tokenType: 'Bearer', raw: {} }) },
+    oauthService: { claim: async () => ({ workspace: 'workspace-id', initiatedBy: 'user-id' }), exchangeCode: async () => ({ accessToken: 'token-value', tokenType: 'Bearer', raw: { scope: 'instagram_basic instagram_content_publish' } }) },
     graphService: {
       listAssignedAccounts: async () => [],
       listBusinesses: async () => [{ id: 'business-1' }],
@@ -203,6 +216,8 @@ test('Instagram discovery falls back to authorized Business portfolio assets wit
   assert.notEqual(created.instagramAccountId, 'ig-unexpected');
   assert.equal(created.workspace, 'workspace-id');
   assert.equal(created.metaUserId, 'meta-user');
+  assert.deepEqual(created.grantedPermissions, ['instagram_basic', 'instagram_content_publish']);
+  assert.equal(created.credentials.tokenType, 'Bearer');
 });
 
 test('Instagram account selection preserves metaUserId from the initial OAuth connection', async () => {
@@ -435,19 +450,50 @@ test('Instagram discovery reports account_unavailable when user and Business por
   assert.deepEqual(result, { result: 'account_unavailable', consumed: true });
 });
 
-test('Instagram discovery turns a Business portfolio permission error into a sanitized authorization failure', async () => {
-  const error = Object.assign(new Error('Permission denied for business assets'), { code: 'instagram_provider_error', providerCode: '200', httpStatus: 403, safeMessage: 'Permission denied for business assets' });
-  let logged;
+test('Instagram discovery treats the Business Portfolio error 100 as an optional lookup failure', async () => {
+  const error = new InstagramGraphError("Unsupported get request. Object with ID '2065160907521932' does not exist, cannot be loaded due to missing permissions, or does not support this operation.", { providerCode: '100', httpStatus: 400 });
+  const logs = [];
   const service = createInstagramConnectionService({
     config,
-    logger: { warn: (message, details) => { logged = { message, details }; }, info: () => {} },
+    logger: { warn: (message, details) => { logs.push({ message, details }); }, info: () => {} },
     oauthService: { claim: async () => ({ workspace: 'workspace-id', initiatedBy: 'user-id' }), exchangeCode: async () => ({ accessToken: 'token-value', raw: {} }) },
-    graphService: { listAssignedAccounts: async () => [], listBusinesses: async () => { throw error; }, listBusinessInstagramAccounts: async () => [] },
+    graphService: { listAssignedAccounts: async () => [], listBusinesses: async () => [{ id: '2065160907521932' }], listBusinessInstagramAccounts: async () => { throw error; } },
     connectionModel: {},
   });
   const result = await service.callback({ state: 'state', browser: 'browser', code: 'code' });
-  assert.equal(result.result, 'authorization_failed');
-  assert.equal(logged, undefined);
+  assert.equal(result.result, 'account_unavailable');
+  assert.equal(result.consumed, true);
+  const logged = logs.find((entry) => entry.details?.providerCode === '100');
+  assert.ok(logged);
+  assert.equal(logged.details.httpStatus, 400);
+  assert.match(logged.details.providerMessage, /Unsupported get request/);
+});
+
+test('A failed Business Portfolio lookup does not hide an account returned by another portfolio', async () => {
+  let created;
+  const portfolioError = new InstagramGraphError('Portfolio is not available to this token.', { providerCode: '100', httpStatus: 400 });
+  const service = createInstagramConnectionService({
+    config,
+    logger: { warn: () => {}, info: () => {} },
+    oauthService: { claim: async () => ({ workspace: 'workspace-id', initiatedBy: 'user-id' }), exchangeCode: async () => ({ accessToken: 'token-value', tokenType: 'Bearer', raw: {} }) },
+    graphService: {
+      listAssignedAccounts: async () => [],
+      listBusinesses: async () => [{ id: 'unavailable-business' }, { id: 'available-business' }],
+      listBusinessInstagramAccounts: async (_token, businessId) => {
+        if (businessId === 'unavailable-business') throw portfolioError;
+        return [{ id: 'ig-authorized', username: 'authorized' }];
+      },
+      getAccount: async (_token, accountId) => ({ id: accountId, username: 'authorized' }),
+      getMe: async () => ({ id: 'meta-user' }),
+    },
+    connectionModel: {
+      findOne: () => ({ select: () => ({ lean: async () => null }) }),
+      create: async (value) => { created = value; return { ...value, _id: 'connection-id' }; },
+    },
+  });
+  const result = await service.callback({ state: 'state', browser: 'browser', code: 'code' });
+  assert.equal(result.result, 'connected');
+  assert.equal(created.instagramAccountId, 'ig-authorized');
 });
 
 test('Unified Login account verification accepts an identity response without account_type', async () => {
