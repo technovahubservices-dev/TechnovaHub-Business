@@ -22,4 +22,6 @@ test('temporary Creative Testing page is wired to the development endpoint', () 
   assert.match(page, /creativeTestingApi\.generate/);
   assert.match(page, /disabled=\{state\.running\}/);
   assert.match(page, /dataUrl/);
+assert.match(page, /Download Image/);
+assert.match(page, /download=\{state\.result\.image\.filename \|\| 'creative-testing-image\.png'\}/);
 });

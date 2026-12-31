@@ -39,7 +39,10 @@ export default function CreativeTestingPage() {
       <div className="section-intro"><h2>{state.result.caption?.title || 'Generated caption'}</h2><p>Development test result · {state.result.deduplicated ? 'deduplicated' : 'generated'}</p></div>
       <p className="creative-testing-caption">{state.result.caption?.content}</p>
       {state.result.caption?.suggestedCta && <p><strong>CTA:</strong> {state.result.caption.suggestedCta}</p>}
-      {state.result.image?.dataUrl && <img className="creative-testing-image" src={state.result.image.dataUrl} alt="Generated branded promotional test image" />}
+      {state.result.image?.dataUrl && <>
+        <img className="creative-testing-image" src={state.result.image.dataUrl} alt="Generated branded promotional test image" />
+        <a className="button button-secondary" href={state.result.image.dataUrl} download={state.result.image.filename || 'creative-testing-image.png'}>Download Image</a>
+      </>}
       <small>Saved locally as {state.result.image?.filename || 'the development test image'}.</small>
     </div>}
   </section>;
