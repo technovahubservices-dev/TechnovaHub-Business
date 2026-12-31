@@ -94,7 +94,10 @@ export function createInstagramGraphService({ config, fetchImpl = globalThis.fet
   }
 
   async function getMe(token) {
-    return request({ path: 'me', token, query: { fields: 'id,client_business_id' }, operation: 'get_me' });
+    // Normal Facebook Login for Business user tokens may read the user ID but
+    // cannot read client_business_id. Business Portfolio discovery uses the
+    // supported /me/businesses and owned_instagram_assets edges instead.
+    return request({ path: 'me', token, query: { fields: 'id' }, operation: 'get_me' });
   }
 
   async function debugToken(token) {

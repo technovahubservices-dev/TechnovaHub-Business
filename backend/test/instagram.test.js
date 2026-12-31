@@ -306,7 +306,7 @@ test('Instagram discovery falls back to authorized Business portfolio assets wit
       listBusinesses: async () => [{ id: 'business-1' }],
       listBusinessInstagramAccounts: async (_token, businessId) => businessId === 'business-1' ? [{ id: 'ig-authorized', username: 'authorized' }] : [{ id: 'ig-unexpected', username: 'unexpected' }],
       getAccount: async (_token, accountId) => ({ id: accountId, username: 'authorized' }),
-      getMe: async () => ({ id: 'meta-user', client_business_id: 'business-1' }),
+      getMe: async () => ({ id: 'meta-user' }),
     },
     connectionModel: {
       findOne: () => ({ select: () => ({ lean: async () => null }) }),
@@ -319,7 +319,7 @@ test('Instagram discovery falls back to authorized Business portfolio assets wit
   assert.notEqual(created.instagramAccountId, 'ig-unexpected');
   assert.equal(created.workspace, 'workspace-id');
   assert.equal(created.metaUserId, 'meta-user');
-  assert.equal(created.clientBusinessId, 'business-1');
+  assert.equal(created.clientBusinessId, '');
   assert.deepEqual(created.grantedPermissions, ['instagram_basic', 'instagram_content_publish']);
   assert.equal(created.credentials.tokenType, 'Bearer');
 });
@@ -647,7 +647,7 @@ test('Unified Login account verification accepts an identity response without ac
   assert.equal(calls[0].url.includes('account_type'), false);
 });
 
-test('Instagram getMe requests the user ID and available client Business ID', async () => {
+test('Instagram getMe requests only the user ID for a normal Facebook user access token', async () => {
   const calls = [];
   const graph = createInstagramGraphService({ config, fetchImpl: async (url, options) => {
     calls.push({ url: String(url), options });
@@ -655,7 +655,7 @@ test('Instagram getMe requests the user ID and available client Business ID', as
   } });
   const result = await graph.getMe('token-value');
   assert.deepEqual(result, { id: 'meta-user-id' });
-  assert.equal(new URL(calls[0].url).searchParams.get('fields'), 'id,client_business_id');
+  assert.equal(new URL(calls[0].url).searchParams.get('fields'), 'id');
 });
 
 test('connection verification preserves a previously stored account type when Unified Login omits it', async () => {
