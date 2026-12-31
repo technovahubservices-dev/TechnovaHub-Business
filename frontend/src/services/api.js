@@ -143,6 +143,8 @@ export const googlePostAutomationApi = {
   updateBranding: async ({ businessAddress, connectionId, logo, removeLogo = false }) => { const form = new FormData(); if (businessAddress !== undefined) form.append('businessAddress', businessAddress); if (connectionId) form.append('connectionId', connectionId); if (logo) form.append('logo', logo); if (removeLogo) form.append('removeLogo', 'true'); return (await api.patch('/google-post-automation/branding', form, { timeout: 90_000 })).data; },
   removeBrandingLogo: async () => (await api.delete('/google-post-automation/branding/logo')).data,
   generateWeekly: async (input) => (await api.post('/google-post-generation/weekly', input)).data,
+  runWeeklyAutomationTest: async (input) => (await api.post('/google-post-generation/run-weekly-automation-test', input)).data,
+  runProductionWeeklyAutomationTest: async (input) => (await api.post('/google-post-generation/run-production-weekly-automation-test', input)).data,
   retryFailedWeeklyGeneration: async (input) => (await api.post('/google-post-generation/weekly-recovery/dec-31-2026', input)).data,
   generateTest: async (input) => (await api.post('/google-post-generation/generate-test', input)).data,
   schedule: async (draftId, input) => (await api.post(`/google-post-scheduling/drafts/${draftId}/schedule`, input)).data,

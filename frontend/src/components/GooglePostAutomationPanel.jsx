@@ -16,9 +16,10 @@ const weekdays = [
 
 const developmentWeeklySchedulerBypass = import.meta.env.DEV
   && import.meta.env.VITE_TECHNOVAHUB_DEV_WEEKLY_SCHEDULER_BYPASS === 'true';
+const developmentWeeklyAutomationTestEnabled = import.meta.env.DEV
+  && import.meta.env.VITE_TECHNOVAHUB_DEV_WEEKLY_AUTOMATION_TEST === 'true';
+const productionWeeklyAutomationTestEnabled = import.meta.env.VITE_TECHNOVAHUB_PROD_WEEKLY_AUTOMATION_TEST === 'true';
 const minimumGenerationLeadTimeMinutes = developmentWeeklySchedulerBypass ? 1 : 15;
-const failedWeeklyRecoveryGenerationAt = '2026-12-31T06:41:00.000Z';
-const failedWeeklyRecoveryScheduledAt = '2026-12-31T06:56:00.000Z';
 
 function scopeFor({ workspaceId, target, connection }) {
   return {
@@ -38,15 +39,6 @@ function validTimezone(value) {
     return false;
   }
 }
-
-async function generationSlotKeyFor(scope) {
-  const identity = `${scope.businessId}:${scope.connectionId}:${scope.accountId}:${scope.locationId}:${new Date(failedWeeklyRecoveryScheduledAt).toISOString()}:STANDARD`;
-  if (!window.crypto?.subtle) throw new Error('Secure slot identity calculation is unavailable in this browser.');
-  const digest = await window.crypto.subtle.digest('SHA-256', new TextEncoder().encode(identity));
-  return [...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, '0')).join('');
-}
-
-const failedWeeklyRecoveryLeadTimeMinutes = (new Date(failedWeeklyRecoveryScheduledAt).getTime() - new Date(failedWeeklyRecoveryGenerationAt).getTime()) / 60_000;
 
 function formFromSettings(value = {}) {
   return {
@@ -72,7 +64,7 @@ export default function GooglePostAutomationPanel({ workspaceId, target, setTarg
   const [settings, setSettings] = useState(null);
   const [form, setForm] = useState({ publishToGoogle: true, publishToInstagram: false, instagramConnection: '', automaticPostsEnabled: false, imageAutomationEnabled: false, postMode: 'SUGGESTIONS_ONLY', postingFrequency: 'WEEKLY', preferredPostingDays: [], preferredPostingTimes: ['10:00'], generationLeadTimeMinutes: 1440, timezone: 'UTC', enabledContentCategories: [] });
   const [instagramState, setInstagramState] = useState({ loading: false, error: '', connections: [] });
-  const [state, setState] = useState({ loading: false, saving: false, generating: false, recovering: false, error: '', errorCode: '', message: '' });
+  const [state, setState] = useState({ loading: false, saving: false, generating: false, recovering: false, weeklyTesting: false, error: '', errorCode: '', message: '' });
   const [recoveryResponse, setRecoveryResponse] = useState(null);
   const testGenerationInFlight = useRef(false);
   const [consent, setConsent] = useState(false);
@@ -252,20 +244,30 @@ export default function GooglePostAutomationPanel({ workspaceId, target, setTarg
     }
   }
 
-  async function retryFailedWeeklyGeneration() {
-    if (state.recovering || state.loading || !['business_owner', 'administrator'].includes(workspaceRole)) return;
-    if (!window.confirm(`Retry the failed Dec 31, 2026 weekly generation once? The ${failedWeeklyRecoveryLeadTimeMinutes}-minute generation lead time is preserved. This will generate a draft and image for review only; it will not publish automatically.`)) return;
-    setState((current) => ({ ...current, recovering: true, error: '', errorCode: '', message: '' }));
+  async function runWeeklyAutomationTest() {
+    if (!(developmentWeeklyAutomationTestEnabled || productionWeeklyAutomationTestEnabled) || state.weeklyTesting || state.loading || workspaceRole !== 'business_owner') return;
+    const productionTest = productionWeeklyAutomationTestEnabled;
+    const confirmation = productionTest
+      ? 'Run the authorized production weekly automation test? It will generate one caption and one branded image, auto-approve only this test draft after validation, and schedule Google and Instagram publishing using the existing consent and connected-account settings.'
+      : 'Run the development weekly automation test? It will generate one caption and one branded image as a draft for review. Nothing will be published automatically.';
+    if (!window.confirm(confirmation)) return;
+    setState((current) => ({ ...current, weeklyTesting: true, error: '', errorCode: '', message: '' }));
     setRecoveryResponse(null);
     try {
-      const generationSlotKey = await generationSlotKeyFor(scope);
-      const result = await googlePostAutomationApi.retryFailedWeeklyGeneration({ ...scope, generationSlotKey });
+      const result = productionWeeklyAutomationTestEnabled
+        ? await googlePostAutomationApi.runProductionWeeklyAutomationTest(scope)
+        : await googlePostAutomationApi.runWeeklyAutomationTest(scope);
       setRecoveryResponse(result);
-      setState((current) => ({ ...current, recovering: false, message: result.recovery === 'DEDUPLICATED' ? 'Recovery was already completed; no new generation was started.' : `Recovery request accepted (${result.recovery || 'QUEUED'}). The generated draft will remain pending review.` }));
+      const message = result.deduplicated
+        ? 'The weekly automation test already exists; no duplicate generation or publication schedule was created.'
+        : productionTest
+          ? `Production weekly automation test queued (${result.status || 'QUEUED'}). Google and Instagram publication are scheduled through the existing workers; provider publication is not yet confirmed.`
+          : 'Development weekly automation test completed. The draft and branded image are ready for review; nothing was published.';
+      setState((current) => ({ ...current, weeklyTesting: false, message }));
       await load();
       onChanged?.(settings);
     } catch (error) {
-      setState((current) => ({ ...current, recovering: false, error: apiMessage(error, 'The failed weekly generation could not be retried.'), errorCode: error.response?.data?.code || '' }));
+      setState((current) => ({ ...current, weeklyTesting: false, error: apiMessage(error, 'The weekly automation test could not be completed.'), errorCode: error.response?.data?.code || '' }));
       setRecoveryResponse(error.response?.data || null);
     }
   }
@@ -330,7 +332,7 @@ export default function GooglePostAutomationPanel({ workspaceId, target, setTarg
         <label className="post-checkbox-row"><input type="checkbox" checked={consent} onChange={(event) => setConsent(event.target.checked)} /><span><strong>Consent to automatic Google Post publishing</strong><small>Consent version: {settings?.consentVersion ?? 'not recorded'}</small></span></label>
         <label className="post-checkbox-row"><input type="checkbox" checked={form.imageAutomationEnabled} onChange={(event) => update('imageAutomationEnabled', event.target.checked)} /><span><strong>Use rotating Drive images</strong><small>Requires a batch of at least 10 images and an approved HTTPS media proxy.</small></span></label>
       </div>
-      <div className="post-automation-actions"><button className="button button-primary" type="submit" disabled={state.saving || state.loading}><Save size={16} /> {state.saving ? 'Saving...' : 'Save settings'}</button><button className="button button-secondary" type="button" onClick={generateWeekly} disabled={state.generating || state.loading}><CalendarClock size={16} /> {state.generating ? 'Generating...' : 'Generate weekly drafts'}</button><button className="button button-quiet" type="button" onClick={generateTestDraft} disabled={state.generating || state.loading}>Generate one test draft</button>{['business_owner', 'administrator'].includes(workspaceRole) && <button className="button button-secondary" type="button" onClick={() => void retryFailedWeeklyGeneration()} disabled={state.recovering || state.loading}><RefreshCw size={16} /> {state.recovering ? 'Retrying failed weekly generation…' : 'Retry Failed Weekly Generation'}</button>}{consent && <button className="button button-quiet" type="button" onClick={revoke} disabled={state.saving}><RefreshCw size={16} /> Revoke consent</button>}</div>
+      <div className="post-automation-actions"><button className="button button-primary" type="submit" disabled={state.saving || state.loading}><Save size={16} /> {state.saving ? 'Saving...' : 'Save settings'}</button><button className="button button-secondary" type="button" onClick={generateWeekly} disabled={state.generating || state.loading}><CalendarClock size={16} /> {state.generating ? 'Generating...' : 'Generate weekly drafts'}</button><button className="button button-quiet" type="button" onClick={generateTestDraft} disabled={state.generating || state.loading}>Generate one test draft</button>{(developmentWeeklyAutomationTestEnabled || productionWeeklyAutomationTestEnabled) && workspaceRole === 'business_owner' && <button className="button button-secondary" type="button" onClick={() => void runWeeklyAutomationTest()} disabled={state.weeklyTesting || state.loading}><RefreshCw size={16} /> {state.weeklyTesting ? 'Running Weekly Automation Test…' : 'Run Weekly Automation Test'}</button>}{consent && <button className="button button-quiet" type="button" onClick={revoke} disabled={state.saving}><RefreshCw size={16} /> Revoke consent</button>}</div>
       {recoveryResponse && <details className="post-recovery-response"><summary>Weekly recovery response</summary><pre>{JSON.stringify(recoveryResponse, null, 2)}</pre></details>}
     </form>
     <GooglePostMediaLibrary workspaceId={workspaceId} target={target} selectedConnectionId={selectedConnectionId} workspaceRole={workspaceRole} />
