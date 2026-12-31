@@ -7,7 +7,7 @@ import GoogleLocationLink from '../models/GoogleLocationLink.js';
 import GooglePostWeeklyGeneration from '../models/GooglePostWeeklyGeneration.js';
 import { createGooglePostGenerationService } from '../services/googlePostGenerationService.js';
 import { claimWeeklyProviderAttempt } from '../services/googlePostWeeklyGenerationGuard.js';
-import { isAIQuotaBypassAuthorized, isDevelopmentAIQuotaBypassAuthorized, isProductionAIQuotaTestAuthorized } from '../config/development.js';
+import { isAIQuotaBypassAuthorized, isDevelopmentAIQuotaBypassAuthorized, isDevelopmentWeeklyAutomationTestAuthorized, isProductionAIQuotaTestAuthorized, DEVELOPMENT_WEEKLY_AUTOMATION_TEST_ENV } from '../config/development.js';
 
 const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64');
 const scope = { workspace: 'workspace-quota', googleConnection: 'connection-quota', accountId: 'account-quota', locationId: 'location-quota', userId: 'user-quota' };
@@ -348,4 +348,26 @@ test('manual AI and image generation remain available without weekly quota enfor
 test('CUSTOM frequency remains rejected for recurring AI generation', async () => {
   const service = createGooglePostGenerationService({ weeklyModel: null, gemini: { generate: async () => assert.fail('Gemini must not run') } });
   await assert.rejects(() => service.weekly({ ...scope, settings: { ...weeklySettings('SUGGESTIONS_ONLY', 1), postingFrequency: 'CUSTOM' } }), (error) => error.code === 'recurring_frequency_weekly_required');
+});
+
+test('development weekly automation test mode requires development, its explicit flag and the existing owner-scoped AI bypass', () => {
+  const previous = { nodeEnv: process.env.NODE_ENV, flag: process.env[DEVELOPMENT_WEEKLY_AUTOMATION_TEST_ENV], bypass: process.env.TECHNOVAHUB_DEV_AI_QUOTA_BYPASS, workspace: process.env.TECHNOVAHUB_DEV_AI_QUOTA_BYPASS_WORKSPACE_ID, user: process.env.TECHNOVAHUB_DEV_AI_QUOTA_BYPASS_USER_ID };
+  const business = { owner: 'owner-weekly-test', members: [] };
+  try {
+    process.env.NODE_ENV = 'development';
+    process.env[DEVELOPMENT_WEEKLY_AUTOMATION_TEST_ENV] = 'true';
+    assert.equal(isDevelopmentWeeklyAutomationTestAuthorized({ workspace: 'workspace-lock', userId: 'owner-weekly-test', business }), false);
+    process.env.TECHNOVAHUB_DEV_AI_QUOTA_BYPASS = 'true';
+    process.env.TECHNOVAHUB_DEV_AI_QUOTA_BYPASS_WORKSPACE_ID = 'workspace-lock';
+    process.env.TECHNOVAHUB_DEV_AI_QUOTA_BYPASS_USER_ID = 'owner-weekly-test';
+    assert.equal(isDevelopmentWeeklyAutomationTestAuthorized({ workspace: 'workspace-lock', userId: 'owner-weekly-test', business }), true);
+    process.env.NODE_ENV = 'production';
+    assert.equal(isDevelopmentWeeklyAutomationTestAuthorized({ workspace: 'workspace-lock', userId: 'owner-weekly-test', business }), false);
+  } finally {
+    if (previous.nodeEnv === undefined) delete process.env.NODE_ENV; else process.env.NODE_ENV = previous.nodeEnv;
+    if (previous.flag === undefined) delete process.env[DEVELOPMENT_WEEKLY_AUTOMATION_TEST_ENV]; else process.env[DEVELOPMENT_WEEKLY_AUTOMATION_TEST_ENV] = previous.flag;
+    if (previous.bypass === undefined) delete process.env.TECHNOVAHUB_DEV_AI_QUOTA_BYPASS; else process.env.TECHNOVAHUB_DEV_AI_QUOTA_BYPASS = previous.bypass;
+    if (previous.workspace === undefined) delete process.env.TECHNOVAHUB_DEV_AI_QUOTA_BYPASS_WORKSPACE_ID; else process.env.TECHNOVAHUB_DEV_AI_QUOTA_BYPASS_WORKSPACE_ID = previous.workspace;
+    if (previous.user === undefined) delete process.env.TECHNOVAHUB_DEV_AI_QUOTA_BYPASS_USER_ID; else process.env.TECHNOVAHUB_DEV_AI_QUOTA_BYPASS_USER_ID = previous.user;
+  }
 });

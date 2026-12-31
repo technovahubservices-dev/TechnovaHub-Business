@@ -13,6 +13,8 @@ import GoogleDriveMedia from '../models/GoogleDriveMedia.js';
 import mongoose from 'mongoose';
 
 const keyFor = ({ workspace, googleConnection, accountId, locationId, publicationAt, category, instructions, mediaId }) => createHash('sha256').update(JSON.stringify({ workspace: String(workspace), googleConnection: String(googleConnection), accountId: String(accountId), locationId: String(locationId), publicationAt: new Date(publicationAt).toISOString(), category, instructions: instructions || '', mediaId: mediaId ? String(mediaId) : '' })).digest('hex');
+const weeklyAutomationTestKey = ({ workspace, googleConnection, accountId, locationId, draftId }) => `weekly-automation-test:v1:${createHash('sha256').update(`${workspace}:${googleConnection}:${accountId}:${locationId}:${draftId}`).digest('hex')}`;
+const isWeeklyAutomationTestSchedule = (schedule) => String(schedule?.idempotencyKey || '').startsWith('weekly-automation-test:v1:');
 const validAutomatic = (settings, now) => settings?.automaticPostsEnabled === true && settings.postMode === 'AUTOMATIC' && settings.consentStatus === 'GRANTED' && settings.consentVersion === 'v1' && settings.consentAcceptedAt && new Date(settings.consentAcceptedAt) <= now && !settings.consentRevokedAt;
 
 export function parseOneTimePublicationAt({ scheduledAt, localDate, localTime, timezone }) {
@@ -54,8 +56,24 @@ export async function createOneTimeGooglePostSchedule({ workspace, googleConnect
   }
 }
 
-export async function runOneTimeGooglePostScheduleRecovery({ scheduleId, expectedVersion, now = new Date(), limit = 50, scheduleModel = GooglePostOneTimeSchedule, settingsModel = GooglePostAutomationSettings, connectionModel = GoogleConnection, generationService, scheduleAction = createScheduledAction, operationModel = GooglePostPublicationOperation, draftModel = ContentDraft, mediaModel = GoogleDriveMedia }) {
-  const filter = scheduleId ? { _id: scheduleId, status: { $in: ['SCHEDULED', 'DRAFT_READY'] }, publicationAt: { $gt: now }, ...(expectedVersion ? { version: Number(expectedVersion) } : {}) } : { status: { $in: ['SCHEDULED', 'DRAFT_READY'] }, generationAt: { $lte: now }, publicationAt: { $gt: now } };
+export async function createWeeklyAutomationTestPublicationSchedule({ workspace, googleConnection, accountId, locationId, draft, publicationAt, timezone, createdBy, scheduleModel = GooglePostOneTimeSchedule } = {}) {
+  if (!workspace || !googleConnection || !accountId || !locationId || !draft?._id) throw Object.assign(new Error('Weekly automation test publication identity is incomplete.'), { code: 'weekly_test_schedule_identity_invalid', status: 400 });
+  const idempotencyKey = weeklyAutomationTestKey({ workspace, googleConnection, accountId, locationId, draftId: draft._id });
+  const existing = await scheduleModel.findOne({ idempotencyKey }).lean();
+  if (existing) return { schedule: existing, deduplicated: true };
+  try {
+    const schedule = await scheduleModel.create({ workspace, googleConnection, accountId, locationId, publicationAt: new Date(publicationAt), generationAt: new Date(), timezone, category: draft.topicType === 'EVENT' ? 'EVENT' : draft.topicType === 'OFFER' ? 'OFFER' : 'STANDARD', mediaAsset: draft.mediaAsset, status: 'DRAFT_READY', draft: draft._id, idempotencyKey, createdBy });
+    return { schedule, deduplicated: false };
+  } catch (error) {
+    if (error?.code === 11000) return { schedule: await scheduleModel.findOne({ idempotencyKey }).lean(), deduplicated: true };
+    throw error;
+  }
+}
+
+export async function runOneTimeGooglePostScheduleRecovery({ scheduleId, expectedVersion, now = new Date(), limit = 50, scheduleModel = GooglePostOneTimeSchedule, settingsModel = GooglePostAutomationSettings, connectionModel = GoogleConnection, generationService, scheduleAction = createScheduledAction, operationModel = GooglePostPublicationOperation, draftModel = ContentDraft, mediaModel = GoogleDriveMedia, crossPublisher = null, mediaService = null }) {
+  const filter = scheduleId
+    ? { _id: scheduleId, status: { $in: ['SCHEDULED', 'DRAFT_READY'] }, $or: [{ publicationAt: { $gt: now } }, { idempotencyKey: { $regex: '^weekly-automation-test:v1:' } }], ...(expectedVersion ? { version: Number(expectedVersion) } : {}) }
+    : { status: { $in: ['SCHEDULED', 'DRAFT_READY'] }, generationAt: { $lte: now }, $or: [{ publicationAt: { $gt: now } }, { idempotencyKey: { $regex: '^weekly-automation-test:v1:' } }] };
   const due = await scheduleModel.find(filter).sort({ generationAt: 1 }).limit(limit).lean();
   const results = [];
   for (const candidate of due) {
@@ -63,32 +81,57 @@ export async function runOneTimeGooglePostScheduleRecovery({ scheduleId, expecte
     if (!claimed) continue;
     try {
       const settings = await settingsModel.findOne({ workspace: claimed.workspace, googleConnection: claimed.googleConnection, accountId: claimed.accountId, locationId: claimed.locationId }).lean();
-      if (!validAutomatic(settings, now) || claimed.publicationAt <= now) throw Object.assign(new Error('Automatic publishing eligibility changed.'), { code: 'eligibility_changed' });
+      const weeklyAutomationTest = isWeeklyAutomationTestSchedule(claimed);
+      if (!validAutomatic(settings, now) || (!weeklyAutomationTest && claimed.publicationAt <= now)) throw Object.assign(new Error('Automatic publishing eligibility changed.'), { code: 'eligibility_changed' });
       const connection = await connectionModel.findOne({ _id: claimed.googleConnection }).select('user').lean();
-      const draft = await generationService.generate({ workspace: claimed.workspace, googleConnection: claimed.googleConnection, accountId: claimed.accountId, locationId: claimed.locationId, type: claimed.category, category: claimed.category, instructions: claimed.instructions, scheduledAt: claimed.publicationAt, timezone: claimed.timezone, userId: connection.user, slotKey: `one-time:${claimed.idempotencyKey}`, generateImage: !claimed.mediaAsset });
+      const persistedTestDraft = isWeeklyAutomationTestSchedule(claimed) && claimed.draft
+        ? await draftModel.findOne({ _id: claimed.draft, workspace: claimed.workspace, googleConnection: claimed.googleConnection, accountId: claimed.accountId, locationId: claimed.locationId }).lean()
+        : null;
+      const draft = persistedTestDraft || await generationService.generate({ workspace: claimed.workspace, googleConnection: claimed.googleConnection, accountId: claimed.accountId, locationId: claimed.locationId, type: claimed.category, category: claimed.category, instructions: claimed.instructions, scheduledAt: claimed.publicationAt, timezone: claimed.timezone, userId: connection.user, slotKey: `one-time:${claimed.idempotencyKey}`, generateImage: !claimed.mediaAsset });
       if (draft.status === 'REJECTED' || draft.approvalStatus === 'REJECTED') {
         await scheduleModel.updateOne({ _id: claimed._id, status: 'GENERATING', version: claimed.version }, { $set: { status: 'FAILED', draft: draft._id, errorReason: 'draft_rejected' } });
         results.push({ id: claimed._id, status: 'FAILED', reasonCode: 'draft_rejected' });
         continue;
       }
-      if (draft.mediaAsset && !claimed.mediaAsset) {
+      if (draft.mediaAsset && (weeklyAutomationTest || !claimed.mediaAsset)) {
         const mediaQuery = mediaModel.findOne({ _id: draft.mediaAsset, workspace: claimed.workspace });
         const media = typeof mediaQuery?.select === 'function' ? await mediaQuery.select('status').lean() : await mediaQuery;
         if (media?.status !== 'AVAILABLE') {
-          const status = media?.status === 'REJECTED' ? 'FAILED' : 'DRAFT_READY';
-          const reasonCode = media?.status === 'REJECTED' ? 'media_rejected' : 'media_pending_review';
-          await scheduleModel.updateOne({ _id: claimed._id, status: 'GENERATING', version: claimed.version }, { $set: { status, draft: draft._id, errorReason: reasonCode } });
-          results.push({ id: claimed._id, status, reasonCode });
-          continue;
+          if (weeklyAutomationTest && media?.status === 'PENDING_REVIEW') {
+            const promoted = await mediaModel.updateOne(
+              { _id: draft.mediaAsset, workspace: claimed.workspace, googleConnection: claimed.googleConnection, status: 'PENDING_REVIEW', source: 'AI_GENERATED' },
+              { $set: { status: 'AVAILABLE', reviewedBy: claimed.createdBy, reviewedAt: now } },
+            );
+            if (promoted?.modifiedCount === 1 || promoted?.matchedCount === 1) {
+              // Continue through the normal publication validation with the
+              // same generated asset; no provider or format checks are skipped.
+            } else {
+              await scheduleModel.updateOne({ _id: claimed._id, status: 'GENERATING', version: claimed.version }, { $set: { status: 'DRAFT_READY', draft: draft._id, errorReason: 'media_pending_review' } });
+              results.push({ id: claimed._id, status: 'DRAFT_READY', reasonCode: 'media_pending_review' });
+              continue;
+            }
+          } else {
+            const status = media?.status === 'REJECTED' ? 'FAILED' : 'DRAFT_READY';
+            const reasonCode = media?.status === 'REJECTED' ? 'media_rejected' : 'media_pending_review';
+            await scheduleModel.updateOne({ _id: claimed._id, status: 'GENERATING', version: claimed.version }, { $set: { status, draft: draft._id, errorReason: reasonCode } });
+            results.push({ id: claimed._id, status, reasonCode });
+            continue;
+          }
         }
       }
-      await draftModel.updateOne({ _id: draft._id, workspace: claimed.workspace }, { $set: { approvalStatus: 'APPROVED' } });
-      const queued = await scheduleGeneratedDraft({ draft: { ...draft, approvalStatus: 'APPROVED' }, settings: { ...settings, googleConnection: claimed.googleConnection, accountId: claimed.accountId, locationId: claimed.locationId }, workspace: claimed.workspace, userId: connection.user, oneTimeSchedule: claimed._id, mediaAsset: claimed.mediaAsset, operationModel, scheduleAction, draftModel, mediaModel });
+      if (weeklyAutomationTest) {
+        await draftModel.updateOne(
+          { _id: draft._id, workspace: claimed.workspace, googleConnection: claimed.googleConnection, accountId: claimed.accountId, locationId: claimed.locationId, approvalStatus: { $ne: 'REJECTED' } },
+          { $set: { approvalStatus: 'APPROVED' } },
+        );
+      }
+      if (!weeklyAutomationTest) await draftModel.updateOne({ _id: draft._id, workspace: claimed.workspace }, { $set: { approvalStatus: 'APPROVED' } });
+      const queued = await scheduleGeneratedDraft({ draft: { ...draft, approvalStatus: 'APPROVED' }, settings: { ...settings, googleConnection: claimed.googleConnection, accountId: claimed.accountId, locationId: claimed.locationId }, workspace: claimed.workspace, userId: connection.user, oneTimeSchedule: claimed._id, mediaAsset: claimed.mediaAsset || draft.mediaAsset, operationModel, scheduleAction, draftModel, mediaModel, crossPublisher, mediaService });
       if (queued.reasonCode === 'media_pending_review') {
         await draftModel.updateOne({ _id: draft._id, workspace: claimed.workspace }, { $set: { approvalStatus: 'PENDING' } });
       }
       await scheduleModel.updateOne({ _id: claimed._id, status: 'GENERATING', version: claimed.version }, { $set: { status: queued.queued ? 'QUEUED' : 'DRAFT_READY', draft: draft._id, operation: queued.operation?._id } });
-      results.push({ id: claimed._id, status: queued.queued ? 'QUEUED' : 'DRAFT_READY' });
+      results.push({ id: claimed._id, status: queued.queued ? 'QUEUED' : 'DRAFT_READY', publicationResults: { google: { status: queued.queued ? 'QUEUED' : 'DRAFT_READY', operationId: queued.operation?._id ? String(queued.operation._id) : null }, instagram: queued.instagramPublication ? { status: queued.instagramPublication.status, publicationId: String(queued.instagramPublication.id) } : { status: queued.instagramReason ? 'FAILED_TO_SCHEDULE' : 'NOT_REQUESTED', reasonCode: queued.instagramReason || null } } });
     } catch (error) {
       const persistedOperation = typeof operationModel.findOne === 'function'
         ? await operationModel.findOne({ workspace: claimed.workspace, oneTimeSchedule: claimed._id }).lean().catch(() => null)

@@ -565,7 +565,7 @@ export function createGooglePostGenerationService({ gemini, businessContextLoade
 
   return {
     generate,
-    weekly: async ({ workspace, googleConnection, accountId, locationId, settings, userId, now = new Date(), leadTimeMs }) => {
+    weekly: async ({ workspace, googleConnection, accountId, locationId, settings, userId, now = new Date(), leadTimeMs, forcedSlot = null, testRunId = null }) => {
       validateRecurringWeeklySettings(settings);
       if (settings.postMode === 'AUTOMATIC' && settings.automaticPostsEnabled) validateAutomaticWeeklySettings(settings);
       const business = await Business.findById(workspace).select('owner members').lean();
@@ -575,7 +575,7 @@ export function createGooglePostGenerationService({ gemini, businessContextLoade
       const drafts = [];
       const skippedSlots = [];
       const slotsByWeek = new Map();
-      for (const slot of weeklyGenerationSlots(settings, now, leadTimeMs)) {
+      for (const slot of (forcedSlot ? [forcedSlot] : weeklyGenerationSlots(settings, now, leadTimeMs))) {
         const weekKey = automaticWeeklyWeekKey({ scheduledAt: slot.scheduledAt, timezone });
         if (!slotsByWeek.has(weekKey)) slotsByWeek.set(weekKey, slot);
       }
@@ -587,7 +587,7 @@ export function createGooglePostGenerationService({ gemini, businessContextLoade
           continue;
         }
         const slotKey = generationSlotKey(scope);
-        const weekKey = automaticWeeklyWeekKey({ scheduledAt, timezone });
+        const weekKey = testRunId ? 'TEST-WEEKLY-V1' : automaticWeeklyWeekKey({ scheduledAt, timezone });
         const allSlots = weeklyGenerationSlots(settings, now, leadTimeMs, { dueOnly: false });
         const slotIndex = allSlots.findIndex((slot) => slot.scheduledAt.getTime() === scheduledAt.getTime());
         const categories = settings.enabledContentCategories || [];

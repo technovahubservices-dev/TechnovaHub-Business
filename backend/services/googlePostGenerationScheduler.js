@@ -163,7 +163,7 @@ export async function scheduleGeneratedDraft({ draft, settings, workspace, userI
   }
 }
 
-export async function runWeeklyGooglePostGeneration({ gemini, redis, logger = console, limit = 50, now = new Date(), generationLeadTimeMs = undefined, intervalMs = googlePostSchedulerIntervalMs(), settingsModel = GooglePostAutomationSettings, connectionModel = GoogleConnection, linkModel = GoogleLocationLink, operationModel = GooglePostPublicationOperation, draftModel = ContentDraft, mediaModel = GoogleDriveMedia, generationService, scheduleAction = createScheduledAction, crossPublisher = null, mediaService = null }) {
+export async function runWeeklyGooglePostGeneration({ gemini, redis, logger = console, limit = 50, now = new Date(), generationLeadTimeMs = undefined, intervalMs = googlePostSchedulerIntervalMs(), settingsModel = GooglePostAutomationSettings, connectionModel = GoogleConnection, linkModel = GoogleLocationLink, operationModel = GooglePostPublicationOperation, draftModel = ContentDraft, mediaModel = GoogleDriveMedia, generationService, scheduleAction = createScheduledAction, crossPublisher = null, mediaService = null, workspaceId = null, forceRun = false, testRunId = null }) {
   const schedulerIntervalMs = normalizeGooglePostSchedulerIntervalMs(intervalMs);
   const pageSize = Math.min(100, Math.max(1, Number(limit) || 50));
   logger.info?.('Google Post weekly generation started', { settingsPageSize: pageSize });
@@ -171,7 +171,7 @@ export async function runWeeklyGooglePostGeneration({ gemini, redis, logger = co
   const results = [];
   let afterId;
   while (true) {
-    const filter = { postMode: { $in: ['AUTOMATIC', 'SUGGESTIONS_ONLY'] }, ...(afterId ? { _id: { $gt: afterId } } : {}) };
+    const filter = { postMode: { $in: ['AUTOMATIC', 'SUGGESTIONS_ONLY'] }, ...(workspaceId ? { workspace: workspaceId } : {}), ...(afterId ? { _id: { $gt: afterId } } : {}) };
     const settingsRows = await settingsModel.find(filter).sort({ _id: 1 }).limit(pageSize).lean();
     if (!settingsRows.length) break;
   for (const settings of settingsRows) {
@@ -238,18 +238,22 @@ export async function runWeeklyGooglePostGeneration({ gemini, redis, logger = co
     try {
       logger.info?.('Google Post generation stage started', { workspace, mode: settings.postMode, scheduledTimezone: settings.timezone });
       const dueSlots = weeklyGenerationSlots(settings, runAt, generationLeadTimeMs);
-      dueSlotCount = dueSlots.length;
+      const forcedSlot = forceRun && !dueSlots.length
+        ? weeklyGenerationSlots(settings, runAt, generationLeadTimeMs, { dueOnly: false }).find((slot) => slot.generationAt > runAt)
+        : null;
+      const effectiveSlots = forcedSlot ? [forcedSlot] : dueSlots;
+      dueSlotCount = effectiveSlots.length;
       logger.info?.('Google Post generation slots evaluated', {
         workspace,
         now: runAt.toISOString(),
         timezone: settings.timezone,
         configuredDays: settings.preferredPostingDays,
         configuredTimes: settings.preferredPostingTimes,
-        dueSlotCount: dueSlots.length,
-        nextDueScheduledAt: dueSlots[0]?.scheduledAt?.toISOString(),
-        nextDueGenerationAt: dueSlots[0]?.generationAt?.toISOString(),
+        dueSlotCount: effectiveSlots.length,
+        nextDueScheduledAt: effectiveSlots[0]?.scheduledAt?.toISOString(),
+        nextDueGenerationAt: effectiveSlots[0]?.generationAt?.toISOString(),
       });
-      const generatedDrafts = await service.weekly({ workspace: settings.workspace, googleConnection: settings.googleConnection, accountId: settings.accountId, locationId: settings.locationId, settings, userId: connection.user, now: runAt, leadTimeMs: generationLeadTimeMs });
+      const generatedDrafts = await service.weekly({ workspace: settings.workspace, googleConnection: settings.googleConnection, accountId: settings.accountId, locationId: settings.locationId, settings, userId: connection.user, now: runAt, leadTimeMs: generationLeadTimeMs, forcedSlot, testRunId });
       const skippedSlots = Array.isArray(generatedDrafts.skippedSlots) ? generatedDrafts.skippedSlots : [];
       // Keep one draft per persisted slot even if a provider or recovered run
       // returns the same slot more than once in a single batch.
@@ -262,7 +266,7 @@ export async function runWeeklyGooglePostGeneration({ gemini, redis, logger = co
       });
       const scheduled = [];
       if (settings.postMode === 'AUTOMATIC') {
-        const weeklySlotKeys = new Set(dueSlots.map((slot) => generationSlotKey({
+        const weeklySlotKeys = new Set(effectiveSlots.map((slot) => generationSlotKey({
           workspace: settings.workspace,
           googleConnection: settings.googleConnection,
           accountId: settings.accountId,
@@ -301,7 +305,7 @@ export async function runWeeklyGooglePostGeneration({ gemini, redis, logger = co
       const operations = settings.postMode === 'AUTOMATIC' && typeof operationModel.find === 'function' ? await operationModel.find({ workspace: settings.workspace, googleConnection: settings.googleConnection, accountId: settings.accountId, locationId: settings.locationId, status: { $in: ['SCHEDULED', 'QUEUED'] } }).sort({ scheduledAt: 1 }).limit(1).lean() : [];
       const scheduleStatus = calculateGooglePostScheduleStatus(settings, new Date(), generationLeadTimeMs, operations[0]?.scheduledAt ?? null);
       const skippedReason = skippedSlots[0]?.reasonCode ?? null;
-      const result = { workspace, generated: drafts.length, scheduled: scheduled.filter((item) => item.queued).length, deduplicated: scheduled.filter((item) => item.deduplicated).length, dueSlotCount, skipped: skippedSlots.length, skippedSlots, mode: settings.postMode, status: drafts.length || scheduled.length ? 'COMPLETED' : skippedSlots.length ? 'SKIPPED' : 'NO_DUE_SLOTS', ...(skippedReason ? { reasonCode: skippedReason } : {}) };
+      const result = { workspace, generated: drafts.length, draftIds: drafts.map((draft) => String(draft._id)).filter(Boolean), scheduled: scheduled.filter((item) => item.queued).length, deduplicated: scheduled.filter((item) => item.deduplicated).length, dueSlotCount, skipped: skippedSlots.length, skippedSlots, mode: settings.postMode, status: drafts.length || scheduled.length ? 'COMPLETED' : skippedSlots.length ? 'SKIPPED' : 'NO_DUE_SLOTS', ...(skippedReason ? { reasonCode: skippedReason } : {}) };
       const executionStatus = { lastResult: result.status === 'COMPLETED' ? 'SUCCESS' : result.status, lastError: skippedReason, generatedCount: drafts.length, ...scheduleStatus };
       if (result.status === 'COMPLETED') executionStatus.lastSuccessAt = runAt;
       await writeStatus(executionStatus);

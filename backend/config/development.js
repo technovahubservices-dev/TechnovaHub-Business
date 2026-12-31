@@ -2,6 +2,7 @@ export const DEVELOPMENT_WEEKLY_SCHEDULER_BYPASS_ENV = 'TECHNOVAHUB_DEV_WEEKLY_S
 export const DEVELOPMENT_AI_QUOTA_BYPASS_ENV = 'TECHNOVAHUB_DEV_AI_QUOTA_BYPASS';
 export const DEVELOPMENT_AI_QUOTA_BYPASS_WORKSPACE_ENV = 'TECHNOVAHUB_DEV_AI_QUOTA_BYPASS_WORKSPACE_ID';
 export const DEVELOPMENT_AI_QUOTA_BYPASS_USER_ENV = 'TECHNOVAHUB_DEV_AI_QUOTA_BYPASS_USER_ID';
+export const DEVELOPMENT_WEEKLY_AUTOMATION_TEST_ENV = 'TECHNOVAHUB_DEV_WEEKLY_AUTOMATION_TEST';
 export const PRODUCTION_AI_QUOTA_TEST_MODE_ENV = 'TECHNOVAHUB_PROD_AI_QUOTA_TEST_MODE';
 export const PRODUCTION_AI_QUOTA_TEST_WORKSPACE_ENV = 'TECHNOVAHUB_PROD_AI_QUOTA_TEST_WORKSPACE_ID';
 export const PRODUCTION_AI_QUOTA_TEST_OWNER_ENV = 'TECHNOVAHUB_PROD_AI_QUOTA_TEST_OWNER_USER_ID';
@@ -46,6 +47,12 @@ export function isProductionAIQuotaTestAuthorized({ workspace, userId, business,
 
 export function isAIQuotaBypassAuthorized(input = {}) {
   return isDevelopmentAIQuotaBypassAuthorized(input) || isProductionAIQuotaTestAuthorized(input);
+}
+
+export function isDevelopmentWeeklyAutomationTestAuthorized({ workspace, userId, business } = {}) {
+  return process.env.NODE_ENV === 'development'
+    && process.env[DEVELOPMENT_WEEKLY_AUTOMATION_TEST_ENV] === 'true'
+    && isDevelopmentAIQuotaBypassAuthorized({ workspace, userId, business });
 }
 
 export function weeklyGenerationLeadTimeMinimum() {

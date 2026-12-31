@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createGooglePostManualWeeklyTestController } from '../controllers/googlePostGenerationController.js';
-import { createGooglePostGenerationService } from '../services/googlePostGenerationService.js';
+import { createGooglePostGenerationService, generationSlotKey } from '../services/googlePostGenerationService.js';
 import Business from '../models/Business.js';
 import ContentDraft from '../models/ContentDraft.js';
 
@@ -53,6 +53,48 @@ test('enabled manual weekly test is one-time per selected Google target and rema
   assert.equal(first.body.draft.approvalStatus, 'PENDING');
   await new Promise((resolve) => setImmediate(resolve));
   assert.deepEqual(audits.map((event) => event.action), ['google_post.manual_weekly_test_started', 'google_post.manual_weekly_test_completed']);
+});
+
+test('development owner weekly automation test uses one deterministic run, bypasses application quota and remains draft-only', async () => {
+  const inputs = [];
+  const requestOwner = request('business_owner');
+  const chain = (value) => ({ select() { return this; }, lean: async () => value });
+  const controller = createGooglePostManualWeeklyTestController({
+    service: { generate: async (input) => { inputs.push(input); return { _id: 'draft-automation-test', status: 'DRAFT', approvalStatus: 'PENDING', mediaAsset: 'image-1' }; } },
+    ownerOnly: true,
+    enabled: () => true,
+    isAuthorized: () => true,
+    businessModel: { findById: () => chain({ owner: requestOwner.user._id }) },
+    settingsModel: { findOne: () => chain({ postingFrequency: 'WEEKLY', timezone: 'Asia/Kolkata', enabledContentCategories: ['updates'] }) },
+    manualTestModel: { findOne: () => chain(null) },
+    draftModel: { findOne: () => chain(null) },
+    resolveScope: async () => true,
+    auditRecorder: async () => {},
+  });
+  const result = response();
+  await controller(requestOwner, result);
+  assert.equal(result.statusCode, 201);
+  assert.equal(result.body.testRunId, 'weekly-automation-test:v1');
+  assert.equal(result.body.publicationCreated, false);
+  assert.equal(inputs.length, 1);
+  assert.equal(inputs[0].manualWeeklyTest, true);
+  assert.equal(inputs[0].testingQuotaBypass, true);
+  assert.equal(inputs[0].brandingMode, 'ONE_TIME_TEST');
+  assert.equal(inputs[0].slotKey, generationSlotKey({ workspace: requestOwner.tenant.businessId, googleConnection: scope.connectionId, accountId: scope.accountId, locationId: scope.locationId, scheduledAt: new Date(0), topicType: 'weekly-automation-test:v1' }));
+});
+
+test('development weekly automation test is owner-only', async () => {
+  const controller = createGooglePostManualWeeklyTestController({
+    service: { generate: async () => { throw new Error('must not generate'); } },
+    ownerOnly: true,
+    enabled: () => true,
+    businessModel: { findById: () => ({ select() { return this; }, lean: async () => ({ owner: 'different-owner' }) }) },
+    resolveScope: async () => true,
+  });
+  const result = response();
+  await controller(request('administrator'), result);
+  assert.equal(result.statusCode, 403);
+  assert.equal(result.body.code, 'owner_required');
 });
 
 function inMemoryClaimModel() {

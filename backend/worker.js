@@ -37,7 +37,7 @@ import GooglePostPublicationOperation from './models/GooglePostPublicationOperat
 import { recoverStaleGooglePostOperations, startGooglePostRecoveryScheduler, discoverEligibleGooglePostWorkspaces, dispatchWorkspaceRecovery, acquireRecoveryLock, renewRecoveryLock, releaseRecoveryLock } from './services/googlePostRecoveryService.js';
 import { reconcileGooglePostOperation } from './services/googlePostReconciliationService.js';
 import { googlePostSchedulerIntervalMs, runWeeklyGooglePostGeneration, startGooglePostGenerationScheduler } from './services/googlePostGenerationScheduler.js';
-import { runOneTimeGooglePostScheduleRecovery, startOneTimeGooglePostScheduleScheduler } from './services/googlePostOneTimeScheduleService.js';
+import { createWeeklyAutomationTestPublicationSchedule, runOneTimeGooglePostScheduleRecovery, startOneTimeGooglePostScheduleScheduler } from './services/googlePostOneTimeScheduleService.js';
 import { startManagementTaskScheduler } from './services/managementTaskScheduler.js';
 import { installProcessStreamGuards, processRuntimeDiagnostics } from './services/processStreamGuard.js';
 import { createMonthlyAnalyticsReportService, MONTHLY_REPORT_JOB } from './services/monthlyAnalyticsReportService.js';
@@ -230,7 +230,7 @@ if (!redis) {
     });
     const postRecoveryScheduler = postSchedulers.recovery;
     const postGenerationScheduler = postSchedulers.generation;
-    const oneTimePostScheduler = startOneTimeGooglePostScheduleScheduler({ run: () => runOneTimeGooglePostScheduleRecovery({ generationService, scheduleAction: undefined }) });
+    const oneTimePostScheduler = startOneTimeGooglePostScheduleScheduler({ run: () => runOneTimeGooglePostScheduleRecovery({ generationService, scheduleAction: undefined, crossPublisher: weeklyCrossPublisher, mediaService: googleDriveMedia }) });
     const managementTaskScheduler = startManagementTaskScheduler({ timeZone: process.env.MANAGEMENT_TASK_TIMEZONE || 'UTC' });
     console.info('Management task scheduler initialized', { intervalMs: 60 * 60 * 1000 });
     const worker = new Worker(queueName, async (job, token) => {
@@ -371,7 +371,30 @@ if (!redis) {
       }
       if (job.name === 'GOOGLE_POST_RECONCILE') return reconcileGooglePostOperation({ operationId: job.data.operationId, workspaceId: job.data.workspace, connectionService: googleConnection });
       if (job.name === 'GOOGLE_POST_ONE_TIME_GENERATION') {
-        return runOneTimeGooglePostScheduleRecovery({ scheduleId: job.data.scheduleId, expectedVersion: job.data.version, generationService });
+        return runOneTimeGooglePostScheduleRecovery({ scheduleId: job.data.scheduleId, expectedVersion: job.data.version, generationService, crossPublisher: weeklyCrossPublisher, mediaService: googleDriveMedia });
+      }
+      if (job.name === 'GOOGLE_POST_WEEKLY_AUTOMATION_TEST') {
+        const result = await runWeeklyGooglePostGeneration({
+          gemini: ai,
+          redis: redisClient,
+          generationService,
+          workspaceId: job.data.workspace,
+          forceRun: true,
+          testRunId: job.data.testRunId,
+          intervalMs: postGenerationIntervalMs,
+          crossPublisher: weeklyCrossPublisher,
+          mediaService: googleDriveMedia,
+        });
+        let testSchedule = null;
+        const generatedDraftId = result?.[0]?.draftIds?.[0];
+        if (generatedDraftId) {
+          const draft = await ContentDraft.findOne({ _id: generatedDraftId, workspace: job.data.workspace, googleConnection: job.data.googleConnection, accountId: job.data.accountId, locationId: job.data.locationId }).lean();
+          if (draft) {
+            testSchedule = await createWeeklyAutomationTestPublicationSchedule({ workspace: job.data.workspace, googleConnection: job.data.googleConnection, accountId: job.data.accountId, locationId: job.data.locationId, draft, publicationAt: new Date(Date.now() + 5 * 60 * 1000), timezone: job.data.timezone || 'UTC', createdBy: job.data.ownerUserId });
+          }
+        }
+        console.info('Google Post weekly automation test completed', { jobId: job.id, workspace: String(job.data.workspace), testRunId: job.data.testRunId, result: result?.[0]?.status, generated: result?.[0]?.generated, scheduled: result?.[0]?.scheduled, testPublicationScheduleId: testSchedule?.schedule?._id ? String(testSchedule.schedule._id) : undefined, testPublicationDeduplicated: testSchedule?.deduplicated });
+        return result;
       }
       if (job.name === 'GOOGLE_POST_WEEKLY_RECOVERY') {
         const result = await recoverDecemberWeeklySlot({ ...job.data, generationService });
