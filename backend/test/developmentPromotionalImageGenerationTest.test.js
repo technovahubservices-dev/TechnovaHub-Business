@@ -10,6 +10,7 @@ import {
   developmentPromotionalImageTestSlotKey,
   runDevelopmentPromotionalImageGenerationTest,
 } from '../services/developmentPromotionalImageGenerationTestService.js';
+import { resolveProductionCreativeTestFixture } from '../scripts/runDevelopmentPromotionalImageGenerationTest.js';
 
 const baseEnv = () => ({
   NODE_ENV: 'development',
@@ -35,6 +36,35 @@ test('development image test requires exact development mode and explicit flag',
 test('development image test uses only an in-memory test namespace and provider keys', () => {
   assert.equal(assertDevelopmentPromotionalImageTestEnvironment(baseEnv()).namespace, 'technovahub:development:image-test');
   assert.doesNotThrow(() => assertDevelopmentPromotionalImageTestEnvironment({ ...baseEnv(), MONGODB_URI: 'production-uri', REDIS_URL: 'production-redis' }));
+});
+
+test('production scope rejects invalid connection IDs before Mongo-backed lookups', async () => {
+  await assert.rejects(() => resolveProductionCreativeTestFixture({
+    request: { tenant: { businessId: '507f1f77bcf86cd799439701' }, user: { _id: '507f1f77bcf86cd799439702' } },
+    models: {
+      Business: { findOne: () => ({ select: () => ({ lean: async () => ({ _id: '507f1f77bcf86cd799439701' }) }) }) },
+      GooglePostAutomationSettings: { findOne: () => ({ select: () => ({ lean: async () => ({ googleConnection: 'development-promotional-image-test-google-connection', accountId: '123', locationId: '456' }) }) }) },
+    },
+  }), (error) => error.code === 'creative_testing_google_scope_invalid' && error.status === 409);
+});
+
+test('production scope passes only the validated real connection and linked location to the fixture', async () => {
+  const calls = [];
+  const query = (value) => ({ select: () => ({ lean: async () => value }) });
+  const result = await resolveProductionCreativeTestFixture({
+    request: { tenant: { businessId: '507f1f77bcf86cd799439701' }, user: { _id: '507f1f77bcf86cd799439702' } },
+    models: {
+      Business: { findOne: (filter) => { calls.push(['business', filter]); return query({ _id: '507f1f77bcf86cd799439701', owner: '507f1f77bcf86cd799439702' }); } },
+      GooglePostAutomationSettings: { findOne: () => query({ googleConnection: '507f1f77bcf86cd799439703', accountId: '123', locationId: '456', timezone: 'Asia/Kolkata' }) },
+      GoogleConnection: { findOne: (filter) => { calls.push(['connection', filter]); return query({ _id: '507f1f77bcf86cd799439703' }); } },
+      GoogleLocationLink: { findOne: (filter) => { calls.push(['link', filter]); return query({ _id: 'link-1' }); } },
+    },
+  });
+  assert.equal(result.connection._id, '507f1f77bcf86cd799439703');
+  assert.equal(result.accountId, '123');
+  assert.equal(result.locationId, '456');
+  assert.equal(calls.find(([kind]) => kind === 'connection')[1]._id, '507f1f77bcf86cd799439703');
+  assert.equal(calls.find(([kind]) => kind === 'link')[1].googleConnection, '507f1f77bcf86cd799439703');
 });
 
 test('production creative testing does not require or use the development Redis namespace', () => {

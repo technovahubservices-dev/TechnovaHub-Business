@@ -1,4 +1,5 @@
 import dotenv from 'dotenv';
+import mongoose from 'mongoose';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { readAiConfig } from '../config/ai.js';
@@ -15,6 +16,10 @@ import {
   creativeTestingOutputDirectory,
   runDevelopmentPromotionalImageGenerationTest,
 } from '../services/developmentPromotionalImageGenerationTestService.js';
+import Business from '../models/Business.js';
+import GoogleConnection from '../models/GoogleConnection.js';
+import GoogleLocationLink from '../models/GoogleLocationLink.js';
+import GooglePostAutomationSettings from '../models/GooglePostAutomationSettings.js';
 
 dotenv.config();
 
@@ -75,20 +80,52 @@ function developmentProviderEnv(env) {
   };
 }
 
+function validGoogleResource(value) {
+  return /^\d+$/.test(String(value || '').trim()) ? String(value).trim() : null;
+}
+
+export async function resolveProductionCreativeTestFixture({ request, models = {} } = {}) {
+  const workspace = String(request?.tenant?.businessId || '').trim();
+  const userId = String(request?.user?._id || '').trim();
+  if (!mongoose.isObjectIdOrHexString(workspace) || !mongoose.isObjectIdOrHexString(userId)) {
+    throw Object.assign(new Error('A valid authenticated workspace and user are required for production Creative Testing.'), { code: 'creative_testing_scope_invalid', status: 400 });
+  }
+
+  const businessModel = models.Business || Business;
+  const connectionModel = models.GoogleConnection || GoogleConnection;
+  const linkModel = models.GoogleLocationLink || GoogleLocationLink;
+  const settingsModel = models.GooglePostAutomationSettings || GooglePostAutomationSettings;
+  const business = await businessModel.findOne({ _id: workspace, $or: [{ owner: userId }, { members: { $elemMatch: { user: userId, role: { $in: ['administrator', 'manager', 'staff', 'team_member'] } } } }] }).select('businessName owner members').lean();
+  if (!business) throw Object.assign(new Error('The authenticated user does not have access to this workspace.'), { code: 'creative_testing_workspace_forbidden', status: 403 });
+  const settings = await settingsModel.findOne({ workspace }).select('googleConnection accountId locationId timezone').lean();
+  const connectionId = String(settings?.googleConnection || '').trim();
+  const accountId = validGoogleResource(settings?.accountId);
+  const locationId = validGoogleResource(settings?.locationId);
+  if (!mongoose.isObjectIdOrHexString(connectionId) || !accountId || !locationId) {
+    throw Object.assign(new Error('The workspace has no valid configured Google connection and location.'), { code: 'creative_testing_google_scope_invalid', status: 409 });
+  }
+  const connection = await connectionModel.findOne({ _id: connectionId, workspace, user: userId }).select('_id').lean();
+  if (!connection) throw Object.assign(new Error('The configured Google connection is not owned by this workspace user.'), { code: 'creative_testing_google_connection_forbidden', status: 403 });
+  const link = await linkModel.findOne({ workspace, googleConnection: connectionId, accountResource: `accounts/${accountId}`, locationResource: `accounts/${accountId}/locations/${locationId}`, status: 'linked' }).select('_id').lean();
+  if (!link) throw Object.assign(new Error('The configured Google location is not linked to this workspace connection.'), { code: 'creative_testing_google_location_unlinked', status: 409 });
+  return { user: { _id: userId }, business: { ...business, _id: workspace }, connection: { _id: connectionId }, accountId, locationId, timezone: String(settings?.timezone || 'UTC') };
+}
+
 function safeError(error) {
   return String(error?.message || error || 'Development promotional image test failed')
     .replace(/bearer\s+[^\s]+/ig, 'Bearer [redacted]')
     .slice(0, 500);
 }
 
-export async function runDevelopmentPromotionalImageGenerationTestScript({ env = process.env } = {}) {
+export async function runDevelopmentPromotionalImageGenerationTestScript({ env = process.env, request } = {}) {
   assertDevelopmentPromotionalImageTestEnvironment(env);
+  const activeFixture = env.NODE_ENV === 'production' ? await resolveProductionCreativeTestFixture({ request }) : fixture;
   const providerEnv = developmentProviderEnv(env);
-  const settings = { workspace: fixture.business._id, logoAssetId: 'development-branding-logo', businessAddress: 'Development test address' };
+  const settings = { workspace: activeFixture.business._id, logoAssetId: 'development-branding-logo', businessAddress: 'Development test address' };
   const settingsModel = { findOne: () => chain(settings) };
   const logoBuffer = await createSyntheticDevelopmentLogo();
   const assetService = { readBuffer: async ({ assetId, workspaceId }) => {
-    if (assetId !== settings.logoAssetId || workspaceId !== fixture.business._id) throw new Error('Development branding asset scope mismatch.');
+    if (assetId !== settings.logoAssetId || workspaceId !== activeFixture.business._id) throw new Error('Development branding asset scope mismatch.');
     return { buffer: logoBuffer, mimeType: 'image/png' };
   } };
   const brandingLoader = createWorkspaceBrandingService({ assetService, settingsModel }).loadForGeneration;
@@ -105,7 +142,7 @@ export async function runDevelopmentPromotionalImageGenerationTestScript({ env =
     driveMediaService,
     brandingLoader,
     draftModel,
-    businessModel: createInMemoryBusinessModel(fixture.business),
+    businessModel: createInMemoryBusinessModel(activeFixture.business),
     settingsModel,
     workspacePreferencesLoader: async () => ({ businessContext: 'Synthetic development context.', replyTone: 'PROFESSIONAL', generationPreferences: {} }),
     businessContextLoader: async () => ({ businessName: fixture.business.businessName, description: 'Synthetic development business context.', services: ['Synthetic development service'], targetAudience: 'Development test audience', location: 'Development test address' }),
@@ -115,7 +152,7 @@ export async function runDevelopmentPromotionalImageGenerationTestScript({ env =
     generationLimits: { maxTextGenerationsPerDay: 1, maxImageGenerationsPerDay: 1 },
     contentRegenerationLimit: 0,
   });
-  const result = await runDevelopmentPromotionalImageGenerationTest({ generationService, fixture, draftModel, mediaModel, publicationOperationModel: { findOne: () => chain(null) } });
+  const result = await runDevelopmentPromotionalImageGenerationTest({ generationService, fixture: activeFixture, draftModel, mediaModel, publicationOperationModel: { findOne: () => chain(null) } });
   return { ...result, media: mediaModel.records.find((item) => String(item._id) === String(result.draft?.mediaAsset)) || null };
 }
 

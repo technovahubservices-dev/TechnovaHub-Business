@@ -19,7 +19,7 @@ export function createDevelopmentCreativeTestingController({ runTest = runDevelo
     if (inFlight) return res.status(409).json({ error: 'A creative test is already running.', code: 'creative_testing_in_flight' });
     inFlight = true;
     try {
-      const result = await runTest({ env });
+      const result = await runTest({ env, request: req });
       const media = result.media;
       const imageDataUrl = media?.localPath
         ? `data:${media.mimeType};base64,${(await readFile(media.localPath)).toString('base64')}`
