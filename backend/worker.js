@@ -48,6 +48,7 @@ import { createGoogleDriveMediaAssetService } from './services/googleDriveMediaA
 import { createWorkspaceBrandingService } from './services/workspaceBrandingService.js';
 import AIGenerationUsage from './models/AIGenerationUsage.js';
 import GoogleDriveMedia from './models/GoogleDriveMedia.js';
+import ContentDraft from './models/ContentDraft.js';
 import { deliverPostPublishedEmailNotification } from './services/postPublishedEmailService.js';
 import { executeSeoAudit, seoAuditRecoveryIntervalMs } from './services/seoAuditJobService.js';
 import { recoverStaleSeoAudits } from './services/seoAuditRecoveryService.js';
