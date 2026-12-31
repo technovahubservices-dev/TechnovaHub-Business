@@ -17,7 +17,8 @@ const weekdays = [
 const developmentWeeklySchedulerBypass = import.meta.env.DEV
   && import.meta.env.VITE_TECHNOVAHUB_DEV_WEEKLY_SCHEDULER_BYPASS === 'true';
 const minimumGenerationLeadTimeMinutes = developmentWeeklySchedulerBypass ? 1 : 15;
-const failedWeeklyRecoveryScheduledAt = '2026-12-31T06:41:00.000Z';
+const failedWeeklyRecoveryGenerationAt = '2026-12-31T06:41:00.000Z';
+const failedWeeklyRecoveryScheduledAt = '2026-12-31T06:56:00.000Z';
 
 function scopeFor({ workspaceId, target, connection }) {
   return {
@@ -44,6 +45,8 @@ async function generationSlotKeyFor(scope) {
   const digest = await window.crypto.subtle.digest('SHA-256', new TextEncoder().encode(identity));
   return [...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, '0')).join('');
 }
+
+const failedWeeklyRecoveryLeadTimeMinutes = (new Date(failedWeeklyRecoveryScheduledAt).getTime() - new Date(failedWeeklyRecoveryGenerationAt).getTime()) / 60_000;
 
 function formFromSettings(value = {}) {
   return {
@@ -251,7 +254,7 @@ export default function GooglePostAutomationPanel({ workspaceId, target, setTarg
 
   async function retryFailedWeeklyGeneration() {
     if (state.recovering || state.loading || !['business_owner', 'administrator'].includes(workspaceRole)) return;
-    if (!window.confirm('Retry the failed Dec 31, 2026 weekly generation once? This will generate a draft and image for review only; it will not publish automatically.')) return;
+    if (!window.confirm(`Retry the failed Dec 31, 2026 weekly generation once? The ${failedWeeklyRecoveryLeadTimeMinutes}-minute generation lead time is preserved. This will generate a draft and image for review only; it will not publish automatically.`)) return;
     setState((current) => ({ ...current, recovering: true, error: '', errorCode: '', message: '' }));
     setRecoveryResponse(null);
     try {

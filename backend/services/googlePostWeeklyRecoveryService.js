@@ -11,7 +11,9 @@ import { generationSlotKey } from './googlePostGenerationService.js';
 import { isProductionAIQuotaTestAuthorized } from '../config/development.js';
 
 export const FAILED_DECEMBER_WEEKLY_SLOT = Object.freeze({
-  scheduledAt: new Date('2026-12-31T06:41:00.000Z'),
+  // The scheduler's generation lead time is 15 minutes before publication.
+  generationAt: new Date('2026-12-31T06:41:00.000Z'),
+  scheduledAt: new Date('2026-12-31T06:56:00.000Z'),
   weekKey: '2026-W53',
 });
 

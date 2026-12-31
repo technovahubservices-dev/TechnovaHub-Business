@@ -79,6 +79,12 @@ test('valid recovery calls the existing generation service once and never create
   } finally { restore(); }
 });
 
+test('the recovery target keeps the 15-minute generation lead time separate from publication time', () => {
+  assert.equal(FAILED_DECEMBER_WEEKLY_SLOT.generationAt.toISOString(), '2026-12-31T06:41:00.000Z');
+  assert.equal(FAILED_DECEMBER_WEEKLY_SLOT.scheduledAt.toISOString(), '2026-12-31T06:56:00.000Z');
+  assert.equal(FAILED_DECEMBER_WEEKLY_SLOT.scheduledAt.getTime() - FAILED_DECEMBER_WEEKLY_SLOT.generationAt.getTime(), 15 * 60 * 1000);
+});
+
 test('a duplicate retry with an existing draft is deduplicated without provider work', async () => {
   const restore = env();
   try {
@@ -108,6 +114,9 @@ test('recovery requires an eligible failed claim and exact slot identity', async
   try {
     await assert.rejects(() => validateDecemberWeeklyRecovery(baseInput({ weeklyModel: { findOne: () => query({ textState: 'COMPLETED' }) } })), (error) => error.code === 'weekly_recovery_claim_not_eligible');
     await assert.rejects(() => validateDecemberWeeklyRecovery(baseInput({ slotKey: `${slotKey}-other` })), (error) => error.code === 'weekly_recovery_slot_mismatch');
+    const generationLeadSlotKey = generationSlotKey({ workspace, googleConnection: connection, accountId, locationId, scheduledAt: FAILED_DECEMBER_WEEKLY_SLOT.generationAt, topicType: 'STANDARD' });
+    assert.notEqual(generationLeadSlotKey, slotKey);
+    await assert.rejects(() => validateDecemberWeeklyRecovery(baseInput({ slotKey: generationLeadSlotKey })), (error) => error.code === 'weekly_recovery_slot_mismatch');
   } finally { restore(); }
 });
 
