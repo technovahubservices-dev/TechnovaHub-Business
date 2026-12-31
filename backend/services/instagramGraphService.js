@@ -147,6 +147,52 @@ export function createInstagramGraphService({ config, fetchImpl = globalThis.fet
     })).filter((account) => account.id).map((account) => ({ ...account, id: String(account.id), username: typeof account.username === 'string' ? account.username : '' }));
   }
 
+  async function listUserPages(token) {
+    const pages = [];
+    let after;
+    for (let page = 0; page < 10; page += 1) {
+      const data = await request({
+        path: 'me/accounts',
+        token,
+        query: { fields: 'id,name,tasks,instagram_business_account,connected_instagram_account,connected_page_backed_instagram_account', after },
+        operation: 'list_user_pages_for_instagram_diagnostic',
+      });
+      if (Array.isArray(data.data)) pages.push(...data.data);
+      after = data.paging?.cursors?.after;
+      if (!after || !Array.isArray(data.data) || data.data.length === 0) break;
+    }
+    return pages.filter((page) => page?.id).map((page) => ({
+      id: String(page.id),
+      name: typeof page.name === 'string' ? page.name : '',
+      tasks: Array.isArray(page.tasks) ? page.tasks.map((task) => String(task)).filter(Boolean).slice(0, 50) : null,
+      instagramAccountIds: [page.instagram_business_account?.id, page.connected_instagram_account?.id, page.connected_page_backed_instagram_account?.id]
+        .filter(Boolean).map(String),
+    }));
+  }
+
+  async function listBusinessPages(token, businessId) {
+    const pages = [];
+    let after;
+    for (let page = 0; page < 10; page += 1) {
+      const data = await request({
+        path: `${segment(businessId, 'Business portfolio ID')}/owned_pages`,
+        token,
+        query: { fields: 'id,name,tasks,instagram_business_account,connected_instagram_account,connected_page_backed_instagram_account', after },
+        operation: 'list_business_owned_pages_for_instagram_diagnostic',
+      });
+      if (Array.isArray(data.data)) pages.push(...data.data);
+      after = data.paging?.cursors?.after;
+      if (!after || !Array.isArray(data.data) || data.data.length === 0) break;
+    }
+    return pages.filter((page) => page?.id).map((page) => ({
+      id: String(page.id),
+      name: typeof page.name === 'string' ? page.name : '',
+      tasks: Array.isArray(page.tasks) ? page.tasks.map((task) => String(task)).filter(Boolean).slice(0, 50) : null,
+      instagramAccountIds: [page.instagram_business_account?.id, page.connected_instagram_account?.id, page.connected_page_backed_instagram_account?.id]
+        .filter(Boolean).map(String),
+    }));
+  }
+
   async function getAccount(token, accountId) {
     // Keep verification limited to fields supported by the Unified Login
     // IGUser response. Account type is not required to publish and is not
@@ -181,5 +227,5 @@ export function createInstagramGraphService({ config, fetchImpl = globalThis.fet
     return request({ method: 'DELETE', path: 'me/permissions', token });
   }
 
-  return { request, getMe, listAssignedAccounts, listBusinesses, listBusinessInstagramAccounts, getAccount, createMediaContainer, containerStatus, publishContainer, publishingLimit, revoke, baseUrl: base };
+  return { request, getMe, listAssignedAccounts, listBusinesses, listBusinessInstagramAccounts, listUserPages, listBusinessPages, getAccount, createMediaContainer, containerStatus, publishContainer, publishingLimit, revoke, baseUrl: base };
 }

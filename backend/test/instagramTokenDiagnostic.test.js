@@ -14,16 +14,18 @@ const query = (value) => ({ select: () => ({ lean: async () => value }), lean: a
 const response = (body, status = 200) => ({ ok: status >= 200 && status < 300, status, text: async () => JSON.stringify(body) });
 
 function service(fetchImpl, overrides = {}) {
-  return createInstagramTokenDiagnosticService({ config, connectionModel: { findOne: () => query({ ...connection, ...overrides }) }, fetchImpl, graphService: { listBusinesses: async () => [{ id: 'business-1' }], listBusinessInstagramAccounts: async () => [{ id: accountId, username: 'testusert01' }] } });
+  return createInstagramTokenDiagnosticService({ config, connectionModel: { findOne: () => query({ ...connection, ...overrides }) }, fetchImpl, graphService: { listBusinesses: async () => [{ id: 'business-1' }], listBusinessInstagramAccounts: async () => [{ id: accountId, username: 'testusert01' }], listUserPages: async () => [{ id: 'page-1', name: 'Technova Hub', tasks: ['MANAGE'], instagramAccountIds: [accountId] }], listBusinessPages: async () => [{ id: 'page-1', name: 'Technova Hub', tasks: ['MANAGE'], instagramAccountIds: [accountId] }] } });
 }
 
 test('diagnostic returns sanitized token permissions and app/account comparisons without token material', async () => {
   let requestUrl;
-  const result = await service(async (url) => { requestUrl = String(url); return response({ data: { is_valid: true, app_id: 'nexion-app-id', user_id: 'meta-user', expires_at: 1_800_000_000, scopes: ['instagram_basic', 'instagram_content_publish'], granular_scopes: [{ scope: 'instagram_content_publish', target_ids: [accountId] }] } }); }).debugToken({ workspace, connectionId, selectedInstagramAccountId: accountId });
+  const result = await service(async (url) => { requestUrl = String(url); return response({ data: { is_valid: true, app_id: 'nexion-app-id', user_id: 'meta-user', expires_at: 1_800_000_000, scopes: ['instagram_basic', 'instagram_content_publish', 'pages_read_engagement'], granular_scopes: [{ scope: 'instagram_content_publish', target_ids: [accountId] }] } }); }).debugToken({ workspace, connectionId, selectedInstagramAccountId: accountId });
   assert.equal(result.token.isValid, true);
   assert.equal(result.token.appIdMatchesConfigured, true);
   assert.deepEqual(result.token.missingPermissions, []);
   assert.equal(result.account.ownedInstagramAssetsMatchStored, true);
+  assert.equal(result.account.facebookPage.linkedPageMatchesInstagramAccount, true);
+  assert.equal(result.account.facebookPage.tasks.hasManageOrCreateContent, true);
   assert.equal(result.connection.instagramAccountId, accountId);
   assert.equal(requestUrl.includes('private-token'), true); // request is internal only; it is never returned or logged
   assert.equal(JSON.stringify(result).includes('private-token'), false);
@@ -33,14 +35,28 @@ test('diagnostic returns sanitized token permissions and app/account comparisons
 test('diagnostic reports missing scopes and mismatched app IDs without changing the connection', async () => {
   const result = await service(async () => response({ data: { is_valid: true, app_id: 'other-app', user_id: 'meta-user', scopes: ['instagram_basic'] } })).debugToken({ workspace, connectionId, selectedInstagramAccountId: accountId });
   assert.equal(result.token.appIdMatchesConfigured, false);
-  assert.deepEqual(result.token.missingPermissions, ['instagram_content_publish']);
+  assert.deepEqual(result.token.missingPermissions, ['instagram_content_publish', 'pages_read_engagement']);
   assert.deepEqual(result.connection.grantedPermissions, ['instagram_basic']);
 });
 
 test('invalid token diagnostic returns a sanitized failure and never exposes the token', async () => {
   const result = await service(async () => response({ data: { is_valid: false, app_id: 'nexion-app-id', scopes: [] } })).debugToken({ workspace, connectionId, selectedInstagramAccountId: accountId });
   assert.equal(result.token.isValid, false);
-  assert.deepEqual(result.token.missingPermissions, ['instagram_basic', 'instagram_content_publish']);
+  assert.deepEqual(result.token.missingPermissions, ['instagram_basic', 'instagram_content_publish', 'pages_read_engagement']);
+});
+
+test('diagnostic distinguishes unavailable Page checks from confirmed missing Page task access', async () => {
+  const unavailable = createInstagramTokenDiagnosticService({ config, connectionModel: { findOne: () => query(connection) }, fetchImpl: async () => response({ data: { is_valid: true, app_id: 'nexion-app-id', scopes: ['instagram_basic', 'instagram_content_publish', 'pages_read_engagement'] } }), graphService: { listBusinesses: async () => [{ id: 'business-1' }], listBusinessInstagramAccounts: async () => [{ id: accountId }], listUserPages: async () => { throw Object.assign(new Error('not visible'), { providerCode: '200' }); } } });
+  const unavailableResult = await unavailable.debugToken({ workspace, connectionId, selectedInstagramAccountId: accountId });
+  assert.equal(unavailableResult.account.facebookPage.linkedPageMatchesInstagramAccount, null);
+  assert.equal(unavailableResult.account.facebookPage.lookupStatus, 'UNAVAILABLE');
+  assert.equal(unavailableResult.account.facebookPage.tasks.status, 'UNAVAILABLE');
+
+  const noTask = createInstagramTokenDiagnosticService({ config, connectionModel: { findOne: () => query(connection) }, fetchImpl: async () => response({ data: { is_valid: true, app_id: 'nexion-app-id', scopes: ['instagram_basic', 'instagram_content_publish', 'pages_read_engagement'] } }), graphService: { listBusinesses: async () => [{ id: 'business-1' }], listBusinessInstagramAccounts: async () => [{ id: accountId }], listUserPages: async () => [{ id: 'page-1', name: 'Technova Hub', tasks: [], instagramAccountIds: [accountId] }], listBusinessPages: async () => [] } });
+  const noTaskResult = await noTask.debugToken({ workspace, connectionId, selectedInstagramAccountId: accountId });
+  assert.equal(noTaskResult.account.facebookPage.linkedPageMatchesInstagramAccount, true);
+  assert.equal(noTaskResult.account.facebookPage.tasks.status, 'AVAILABLE');
+  assert.equal(noTaskResult.account.facebookPage.tasks.hasManageOrCreateContent, false);
 });
 
 test('diagnostic controller requires owner or administrator authorization', async () => {
