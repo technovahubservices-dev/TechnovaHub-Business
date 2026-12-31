@@ -256,6 +256,7 @@ test('Instagram discovery falls back to authorized Business portfolio assets wit
   assert.notEqual(created.instagramAccountId, 'ig-unexpected');
   assert.equal(created.workspace, 'workspace-id');
   assert.equal(created.metaUserId, 'meta-user');
+  assert.equal(created.clientBusinessId, 'business-1');
   assert.deepEqual(created.grantedPermissions, ['instagram_basic', 'instagram_content_publish']);
   assert.equal(created.credentials.tokenType, 'Bearer');
 });
@@ -583,7 +584,7 @@ test('Unified Login account verification accepts an identity response without ac
   assert.equal(calls[0].url.includes('account_type'), false);
 });
 
-test('Instagram getMe requests only the regular User access-token-safe id field', async () => {
+test('Instagram getMe requests the user ID and available client Business ID', async () => {
   const calls = [];
   const graph = createInstagramGraphService({ config, fetchImpl: async (url, options) => {
     calls.push({ url: String(url), options });
@@ -591,8 +592,7 @@ test('Instagram getMe requests only the regular User access-token-safe id field'
   } });
   const result = await graph.getMe('token-value');
   assert.deepEqual(result, { id: 'meta-user-id' });
-  assert.equal(new URL(calls[0].url).searchParams.get('fields'), 'id');
-  assert.equal(new URL(calls[0].url).searchParams.has('client_business_id'), false);
+  assert.equal(new URL(calls[0].url).searchParams.get('fields'), 'id,client_business_id');
 });
 
 test('connection verification preserves a previously stored account type when Unified Login omits it', async () => {

@@ -94,7 +94,7 @@ export function createInstagramGraphService({ config, fetchImpl = globalThis.fet
   }
 
   async function getMe(token) {
-    return request({ path: 'me', token, query: { fields: 'id' }, operation: 'get_me' });
+    return request({ path: 'me', token, query: { fields: 'id,client_business_id' }, operation: 'get_me' });
   }
 
   async function listAssignedAccounts(token) {

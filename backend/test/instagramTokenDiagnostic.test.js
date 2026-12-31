@@ -19,7 +19,7 @@ function service(fetchImpl, overrides = {}) {
 
 test('diagnostic returns sanitized token permissions and app/account comparisons without token material', async () => {
   let requestUrl;
-  const result = await service(async (url) => { requestUrl = String(url); return response({ data: { is_valid: true, app_id: 'nexion-app-id', user_id: 'meta-user', expires_at: 1_800_000_000, scopes: ['instagram_basic', 'instagram_content_publish', 'pages_read_engagement'], granular_scopes: [{ scope: 'instagram_content_publish', target_ids: [accountId] }] } }); }).debugToken({ workspace, connectionId, selectedInstagramAccountId: accountId });
+  const result = await service(async (url) => { requestUrl = String(url); return response({ data: { is_valid: true, app_id: 'nexion-app-id', user_id: 'meta-user', expires_at: 1_800_000_000, metadata: { auth_type: 'user_access_token' }, profile_id: 'page-profile-1', scopes: ['instagram_basic', 'instagram_content_publish', 'pages_read_engagement'], granular_scopes: [{ scope: 'instagram_content_publish', target_ids: [accountId] }] } }); }).debugToken({ workspace, connectionId, selectedInstagramAccountId: accountId });
   assert.equal(result.token.isValid, true);
   assert.equal(result.token.appIdMatchesConfigured, true);
   assert.deepEqual(result.token.missingPermissions, []);
@@ -27,6 +27,9 @@ test('diagnostic returns sanitized token permissions and app/account comparisons
   assert.equal(result.account.facebookPage.linkedPageMatchesInstagramAccount, true);
   assert.equal(result.account.facebookPage.tasks.hasManageOrCreateContent, true);
   assert.equal(result.connection.instagramAccountId, accountId);
+  assert.deepEqual(result.token.authType, { status: 'AVAILABLE', value: 'user_access_token' });
+  assert.deepEqual(result.token.profileId, { status: 'AVAILABLE', value: 'page-profile-1' });
+  assert.deepEqual(result.token.tokenContext, { status: 'AVAILABLE', kind: 'PAGE_OR_IMPERSONATED', basis: 'profile_id' });
   assert.equal(requestUrl.includes('private-token'), true); // request is internal only; it is never returned or logged
   assert.equal(JSON.stringify(result).includes('private-token'), false);
   assert.equal(JSON.stringify(result).includes('nexion-app-secret'), false);
@@ -43,6 +46,14 @@ test('invalid token diagnostic returns a sanitized failure and never exposes the
   const result = await service(async () => response({ data: { is_valid: false, app_id: 'nexion-app-id', scopes: [] } })).debugToken({ workspace, connectionId, selectedInstagramAccountId: accountId });
   assert.equal(result.token.isValid, false);
   assert.deepEqual(result.token.missingPermissions, ['instagram_basic', 'instagram_content_publish', 'pages_read_engagement']);
+});
+
+test('missing token context metadata is unavailable and is not treated as permission denial', async () => {
+  const result = await service(async () => response({ data: { is_valid: true, app_id: 'nexion-app-id', scopes: ['instagram_basic', 'instagram_content_publish', 'pages_read_engagement'] } })).debugToken({ workspace, connectionId, selectedInstagramAccountId: accountId });
+  assert.deepEqual(result.token.authType, { status: 'UNAVAILABLE', value: null, reasonCode: 'meta_auth_type_unavailable' });
+  assert.deepEqual(result.token.profileId, { status: 'UNAVAILABLE', value: null, reasonCode: 'meta_profile_id_unavailable' });
+  assert.deepEqual(result.token.tokenContext, { status: 'UNAVAILABLE', kind: null, reasonCode: 'token_context_not_exposed' });
+  assert.equal(result.token.missingPermissions.includes('pages_read_engagement'), false);
 });
 
 test('diagnostic distinguishes unavailable Page checks from confirmed missing Page task access', async () => {

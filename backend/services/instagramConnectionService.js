@@ -49,6 +49,7 @@ export function createInstagramConnectionService({ config, connectionModel = Ins
       ...(selected ? { instagramAccountId: selected.id, instagramUsername: selected.username, accountType } : { instagramAccountId: '', instagramUsername: '', accountType: 'UNKNOWN' }),
       credentials: { accessToken: encrypted, tokenType, expiresAt },
       tokenMetadata: { tokenType, expiresAt, clientBusinessId: clientBusinessId || '' },
+      clientBusinessId: clientBusinessId || '',
       grantedPermissions: Array.isArray(grantedPermissions) ? grantedPermissions.slice(0, 50) : [],
       status: selected ? 'CONNECTED' : 'PENDING_SELECTION',
       ...(selected ? { connectedAt: existing?.connectedAt || new Date(), lastVerifiedAt: new Date(), pendingAccounts: [] } : { pendingAccounts: normalizeAccounts(accounts) }),

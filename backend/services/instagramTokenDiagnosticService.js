@@ -30,6 +30,7 @@ function permissionSummary(data) {
 
 const checkUnavailable = (reasonCode) => ({ status: 'UNAVAILABLE', reasonCode });
 const checkAvailable = (value) => ({ status: 'AVAILABLE', ...value });
+const metadataField = (value, reasonCode) => value ? { status: 'AVAILABLE', value: safeCode(value) } : { status: 'UNAVAILABLE', value: null, reasonCode };
 const pageSummary = (page) => ({
   id: String(page.id),
   name: page.name || null,
@@ -130,6 +131,11 @@ export function createInstagramTokenDiagnosticService({ config, connectionModel 
     }
 
     const appId = debug.app_id ? String(debug.app_id) : null;
+    const authType = metadataField(debug.metadata?.auth_type, 'meta_auth_type_unavailable');
+    const profileId = metadataField(debug.profile_id, 'meta_profile_id_unavailable');
+    const tokenContextSummary = profileId.status === 'AVAILABLE'
+      ? { status: 'AVAILABLE', kind: 'PAGE_OR_IMPERSONATED', basis: 'profile_id' }
+      : { status: 'UNAVAILABLE', kind: null, reasonCode: 'token_context_not_exposed' };
     const storedInstagramAccountId = connection.instagramAccountId ? String(connection.instagramAccountId) : null;
     const selectedId = String(selectedInstagramAccountId);
     return {
@@ -139,6 +145,9 @@ export function createInstagramTokenDiagnosticService({ config, connectionModel 
         appIdMatchesConfigured: appId === String(config.appId),
         userId: debug.user_id ? String(debug.user_id) : null,
         expiresAt: debug.expires_at ?? null,
+        authType,
+        profileId,
+        tokenContext: tokenContextSummary,
         permissions: permissions.scopes,
         granularPermissions: permissions.granularScopes,
         requiredPermissions: permissions.required,
