@@ -17,7 +17,7 @@ export const navigation = [
     { label: 'Reviews', to: '/reviews', icon: MessageSquare },
     { label: 'Photos', to: '/photos', icon: Image },
     { label: 'AI Content Studio', to: '/ai-studio', icon: Sparkles },
-    ...(creativeTestingEnabled ? [{ label: 'Creative Testing', to: '/creative-testing', icon: FlaskConical, adminOnly: creativeTestingProductionEnabled }] : []),
+    ...(creativeTestingEnabled ? [{ label: 'Creative Testing', to: '/creative-testing', icon: FlaskConical }] : []),
     { label: 'Calendar', to: '/calendar', icon: CalendarDays },
     { label: 'Services', to: '/catalog', icon: Wrench },
   ] },

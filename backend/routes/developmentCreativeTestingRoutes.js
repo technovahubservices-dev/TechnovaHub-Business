@@ -2,6 +2,7 @@ import { Router } from 'express';
 import { readFile } from 'node:fs/promises';
 import { rateLimit } from 'express-rate-limit';
 import { requireAuth } from '../middleware/authMiddleware.js';
+import { requireTenantAccess } from '../middleware/tenantMiddleware.js';
 import { runDevelopmentPromotionalImageGenerationTestScript } from '../scripts/runDevelopmentPromotionalImageGenerationTest.js';
 
 export function createDevelopmentCreativeTestingController({ runTest = runDevelopmentPromotionalImageGenerationTestScript, env = process.env } = {}) {
@@ -12,8 +13,8 @@ export function createDevelopmentCreativeTestingController({ runTest = runDevelo
     if (!enabled) {
       return res.status(404).json({ error: 'Creative testing is disabled.', code: 'creative_testing_disabled' });
     }
-    if ((env.NODE_ENV === 'production' && req.user?.role !== 'administrator')
-      || (env.NODE_ENV !== 'production' && !['business_owner', 'administrator'].includes(req.user?.role))) {
+    const role = req.tenant?.role || req.user?.role;
+    if (!['business_owner', 'administrator'].includes(role)) {
       return res.status(403).json({ error: 'Administrator access is required.', code: 'admin_required' });
     }
     if (inFlight) return res.status(409).json({ error: 'A creative test is already running.', code: 'creative_testing_in_flight' });
@@ -47,6 +48,7 @@ export function createDevelopmentCreativeTestingController({ runTest = runDevelo
 export default function createDevelopmentCreativeTestingRoutes(jwtConfig, options = {}) {
   const router = Router();
   router.use(requireAuth(jwtConfig));
+  router.use(requireTenantAccess({ getBusinessId: (req) => req.user?.activeWorkspace }));
   router.post('/generate', rateLimit({ windowMs: 15 * 60 * 1000, limit: 1, standardHeaders: 'draft-8', legacyHeaders: false, message: { error: 'Creative testing is temporarily rate limited.', code: 'creative_testing_rate_limited' } }), createDevelopmentCreativeTestingController(options));
   return router;
 }

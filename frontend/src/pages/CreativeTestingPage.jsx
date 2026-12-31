@@ -10,7 +10,7 @@ export default function CreativeTestingPage() {
   const { user } = useAuth();
   const [state, setState] = useState({ running: false, error: '', result: null });
   const inFlight = useRef(false);
-  if (creativeTestingProductionEnabled && user?.role !== 'administrator') return <Navigate replace to="/dashboard" />;
+  if (creativeTestingProductionEnabled && !['business_owner', 'administrator'].includes(user?.role)) return <Navigate replace to="/dashboard" />;
 
   async function generate() {
     if (inFlight.current) return;

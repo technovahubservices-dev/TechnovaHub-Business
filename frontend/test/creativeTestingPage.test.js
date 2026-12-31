@@ -13,7 +13,7 @@ test('temporary Creative Testing page is wired to the development endpoint', () 
   assert.match(nav, /import\.meta\.env\.DEV/);
   assert.match(nav, /VITE_TECHNOVAHUB_DEV_CREATIVE_TESTING === 'true'/);
   assert.match(nav, /VITE_TECHNOVAHUB_PROD_CREATIVE_TESTING === 'true'/);
-  assert.match(nav, /adminOnly: creativeTestingProductionEnabled/);
+  assert.doesNotMatch(nav, /adminOnly: creativeTestingProductionEnabled/);
   assert.match(app, /CreativeTestingPage/);
   assert.match(app, /creativeTestingEnabled && <Route path="creative-testing"/);
   assert.match(api, /creativeTestingApi/);

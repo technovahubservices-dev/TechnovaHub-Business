@@ -23,17 +23,17 @@ test('creative testing endpoint requires owner or administrator', async () => {
   assert.equal(called, false);
 });
 
-test('production creative testing requires the explicit flag and administrator role', async () => {
+test('production creative testing requires the explicit flag and accepts owner or administrator roles', async () => {
   let called = 0;
   const env = { NODE_ENV: 'production', TECHNOVAHUB_PROD_PROMOTIONAL_IMAGE_TEST: 'true' };
   const controller = createDevelopmentCreativeTestingController({ env, runTest: async () => { called += 1; return { status: 'GENERATED', draft: { status: 'DRAFT', approvalStatus: 'PENDING' } }; } });
   const ownerResult = response();
   await controller({ user: { role: 'business_owner' } }, ownerResult);
-  assert.equal(ownerResult.statusCode, 403);
+  assert.equal(ownerResult.statusCode, 201);
   const adminResult = response();
   await controller({ user: { role: 'administrator' } }, adminResult);
   assert.equal(adminResult.statusCode, 201);
-  assert.equal(called, 1);
+  assert.equal(called, 2);
 });
 
 test('creative testing rejects concurrent generation in the same process', async () => {
