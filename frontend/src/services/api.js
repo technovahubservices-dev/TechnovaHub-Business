@@ -115,6 +115,7 @@ export const googleApi = {
 };
 export const instagramApi = {
   status: async (signal) => (await api.get('/instagram/status', { signal })).data,
+  diagnostic: async (connectionId, instagramAccountId) => (await api.get('/instagram/connection/diagnostic', { params: { connectionId, instagramAccountId } })).data,
   start: async () => (await api.post('/instagram/oauth/start', undefined, { withCredentials: true })).data.authorizationUrl,
   account: async (connectionId, signal) => (await api.get('/instagram/account', { params: connectionId ? { connectionId } : {}, signal })).data,
   pendingAccounts: async (connectionId, signal) => (await api.get('/instagram/connection/accounts', { params: { connectionId }, signal })).data,
