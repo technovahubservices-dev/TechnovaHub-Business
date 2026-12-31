@@ -52,6 +52,7 @@ import { deliverPostPublishedEmailNotification } from './services/postPublishedE
 import { executeSeoAudit, seoAuditRecoveryIntervalMs } from './services/seoAuditJobService.js';
 import { recoverStaleSeoAudits } from './services/seoAuditRecoveryService.js';
 import { closeSeoBrowser } from './services/seoBrowserRenderer.js';
+import { recoverDecemberWeeklySlot } from './services/googlePostWeeklyRecoveryService.js';
 import { enqueueDueSeoAudits } from './services/seoAuditScheduleService.js';
 import { createInstagramConnectionService } from './services/instagramConnectionService.js';
 import { createInstagramDriveMediaService } from './services/instagramDriveMediaService.js';
@@ -371,6 +372,11 @@ if (!redis) {
       if (job.name === 'GOOGLE_POST_RECONCILE') return reconcileGooglePostOperation({ operationId: job.data.operationId, workspaceId: job.data.workspace, connectionService: googleConnection });
       if (job.name === 'GOOGLE_POST_ONE_TIME_GENERATION') {
         return runOneTimeGooglePostScheduleRecovery({ scheduleId: job.data.scheduleId, expectedVersion: job.data.version, generationService });
+      }
+      if (job.name === 'GOOGLE_POST_WEEKLY_RECOVERY') {
+        const result = await recoverDecemberWeeklySlot({ ...job.data, generationService });
+        console.info('Google Post weekly recovery completed', { jobId: job.id, workspace: String(job.data.workspace), slotKey: job.data.generationSlotKey, status: result.status, publicationCreated: false, draftId: result.draft?._id ? String(result.draft._id) : undefined });
+        return result;
       }
       if (job.name === 'GOOGLE_POST_PUBLICATION' && job.data?.operationId) {
         return executeGooglePostPublicationJob({ job, connectionService: googleConnection });
