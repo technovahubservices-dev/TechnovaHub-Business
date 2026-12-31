@@ -2,6 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { validateAutomaticWeeklySettings, validateGenerationLeadTimeMinutes, weeklyGenerationSlots } from '../services/googlePostGenerationService.js';
 import { automaticWeeklyWeekKey, claimWeeklyProviderAttempt, completeWeeklyProviderAttempt } from '../services/googlePostWeeklyGenerationGuard.js';
+import { DEVELOPMENT_WEEKLY_SCHEDULER_BYPASS_ENV } from '../config/development.js';
+import GooglePostAutomationSettings from '../models/GooglePostAutomationSettings.js';
 
 const valid = { postingFrequency: 'WEEKLY', timezone: 'Asia/Kolkata', preferredPostingDays: [1], preferredPostingTimes: ['10:00'] };
 
@@ -23,6 +25,37 @@ test('weekly generation lead time defaults to 24 hours and accepts a 15-minute t
   const shortSlot = weeklyGenerationSlots({ ...base, generationLeadTimeMinutes: 15 }, now, undefined, { dueOnly: false })[0];
   assert.equal(defaultSlot.generationAt.toISOString(), '2026-12-28T12:55:00.000Z');
   assert.equal(shortSlot.generationAt.toISOString(), '2026-12-29T12:40:00.000Z');
+});
+
+test('development weekly scheduler bypass accepts a one-minute lead but is locked out outside development', async () => {
+  const previousNodeEnv = process.env.NODE_ENV;
+  const previousBypass = process.env[DEVELOPMENT_WEEKLY_SCHEDULER_BYPASS_ENV];
+  try {
+    process.env.NODE_ENV = 'development';
+    process.env[DEVELOPMENT_WEEKLY_SCHEDULER_BYPASS_ENV] = 'true';
+    assert.equal(validateGenerationLeadTimeMinutes(1), 1);
+    await assert.doesNotReject(() => new GooglePostAutomationSettings({ workspace: '507f1f77bcf86cd799439011', generationLeadTimeMinutes: 1 }).validate());
+    const settings = { ...valid, timezone: 'UTC', preferredPostingDays: [2], preferredPostingTimes: ['10:01'], generationLeadTimeMinutes: 1 };
+    const now = new Date('2027-01-05T10:00:00.000Z');
+    assert.equal(weeklyGenerationSlots(settings, now).length, 1);
+    assert.equal(weeklyGenerationSlots(settings, new Date('2027-01-05T10:01:30.000Z')).length, 1);
+
+    process.env.NODE_ENV = 'production';
+    assert.throws(() => validateGenerationLeadTimeMinutes(1), (error) => error.code === 'generation_lead_time_invalid');
+    assert.throws(() => validateGenerationLeadTimeMinutes(1, { developmentBypass: true }), (error) => error.code === 'generation_lead_time_invalid');
+    assert.throws(() => weeklyGenerationSlots(settings, now, undefined, { developmentBypass: true }), (error) => error.code === 'generation_lead_time_invalid');
+    await assert.rejects(() => new GooglePostAutomationSettings({ workspace: '507f1f77bcf86cd799439012', generationLeadTimeMinutes: 1 }).validate(), (error) => Boolean(error?.errors?.generationLeadTimeMinutes));
+
+    delete process.env[DEVELOPMENT_WEEKLY_SCHEDULER_BYPASS_ENV];
+    process.env.NODE_ENV = 'development';
+    assert.throws(() => validateGenerationLeadTimeMinutes(1, { developmentBypass: true }), (error) => error.code === 'generation_lead_time_invalid');
+    assert.throws(() => weeklyGenerationSlots(settings, now, undefined, { developmentBypass: true }), (error) => error.code === 'generation_lead_time_invalid');
+  } finally {
+    if (previousNodeEnv === undefined) delete process.env.NODE_ENV;
+    else process.env.NODE_ENV = previousNodeEnv;
+    if (previousBypass === undefined) delete process.env[DEVELOPMENT_WEEKLY_SCHEDULER_BYPASS_ENV];
+    else process.env[DEVELOPMENT_WEEKLY_SCHEDULER_BYPASS_ENV] = previousBypass;
+  }
 });
 
 test('a delayed poll remains eligible only inside the explicit generation-to-publication window', () => {

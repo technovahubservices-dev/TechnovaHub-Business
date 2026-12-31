@@ -1,13 +1,14 @@
 import GooglePostAutomationSettings from '../models/GooglePostAutomationSettings.js';
 import GoogleConnection from '../models/GoogleConnection.js';
 import GoogleLocationLink from '../models/GoogleLocationLink.js';
-import { createGooglePostGenerationService, weeklyGenerationSlots } from './googlePostGenerationService.js';
+import { createGooglePostGenerationService, generationSlotKey, weeklyGenerationSlots } from './googlePostGenerationService.js';
 import { acquireRecoveryLock, releaseRecoveryLock } from './googlePostRecoveryService.js';
 import GooglePostPublicationOperation from '../models/GooglePostPublicationOperation.js';
 import { createHash } from 'node:crypto';
 import { createScheduledAction } from './scheduledActionService.js';
 import ContentDraft from '../models/ContentDraft.js';
 import GoogleDriveMedia from '../models/GoogleDriveMedia.js';
+import { developmentWeeklyPublicationTime, developmentWeeklySlotCutoff } from '../config/development.js';
 
 export const GOOGLE_POST_SCHEDULER_DEFAULT_INTERVAL_MS = 60_000;
 export const GOOGLE_POST_SCHEDULER_MIN_INTERVAL_MS = 30_000;
@@ -67,9 +68,13 @@ export function calculateGooglePostScheduleStatus(settings, now = new Date(), le
   }
 }
 
-export async function scheduleGeneratedDraft({ draft, settings, workspace, userId, oneTimeSchedule, mediaAsset, operationModel = GooglePostPublicationOperation, scheduleAction = createScheduledAction, draftModel = ContentDraft, mediaModel = GoogleDriveMedia, crossPublisher = null, mediaService = null }) {
+export async function scheduleGeneratedDraft({ draft, settings, workspace, userId, oneTimeSchedule, mediaAsset, now = new Date(), operationModel = GooglePostPublicationOperation, scheduleAction = createScheduledAction, draftModel = ContentDraft, mediaModel = GoogleDriveMedia, crossPublisher = null, mediaService = null }) {
   if (settings?.publishToGoogle === false) return { operation: null, created: false, queued: false, googleDisabled: true, reasonCode: 'google_publishing_disabled' };
   const scope = { workspace, googleConnection: settings.googleConnection, accountId: settings.accountId, locationId: settings.locationId };
+  // A development poll can land just after a one-minute test slot. Keep the
+  // same generated draft and publication pipeline, but hand BullMQ a near-
+  // immediate future timestamp so the real scheduled-action worker can run it.
+  const publicationAt = oneTimeSchedule ? new Date(draft.scheduledAt) : developmentWeeklyPublicationTime(draft.scheduledAt, now);
   const existing = await operationModel.findOne({ workspace, draft: draft._id }).lean();
   if (existing) return { operation: existing, created: false, deduplicated: true };
   const selectedMediaAsset = mediaAsset || draft.mediaAsset;
@@ -87,8 +92,8 @@ export async function scheduleGeneratedDraft({ draft, settings, workspace, userI
       draft: draft._id,
       ...(oneTimeSchedule ? { oneTimeSchedule } : {}),
       ...(selectedMediaAsset ? { mediaAsset: selectedMediaAsset } : {}),
-      idempotencyKey: operationKey({ ...scope, scheduledAt: draft.scheduledAt, topicType: draft.topicType }),
-      scheduledAt: draft.scheduledAt,
+      idempotencyKey: operationKey({ ...scope, scheduledAt: publicationAt, topicType: draft.topicType }),
+      scheduledAt: publicationAt,
       status: 'SCHEDULED',
       version: 1,
     });
@@ -110,7 +115,7 @@ export async function scheduleGeneratedDraft({ draft, settings, workspace, userI
         if (!reserved) instagramReason = 'instagram_media_reservation_failed';
         else {
           try {
-            const prepared = await crossPublisher.prepare({ workspaceId: workspace, userId, instagramConnectionId: settings.instagramConnection, googleConnectionId: settings.googleConnection, mediaAssetId: reserved._id, caption: draft.content, scheduledAt: draft.scheduledAt, draftId: draft._id, mediaUrl: mediaService.publishSource(reserved), googlePostOperationId: operation._id });
+            const prepared = await crossPublisher.prepare({ workspaceId: workspace, userId, instagramConnectionId: settings.instagramConnection, googleConnectionId: settings.googleConnection, mediaAssetId: reserved._id, caption: draft.content, scheduledAt: publicationAt, draftId: draft._id, mediaUrl: mediaService.publishSource(reserved), googlePostOperationId: operation._id });
             instagramPublication = prepared.publication;
             await operationModel.updateOne({ _id: operation._id, workspace, status: 'SCHEDULED' }, { $set: { instagramPublication: prepared.publication.id } });
           } catch (error) {
@@ -257,16 +262,27 @@ export async function runWeeklyGooglePostGeneration({ gemini, redis, logger = co
       });
       const scheduled = [];
       if (settings.postMode === 'AUTOMATIC') {
-        const existingDrafts = await draftModel.find({
+        const weeklySlotKeys = new Set(dueSlots.map((slot) => generationSlotKey({
           workspace: settings.workspace,
           googleConnection: settings.googleConnection,
           accountId: settings.accountId,
           locationId: settings.locationId,
-          aiGenerated: true,
-          status: { $in: ['DRAFT', 'SCHEDULED'] },
-          approvalStatus: { $ne: 'REJECTED' },
-          scheduledAt: { $gt: new Date() },
-        }).lean();
+          scheduledAt: slot.scheduledAt,
+          topicType: 'STANDARD',
+        })));
+        const existingDrafts = weeklySlotKeys.size
+          ? await draftModel.find({
+            workspace: settings.workspace,
+            googleConnection: settings.googleConnection,
+            accountId: settings.accountId,
+            locationId: settings.locationId,
+            generationSlotKey: { $in: [...weeklySlotKeys] },
+            aiGenerated: true,
+            status: { $in: ['DRAFT', 'SCHEDULED'] },
+            approvalStatus: { $ne: 'REJECTED' },
+            scheduledAt: { $gt: developmentWeeklySlotCutoff() },
+          }).lean()
+          : [];
         const candidates = new Map([...existingDrafts, ...drafts].map((draft) => [String(draft._id), draft]));
         for (const draft of candidates.values()) {
           if (draft.mediaAsset && typeof mediaModel?.findOne === 'function') {
@@ -279,11 +295,11 @@ export async function runWeeklyGooglePostGeneration({ gemini, redis, logger = co
               continue;
             }
           }
-          scheduled.push(await scheduleGeneratedDraft({ draft, settings, workspace: settings.workspace, userId: connection.user, operationModel, scheduleAction, draftModel, mediaModel, crossPublisher, mediaService }));
+          scheduled.push(await scheduleGeneratedDraft({ draft, settings, workspace: settings.workspace, userId: connection.user, now: runAt, operationModel, scheduleAction, draftModel, mediaModel, crossPublisher, mediaService }));
         }
       }
       const operations = settings.postMode === 'AUTOMATIC' && typeof operationModel.find === 'function' ? await operationModel.find({ workspace: settings.workspace, googleConnection: settings.googleConnection, accountId: settings.accountId, locationId: settings.locationId, status: { $in: ['SCHEDULED', 'QUEUED'] } }).sort({ scheduledAt: 1 }).limit(1).lean() : [];
-      const scheduleStatus = calculateGooglePostScheduleStatus(settings, new Date(), 24 * 60 * 60 * 1000, operations[0]?.scheduledAt ?? null);
+      const scheduleStatus = calculateGooglePostScheduleStatus(settings, new Date(), generationLeadTimeMs, operations[0]?.scheduledAt ?? null);
       const skippedReason = skippedSlots[0]?.reasonCode ?? null;
       const result = { workspace, generated: drafts.length, scheduled: scheduled.filter((item) => item.queued).length, deduplicated: scheduled.filter((item) => item.deduplicated).length, dueSlotCount, skipped: skippedSlots.length, skippedSlots, mode: settings.postMode, status: drafts.length || scheduled.length ? 'COMPLETED' : skippedSlots.length ? 'SKIPPED' : 'NO_DUE_SLOTS', ...(skippedReason ? { reasonCode: skippedReason } : {}) };
       const executionStatus = { lastResult: result.status === 'COMPLETED' ? 'SUCCESS' : result.status, lastError: skippedReason, generatedCount: drafts.length, ...scheduleStatus };

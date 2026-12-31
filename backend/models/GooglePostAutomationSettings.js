@@ -1,4 +1,5 @@
 import mongoose from 'mongoose';
+import { isDevelopmentWeeklySchedulerBypassEnabled, weeklyGenerationLeadTimeMinimum } from '../config/development.js';
 
 const schema = new mongoose.Schema({
   workspace: { type: mongoose.Schema.Types.ObjectId, ref: 'Business', required: true, unique: true, index: true },
@@ -14,7 +15,21 @@ const schema = new mongoose.Schema({
   consentVersion: String, consentAcceptedAt: Date, consentRevokedAt: Date,
   postingFrequency: { type: String, enum: ['WEEKLY', 'CUSTOM'], default: 'WEEKLY' },
   preferredPostingDays: { type: [Number], default: [] }, preferredPostingTimes: { type: [String], default: [] },
-  generationLeadTimeMinutes: { type: Number, min: 15, max: 1440, default: 1440 },
+  generationLeadTimeMinutes: {
+    type: Number,
+    default: 1440,
+    validate: {
+      validator(value) {
+        const minutes = Number(value);
+        const minimum = weeklyGenerationLeadTimeMinimum();
+        return Number.isInteger(minutes)
+          && minutes >= minimum
+          && minutes <= 1440
+          && (isDevelopmentWeeklySchedulerBypassEnabled() || minutes >= 15);
+      },
+      message: 'Generation lead time must be an integer from 15 to 1440 minutes.',
+    },
+  },
   timezone: { type: String, default: 'UTC', maxlength: 100 },
   // Branding is optional. The original logo remains in the workspace-scoped
   // MediaAsset store; logoUrl is a refreshed signed URL for the UI.

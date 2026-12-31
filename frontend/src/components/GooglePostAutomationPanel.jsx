@@ -14,6 +14,10 @@ const weekdays = [
   ['4', 'Thursday'], ['5', 'Friday'], ['6', 'Saturday'],
 ];
 
+const developmentWeeklySchedulerBypass = import.meta.env.DEV
+  && import.meta.env.VITE_TECHNOVAHUB_DEV_WEEKLY_SCHEDULER_BYPASS === 'true';
+const minimumGenerationLeadTimeMinutes = developmentWeeklySchedulerBypass ? 1 : 15;
+
 function scopeFor({ workspaceId, target, connection }) {
   return {
     businessId: workspaceId,
@@ -273,7 +277,7 @@ export default function GooglePostAutomationPanel({ workspaceId, target, setTarg
         <label className="field"><span>Mode</span><select value={form.postMode} onChange={(event) => update('postMode', event.target.value)}><option value="SUGGESTIONS_ONLY">Suggestions only</option><option value="AUTOMATIC">Automatic publishing</option></select></label>
         <label className="field"><span>Posting frequency</span><select value={form.postingFrequency} onChange={(event) => update('postingFrequency', event.target.value)}><option value="WEEKLY">Weekly</option>{form.postingFrequency === 'CUSTOM' && <option value="CUSTOM" disabled>Custom (unsupported for recurring AI)</option>}</select></label>
         <label className="field"><span>IANA timezone</span><input value={form.timezone} onChange={(event) => update('timezone', event.target.value)} placeholder="America/New_York" /></label>
-        <label className="field"><span>Generation lead time (minutes)</span><input type="number" min="15" max="1440" step="1" value={form.generationLeadTimeMinutes} onChange={(event) => update('generationLeadTimeMinutes', event.target.value)} /><small>Default: 1440 minutes (24 hours). Minimum: 15 minutes.</small></label>
+        <label className="field"><span>Generation lead time (minutes)</span><input type="number" min={minimumGenerationLeadTimeMinutes} max="1440" step="1" value={form.generationLeadTimeMinutes} onChange={(event) => update('generationLeadTimeMinutes', event.target.value)} /><small>Default: 1440 minutes (24 hours). Minimum: {minimumGenerationLeadTimeMinutes} minute{minimumGenerationLeadTimeMinutes === 1 ? '' : 's'}{developmentWeeklySchedulerBypass ? ' (development scheduler test mode).' : '.'}</small></label>
         <div className="field post-times-field"><span>Posting times <small>({form.timezone} local time)</small></span><div className="post-time-list">{form.preferredPostingTimes.map((value, index) => {
           const parts = timePartsFrom24Hour(value) ?? { hour: '10', minute: '00', period: 'AM' };
           return <div className="post-time-row" key={`posting-time-${index}`}>

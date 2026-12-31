@@ -17,6 +17,7 @@ import GooglePostWeeklyGeneration from '../models/GooglePostWeeklyGeneration.js'
 import GooglePostManualTestGeneration from '../models/GooglePostManualTestGeneration.js';
 import WorkspaceAISettings from '../models/WorkspaceAISettings.js';
 import { findNearDuplicatePost, resolveBusinessTopicPlan, validateGeneratedPostFacts } from './googlePostContentDiversity.js';
+import { DEVELOPMENT_WEEKLY_GENERATION_LEAD_TIME_MINUTES, DEVELOPMENT_WEEKLY_SLOT_GRACE_MS, isDevelopmentWeeklySchedulerBypassEnabled } from '../config/development.js';
 
 const TYPES = new Set(['STANDARD', 'EVENT', 'OFFER']);
 const DAYS = new Set([0, 1, 2, 3, 4, 5, 6]);
@@ -25,8 +26,11 @@ export const MIN_WEEKLY_GENERATION_LEAD_TIME_MINUTES = 15;
 export const MAX_WEEKLY_GENERATION_LEAD_TIME_MINUTES = 24 * 60;
 export function validateGenerationLeadTimeMinutes(value) {
   const minutes = Number(value);
-  if (!Number.isInteger(minutes) || minutes < MIN_WEEKLY_GENERATION_LEAD_TIME_MINUTES || minutes > MAX_WEEKLY_GENERATION_LEAD_TIME_MINUTES) {
-    throw Object.assign(new Error(`Generation lead time must be an integer from ${MIN_WEEKLY_GENERATION_LEAD_TIME_MINUTES} to ${MAX_WEEKLY_GENERATION_LEAD_TIME_MINUTES} minutes.`), { code: 'generation_lead_time_invalid', status: 400 });
+  const minimum = isDevelopmentWeeklySchedulerBypassEnabled()
+    ? DEVELOPMENT_WEEKLY_GENERATION_LEAD_TIME_MINUTES
+    : MIN_WEEKLY_GENERATION_LEAD_TIME_MINUTES;
+  if (!Number.isInteger(minutes) || minutes < minimum || minutes > MAX_WEEKLY_GENERATION_LEAD_TIME_MINUTES) {
+    throw Object.assign(new Error(`Generation lead time must be an integer from ${minimum} to ${MAX_WEEKLY_GENERATION_LEAD_TIME_MINUTES} minutes.`), { code: 'generation_lead_time_invalid', status: 400 });
   }
   return minutes;
 }
@@ -59,7 +63,10 @@ export function weeklyGenerationSlots(settings, now = new Date(), leadTimeMs = u
     for (const time of times) {
       const scheduledAt = localWallTimeToUtc(`${localDate}T${time}:00`, timezone);
        const generationAt = new Date(scheduledAt.getTime() - effectiveLeadTimeMs);
-      if (scheduledAt > now && (!dueOnly || generationAt <= now)) slots.push({ scheduledAt, generationAt });
+      const slotCutoff = isDevelopmentWeeklySchedulerBypassEnabled()
+        ? new Date(new Date(now).getTime() - DEVELOPMENT_WEEKLY_SLOT_GRACE_MS)
+        : now;
+      if (scheduledAt > slotCutoff && (!dueOnly || generationAt <= now)) slots.push({ scheduledAt, generationAt });
     }
   }
   return slots.sort((a, b) => a.scheduledAt - b.scheduledAt);

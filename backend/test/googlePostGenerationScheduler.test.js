@@ -1,7 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { googlePostSchedulerIntervalMs, normalizeGooglePostSchedulerIntervalMs, startGooglePostGenerationScheduler, runWeeklyGooglePostGeneration, calculateGooglePostScheduleStatus, inspectGenerationConnection } from '../services/googlePostGenerationScheduler.js';
-import { createGooglePostProfileContextLoader } from '../services/googlePostGenerationService.js';
+import { googlePostSchedulerIntervalMs, normalizeGooglePostSchedulerIntervalMs, startGooglePostGenerationScheduler, runWeeklyGooglePostGeneration, calculateGooglePostScheduleStatus, inspectGenerationConnection, scheduleGeneratedDraft } from '../services/googlePostGenerationScheduler.js';
+import { createGooglePostProfileContextLoader, generationSlotKey } from '../services/googlePostGenerationService.js';
+import { DEVELOPMENT_WEEKLY_SCHEDULER_BYPASS_ENV } from '../config/development.js';
 
 function testWeeklyModel() {
   let row;
@@ -220,6 +221,165 @@ test('automatic generation with forged GRANTED status but no acceptance timestam
   assert.deepEqual(result, []);
   assert.equal(generated, 0);
   assert.equal(queued, 0);
+});
+
+test('development weekly timing grace preserves consent and queues a narrowly late slot through the normal action path', async () => {
+  const previousNodeEnv = process.env.NODE_ENV;
+  const previousBypass = process.env[DEVELOPMENT_WEEKLY_SCHEDULER_BYPASS_ENV];
+  try {
+    process.env.NODE_ENV = 'development';
+    process.env[DEVELOPMENT_WEEKLY_SCHEDULER_BYPASS_ENV] = 'true';
+    const now = new Date();
+    const rows = [];
+    const operation = { _id: 'operation-dev', status: 'SCHEDULED', version: 1 };
+    const result = await scheduleGeneratedDraft({
+      draft: { _id: 'draft-dev', scheduledAt: new Date(now.getTime() - 30_000), topicType: 'STANDARD' },
+      settings: { postingFrequency: 'WEEKLY', publishToGoogle: true, timezone: 'UTC', googleConnection: 'connection-dev', accountId: 'account-dev', locationId: 'location-dev' },
+      workspace: 'workspace-dev',
+      userId: 'user-dev',
+      operationModel: {
+        findOne: () => ({ lean: async () => null }),
+        create: async (value) => ({ ...value, ...operation, toObject() { return this; } }),
+        findOneAndUpdate: () => ({ lean: async () => ({ ...operation, status: 'QUEUED' }) }),
+        updateOne: async () => ({}),
+      },
+      scheduleAction: async (input) => { rows.push(input); return { queueJobId: 'job-dev' }; },
+      draftModel: { updateOne: async () => ({}) },
+    });
+    assert.equal(result.queued, true);
+    assert.equal(rows.length, 1);
+    assert.ok(new Date(rows[0].scheduledAt) > now);
+  } finally {
+    if (previousNodeEnv === undefined) delete process.env.NODE_ENV;
+    else process.env.NODE_ENV = previousNodeEnv;
+    if (previousBypass === undefined) delete process.env[DEVELOPMENT_WEEKLY_SCHEDULER_BYPASS_ENV];
+    else process.env[DEVELOPMENT_WEEKLY_SCHEDULER_BYPASS_ENV] = previousBypass;
+  }
+});
+
+test('development weekly timing grace lets the natural scheduler resume an approved held draft', async () => {
+  const previousNodeEnv = process.env.NODE_ENV;
+  const previousBypass = process.env[DEVELOPMENT_WEEKLY_SCHEDULER_BYPASS_ENV];
+  try {
+    process.env.NODE_ENV = 'development';
+    process.env[DEVELOPMENT_WEEKLY_SCHEDULER_BYPASS_ENV] = 'true';
+    const now = new Date('2027-01-04T10:00:30.000Z');
+    const settings = { workspace: 'workspace-held', googleConnection: 'connection-held', accountId: 'account-held', locationId: 'location-held', postMode: 'AUTOMATIC', automaticPostsEnabled: true, consentStatus: 'GRANTED', consentVersion: 'v1', consentAcceptedAt: new Date(now.getTime() - 1000), timezone: 'UTC', preferredPostingDays: [1], preferredPostingTimes: ['10:00'], generationLeadTimeMinutes: 1 };
+    const scheduledAt = new Date('2027-01-04T10:00:00.000Z');
+    const heldDraft = { _id: 'draft-held', mediaAsset: 'media-approved', scheduledAt, generationSlotKey: generationSlotKey({ ...settings, scheduledAt, topicType: 'STANDARD' }), topicType: 'STANDARD', status: 'DRAFT', aiGenerated: true, approvalStatus: 'PENDING' };
+    const rows = [];
+    const operations = {
+      findOne: () => ({ lean: async () => null }),
+      create: async (value) => ({ ...value, _id: 'operation-held', toObject() { return this; } }),
+      findOneAndUpdate: () => ({ lean: async () => ({ _id: 'operation-held', status: 'QUEUED', version: 1 }) }),
+      updateOne: async () => ({}),
+    };
+    const skipped = [];
+    Object.defineProperty(skipped, 'skippedSlots', { value: [{ reasonCode: 'existing_draft' }], enumerable: false });
+    const result = await runWeeklyGooglePostGeneration({
+      now,
+      settingsModel: {
+        find: () => ({ sort: () => ({ limit: () => ({ lean: async () => [settings] }) }) }),
+        updateOne: async () => ({}),
+      },
+      connectionModel: { findOne: () => ({ select: () => ({ lean: async () => ({ _id: 'connection-held', user: 'user-held' }) }) }) },
+      linkModel: { findOne: () => ({ select: () => ({ lean: async () => ({ _id: 'link-held' }) }) }) },
+      generationService: { weekly: async () => skipped },
+      draftModel: { find: () => ({ lean: async () => [heldDraft] }), updateOne: async () => ({}) },
+      mediaModel: { findOne: () => ({ select: () => ({ lean: async () => ({ status: 'AVAILABLE' }) }) }) },
+      operationModel: operations,
+      scheduleAction: async (input) => { rows.push(input); return { queueJobId: 'job-held' }; },
+      redis: { set: async () => 'OK', eval: async () => 1 },
+    });
+    assert.equal(result[0].scheduled, 1);
+    assert.equal(rows.length, 1);
+    assert.ok(new Date(rows[0].scheduledAt) > now);
+  } finally {
+    if (previousNodeEnv === undefined) delete process.env.NODE_ENV;
+    else process.env.NODE_ENV = previousNodeEnv;
+    if (previousBypass === undefined) delete process.env[DEVELOPMENT_WEEKLY_SCHEDULER_BYPASS_ENV];
+    else process.env[DEVELOPMENT_WEEKLY_SCHEDULER_BYPASS_ENV] = previousBypass;
+  }
+});
+
+test('late weekly recovery only considers the exact current weekly slot identity', async () => {
+  const previousNodeEnv = process.env.NODE_ENV;
+  const previousBypass = process.env[DEVELOPMENT_WEEKLY_SCHEDULER_BYPASS_ENV];
+  try {
+    process.env.NODE_ENV = 'development';
+    process.env[DEVELOPMENT_WEEKLY_SCHEDULER_BYPASS_ENV] = 'true';
+    const now = new Date('2027-01-04T10:00:30.000Z');
+    const settings = { workspace: 'workspace-identity', googleConnection: 'connection-identity', accountId: 'account-identity', locationId: 'location-identity', postMode: 'AUTOMATIC', automaticPostsEnabled: true, consentStatus: 'GRANTED', consentVersion: 'v1', consentAcceptedAt: new Date(now.getTime() - 1000), timezone: 'UTC', preferredPostingDays: [1], preferredPostingTimes: ['10:00'], generationLeadTimeMinutes: 1 };
+    const scheduledAt = new Date('2027-01-04T10:00:00.000Z');
+    const expectedWeeklySlotKey = generationSlotKey({ ...settings, scheduledAt, topicType: 'STANDARD' });
+    const candidates = [
+      { name: 'held one-time draft', generationSlotKey: 'one-time:held', expectedScheduled: 0 },
+      { name: 'unrelated AI draft', generationSlotKey: 'unrelated-ai-slot', expectedScheduled: 0 },
+      { name: 'mismatched weekly slot', generationSlotKey: generationSlotKey({ ...settings, scheduledAt: new Date('2027-01-04T10:01:00.000Z'), topicType: 'STANDARD' }), expectedScheduled: 0 },
+      { name: 'valid weekly draft', generationSlotKey: expectedWeeklySlotKey, expectedScheduled: 1 },
+    ];
+
+    for (const candidate of candidates) {
+      let scheduled = 0;
+      const operationModel = {
+        findOne: () => ({ lean: async () => null }),
+        create: async (value) => ({ ...value, _id: `operation-${candidate.name}`, toObject() { return this; } }),
+        findOneAndUpdate: () => ({ lean: async () => ({ _id: `operation-${candidate.name}`, status: 'QUEUED', version: 1 }) }),
+        updateOne: async () => ({}),
+      };
+      const draft = { _id: `draft-${candidate.name}`, scheduledAt, generationSlotKey: candidate.generationSlotKey, topicType: 'STANDARD', status: 'DRAFT', aiGenerated: true, approvalStatus: 'PENDING' };
+      const result = await runWeeklyGooglePostGeneration({
+        now,
+        settingsModel: { find: () => ({ sort: () => ({ limit: () => ({ lean: async () => [settings] }) }) }), updateOne: async () => ({}) },
+        connectionModel: { findOne: () => ({ select: () => ({ lean: async () => ({ _id: settings.googleConnection, user: 'user-identity' }) }) }) },
+        linkModel: { findOne: () => ({ select: () => ({ lean: async () => ({ _id: 'link-identity' }) }) }) },
+        generationService: { weekly: async () => [] },
+        draftModel: {
+          find: (filter) => {
+            assert.equal(filter.workspace, settings.workspace);
+            assert.equal(filter.googleConnection, settings.googleConnection);
+            assert.equal(filter.accountId, settings.accountId);
+            assert.equal(filter.locationId, settings.locationId);
+            assert.equal(filter.generationSlotKey.$in.includes(expectedWeeklySlotKey), true);
+            return { lean: async () => filter.generationSlotKey.$in.includes(draft.generationSlotKey) ? [draft] : [] };
+          },
+          updateOne: async () => ({}),
+        },
+        operationModel,
+        scheduleAction: async () => { scheduled += 1; return { queueJobId: `job-${candidate.name}` }; },
+        redis: { set: async () => 'OK', eval: async () => 1 },
+      });
+      assert.equal(result[0].scheduled, candidate.expectedScheduled, candidate.name);
+      assert.equal(scheduled, candidate.expectedScheduled, candidate.name);
+    }
+  } finally {
+    if (previousNodeEnv === undefined) delete process.env.NODE_ENV;
+    else process.env.NODE_ENV = previousNodeEnv;
+    if (previousBypass === undefined) delete process.env[DEVELOPMENT_WEEKLY_SCHEDULER_BYPASS_ENV];
+    else process.env[DEVELOPMENT_WEEKLY_SCHEDULER_BYPASS_ENV] = previousBypass;
+  }
+});
+
+test('development weekly timing bypass does not bypass automatic consent eligibility', async () => {
+  const previousNodeEnv = process.env.NODE_ENV;
+  const previousBypass = process.env[DEVELOPMENT_WEEKLY_SCHEDULER_BYPASS_ENV];
+  try {
+    process.env.NODE_ENV = 'development';
+    process.env[DEVELOPMENT_WEEKLY_SCHEDULER_BYPASS_ENV] = 'true';
+    let generated = 0;
+    const result = await runWeeklyGooglePostGeneration({
+      now: new Date('2027-01-04T09:30:00.000Z'),
+      settingsModel: { find: () => ({ sort: () => ({ limit: () => ({ lean: async () => [{ workspace: 'workspace-consent', googleConnection: 'connection-consent', accountId: 'account-consent', locationId: 'location-consent', postMode: 'AUTOMATIC', automaticPostsEnabled: true, consentStatus: 'NOT_GRANTED', timezone: 'UTC', preferredPostingDays: [1], preferredPostingTimes: ['10:00'], generationLeadTimeMinutes: 1 }] }) }) }) },
+      generationService: { weekly: async () => { generated += 1; return []; } },
+    });
+    assert.deepEqual(result, []);
+    assert.equal(generated, 0);
+  } finally {
+    if (previousNodeEnv === undefined) delete process.env.NODE_ENV;
+    else process.env.NODE_ENV = previousNodeEnv;
+    if (previousBypass === undefined) delete process.env[DEVELOPMENT_WEEKLY_SCHEDULER_BYPASS_ENV];
+    else process.env[DEVELOPMENT_WEEKLY_SCHEDULER_BYPASS_ENV] = previousBypass;
+  }
 });
 
 test('generation scheduler processes all settings pages instead of stopping at the first batch', async () => {
