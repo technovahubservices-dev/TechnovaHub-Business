@@ -1,4 +1,8 @@
-import { Activity, BarChart3, CalendarDays, CheckSquare, ClipboardCheck, FileText, Image, LayoutDashboard, MapPin, MessageSquare, Settings, SlidersHorizontal, Sparkles, Store, Wrench } from 'lucide-react';
+import { Activity, BarChart3, CalendarDays, CheckSquare, ClipboardCheck, FileText, FlaskConical, Image, LayoutDashboard, MapPin, MessageSquare, Settings, SlidersHorizontal, Sparkles, Store, Wrench } from 'lucide-react';
+
+export const creativeTestingDevelopmentEnabled = import.meta.env.DEV && import.meta.env.VITE_TECHNOVAHUB_DEV_CREATIVE_TESTING === 'true';
+export const creativeTestingProductionEnabled = !import.meta.env.DEV && import.meta.env.VITE_TECHNOVAHUB_PROD_CREATIVE_TESTING === 'true';
+export const creativeTestingEnabled = creativeTestingDevelopmentEnabled || creativeTestingProductionEnabled;
 
 export const navigation = [
   { group: 'Workspace', items: [
@@ -13,6 +17,7 @@ export const navigation = [
     { label: 'Reviews', to: '/reviews', icon: MessageSquare },
     { label: 'Photos', to: '/photos', icon: Image },
     { label: 'AI Content Studio', to: '/ai-studio', icon: Sparkles },
+    ...(creativeTestingEnabled ? [{ label: 'Creative Testing', to: '/creative-testing', icon: FlaskConical, adminOnly: creativeTestingProductionEnabled }] : []),
     { label: 'Calendar', to: '/calendar', icon: CalendarDays },
     { label: 'Services', to: '/catalog', icon: Wrench },
   ] },

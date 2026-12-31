@@ -42,6 +42,8 @@ import createAISettingsRoutes from './routes/aiSettingsRoutes.js';
 import createGooglePostAutomationRoutes from './routes/googlePostAutomationRoutes.js';
 import { installProcessStreamGuards } from './services/processStreamGuard.js';
 import createGooglePostGenerationRoutes from './routes/googlePostGenerationRoutes.js';
+import createDevelopmentCreativeTestingRoutes from './routes/developmentCreativeTestingRoutes.js';
+import { isPromotionalImageTestEnabled } from './config/development.js';
 import createGooglePostSchedulingRoutes from './routes/googlePostSchedulingRoutes.js';
 import createGooglePostOneTimeScheduleRoutes from './routes/googlePostOneTimeScheduleRoutes.js';
 import createGoogleDriveMediaRoutes from './routes/googleDriveMediaRoutes.js';
@@ -227,6 +229,7 @@ async function start() {
   app.use('/api/ai-settings', createAISettingsRoutes(jwtConfig));
   app.use('/api/google-post-automation', createGooglePostAutomationRoutes(jwtConfig, googleConfig));
   app.use('/api/google-post-generation', createGooglePostGenerationRoutes(jwtConfig, createGeminiService(aiConfig), googleConfig, openAIConfig));
+  if (isPromotionalImageTestEnabled(process.env)) app.use('/api/creative-testing', createDevelopmentCreativeTestingRoutes(jwtConfig));
   app.use('/api/google-post-scheduling', createGooglePostSchedulingRoutes(jwtConfig, googleConfig, metaConfig));
   app.use('/api/google-post-one-time-schedules', createGooglePostOneTimeScheduleRoutes(jwtConfig));
   app.use('/api/google-post-media', createGoogleDriveMediaRoutes(jwtConfig, googleConfig));

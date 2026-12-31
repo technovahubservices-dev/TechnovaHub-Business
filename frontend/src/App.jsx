@@ -25,8 +25,10 @@ import ManagementPage from './pages/ManagementPage';
 import SeoReportsPage from './pages/SeoReportsPage';
 import AttributesPage from './pages/AttributesSyncPage';
 import ChecklistPage from './pages/ChecklistPage';
+import CreativeTestingPage from './pages/CreativeTestingPage';
 import OAuthConsentPage from './pages/OAuthConsentPage';
 import RestaurantRetailPage from './pages/RestaurantRetailPageV2';
+import { creativeTestingEnabled } from './layouts/navigation';
 import './App.css';
 
 const DashboardPage = lazy(() => import('./pages/DashboardPage'));
@@ -91,6 +93,7 @@ export default function App() {
       <Route path="seo-reports" element={<SeoReportsPage />} />
       <Route path="attributes" element={<AttributesPage />} />
       <Route path="checklist" element={<ChecklistPage />} />
+      {creativeTestingEnabled && <Route path="creative-testing" element={<CreativeTestingPage />} />}
       <Route path="restaurant-retail" element={<RestaurantRetailPage />} />
       <Route path="*" element={<MissingPage />} />
     </Route>

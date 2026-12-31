@@ -6,7 +6,7 @@ import InstagramReturn from '../components/InstagramReturn';
 import { Brand } from '../components/ui';
 import { useAuth, useGoogle } from '../hooks/contexts';
 import { initials, roleLabel } from '../services/presentation';
-import { destinations, navigation } from './navigation';
+import { navigation } from './navigation';
 import NotificationCenter from '../components/NotificationCenter';
 
 export default function WorkspaceLayout() {
@@ -17,8 +17,10 @@ export default function WorkspaceLayout() {
   const [query, setQuery] = useState('');
   const search = useRef(null);
   const account = useRef(null);
-  const current = destinations.find(({ to }) => to === pathname)?.label ?? 'Overview';
-  const matches = destinations.filter(({ label }) => label.toLowerCase().includes(query.trim().toLowerCase()));
+  const visibleNavigation = navigation.map((group) => ({ ...group, items: group.items.filter((item) => !item.adminOnly || user.role === 'administrator') })).filter((group) => group.items.length);
+  const visibleDestinations = visibleNavigation.flatMap(({ items }) => items);
+  const current = visibleDestinations.find(({ to }) => to === pathname)?.label ?? 'Overview';
+  const matches = visibleDestinations.filter(({ label }) => label.toLowerCase().includes(query.trim().toLowerCase()));
 
   useEffect(() => {
     function keyboard(event) {
@@ -45,7 +47,7 @@ export default function WorkspaceLayout() {
     <aside id="workspace-navigation" className={`sidebar${mobileOpen ? ' sidebar-open' : ''}`}>
       <div className="sidebar-brand"><Brand /><button className="icon-button drawer-close" aria-label="Close navigation" onClick={() => setMobileOpen(false)}><X size={19} /></button></div>
       <nav aria-label="Main navigation" className="side-nav">
-        {navigation.map(({ group, items }) => <div className="nav-group" key={group}><span>{group}</span>
+        {visibleNavigation.map(({ group, items }) => <div className="nav-group" key={group}><span>{group}</span>
           {items.map(({ label, to, icon: Icon }) => <NavLink end key={to} to={to} onClick={() => setMobileOpen(false)}><Icon size={18} /><span>{label}</span></NavLink>)}
         </div>)}
       </nav>

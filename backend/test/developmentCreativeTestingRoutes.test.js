@@ -1,0 +1,62 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { createDevelopmentCreativeTestingController } from '../routes/developmentCreativeTestingRoutes.js';
+
+const response = () => ({ statusCode: 200, body: null, status(code) { this.statusCode = code; return this; }, json(value) { this.body = value; return this; } });
+
+test('creative testing endpoint is disabled outside development mode', async () => {
+  let called = false;
+  const controller = createDevelopmentCreativeTestingController({ env: { NODE_ENV: 'production', TECHNOVAHUB_DEV_PROMOTIONAL_IMAGE_TEST: 'true' }, runTest: async () => { called = true; } });
+  const result = response();
+  await controller({ user: { role: 'business_owner' } }, result);
+  assert.equal(result.statusCode, 404);
+  assert.equal(result.body.code, 'creative_testing_disabled');
+  assert.equal(called, false);
+});
+
+test('creative testing endpoint requires owner or administrator', async () => {
+  let called = false;
+  const controller = createDevelopmentCreativeTestingController({ env: { NODE_ENV: 'development', TECHNOVAHUB_DEV_PROMOTIONAL_IMAGE_TEST: 'true' }, runTest: async () => { called = true; } });
+  const result = response();
+  await controller({ user: { role: 'team_member' } }, result);
+  assert.equal(result.statusCode, 403);
+  assert.equal(called, false);
+});
+
+test('production creative testing requires the explicit flag and administrator role', async () => {
+  let called = 0;
+  const env = { NODE_ENV: 'production', TECHNOVAHUB_PROD_PROMOTIONAL_IMAGE_TEST: 'true' };
+  const controller = createDevelopmentCreativeTestingController({ env, runTest: async () => { called += 1; return { status: 'GENERATED', draft: { status: 'DRAFT', approvalStatus: 'PENDING' } }; } });
+  const ownerResult = response();
+  await controller({ user: { role: 'business_owner' } }, ownerResult);
+  assert.equal(ownerResult.statusCode, 403);
+  const adminResult = response();
+  await controller({ user: { role: 'administrator' } }, adminResult);
+  assert.equal(adminResult.statusCode, 201);
+  assert.equal(called, 1);
+});
+
+test('creative testing rejects concurrent generation in the same process', async () => {
+  let release;
+  const running = new Promise((resolve) => { release = resolve; });
+  const controller = createDevelopmentCreativeTestingController({ env: { NODE_ENV: 'production', TECHNOVAHUB_PROD_PROMOTIONAL_IMAGE_TEST: 'true' }, runTest: async () => { await running; return { status: 'GENERATED', draft: { status: 'DRAFT', approvalStatus: 'PENDING' } }; } });
+  const first = controller({ user: { role: 'administrator' } }, response());
+  await new Promise((resolve) => setImmediate(resolve));
+  const second = response();
+  await controller({ user: { role: 'administrator' } }, second);
+  assert.equal(second.statusCode, 409);
+  release();
+  await first;
+});
+
+test('creative testing response is sanitized and reports no production actions', async () => {
+  const controller = createDevelopmentCreativeTestingController({
+    env: { NODE_ENV: 'development', TECHNOVAHUB_DEV_PROMOTIONAL_IMAGE_TEST: 'true' },
+    runTest: async () => ({ status: 'GENERATED', deduplicated: false, slotKey: 'dev-slot', draft: { _id: 'draft-1', title: 'Test title', content: 'Test caption', suggestedCta: 'Learn more', status: 'DRAFT', approvalStatus: 'PENDING' }, media: null }),
+  });
+  const result = response();
+  await controller({ user: { role: 'administrator' } }, result);
+  assert.equal(result.statusCode, 201);
+  assert.deepEqual(result.body.caption, { title: 'Test title', content: 'Test caption', suggestedCta: 'Learn more' });
+  assert.deepEqual(result.body.safeguards, { draftStatus: 'DRAFT', approvalStatus: 'PENDING', publicationCreated: false, uploadedToGoogleDrive: false, scheduled: false, instagramAction: false });
+});

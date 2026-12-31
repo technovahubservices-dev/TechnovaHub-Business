@@ -163,6 +163,9 @@ export const googlePostAutomationApi = {
   rejectMedia: async (id, reason = '') => (await api.patch(`/google-post-media/${encodeURIComponent(id)}/reject`, { reason })).data,
   uploadMedia: async (input, files, onUploadProgress) => { const form = new FormData(); Object.entries(input).forEach(([key, value]) => form.append(key, value)); files.forEach((file) => form.append('files', file)); return (await api.post(`/google-post-media/batch?businessId=${encodeURIComponent(input.businessId)}`, form, { onUploadProgress })).data; },
 };
+export const creativeTestingApi = {
+  generate: async () => (await api.post('/creative-testing/generate')).data,
+};
 
 export const mediaApi = {
   upload: async (file, onUploadProgress, scope = {}) => {

@@ -65,6 +65,9 @@
 .nav-group a.active { color: #5536c6; background: #f0ebff; font-weight: 730; }
 .nav-group a.active::after { position: absolute; right: 9px; width: 6px; height: 6px; background: #7859e4; border-radius: 100%; content: ''; }
 .sidebar-footer { display: flex; gap: 9px; align-items: center; padding: 13px 3px 0; margin-top: auto; border-top: 1px solid var(--line); }
+.creative-testing-result { margin-top: 20px; }
+.creative-testing-caption { max-width: 760px; white-space: pre-wrap; line-height: 1.65; }
+.creative-testing-image { display: block; width: min(100%, 720px); height: auto; margin-top: 18px; border: 1px solid var(--line); border-radius: 12px; }
 .sidebar-footer > div { flex: 1; min-width: 0; }
 .sidebar-footer strong, .sidebar-footer small, .account-popover > small { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .sidebar-footer strong { font-size: 12px; }

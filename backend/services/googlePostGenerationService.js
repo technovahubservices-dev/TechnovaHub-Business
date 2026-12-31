@@ -293,7 +293,7 @@ export function createGooglePostProfileContextLoader({ connectionService, profil
   };
 }
 
-export function createGooglePostGenerationService({ gemini, businessContextLoader, keywordContextLoader, imageGenerator, driveMediaService, brandingLoader, mediaModel = GoogleDriveMedia, catalogModel = BusinessCatalogItem, catalogLoader, settingsModel = null, workspacePreferencesLoader, usageModel = null, generationLimits = {}, weeklyModel = GooglePostWeeklyGeneration, manualWeeklyModel = GooglePostManualTestGeneration, semanticSimilarity, contentRegenerationLimit = 2, recentContentLimit = 30, recentContentLoader, logger = console, now = () => new Date() }) {
+export function createGooglePostGenerationService({ gemini, businessContextLoader, keywordContextLoader, imageGenerator, driveMediaService, brandingLoader, mediaModel = GoogleDriveMedia, draftModel = ContentDraft, businessModel = Business, catalogModel = BusinessCatalogItem, catalogLoader, settingsModel = null, workspacePreferencesLoader, usageModel = null, generationLimits = {}, weeklyModel = GooglePostWeeklyGeneration, manualWeeklyModel = GooglePostManualTestGeneration, semanticSimilarity, contentRegenerationLimit = 2, recentContentLimit = 30, recentContentLoader, logger = console, now = () => new Date() }) {
   const profileCache = new Map();
   const keywordCache = new Map();
   const weeklyQuotaAvailable = () => Boolean(
@@ -363,11 +363,11 @@ export function createGooglePostGenerationService({ gemini, businessContextLoade
     if (!TYPES.has(type)) throw new Error('Invalid post type.');
     if (brandingMode && brandingMode !== 'ONE_TIME_TEST') throw Object.assign(new Error('Invalid branding mode.'), { code: 'invalid_branding_mode', status: 400 });
     if (slotKey) {
-      const existing = await ContentDraft.findOne({ workspace, generationSlotKey: slotKey }).lean();
+      const existing = await draftModel.findOne({ workspace, generationSlotKey: slotKey }).lean();
       if (existing) return existing;
     }
     if (automaticWeekly && !slotKey) throw Object.assign(new Error('Recurring generation requires a weekly quota slot.'), { code: 'weekly_slot_required', status: 400 });
-    const business = await Business.findById(workspace).select('businessName owner members').lean();
+    const business = await businessModel.findById(workspace).select('businessName owner members').lean();
     if (!business) throw new Error('Workspace not found.');
     const quotaBypass = testingQuotaBypass && isAIQuotaBypassAuthorized({ workspace, userId, business });
     if (automaticWeekly && !quotaBypass) requireWeeklyQuota();
@@ -381,7 +381,7 @@ export function createGooglePostGenerationService({ gemini, businessContextLoade
     if (catalogLoader) catalogItems = await catalogLoader({ workspace }) || [];
     if (mongoose.connection.readyState === 1) {
       linkedLocation = await GoogleLocationLink.findOne({ workspace, googleConnection, accountResource: `accounts/${accountId}`, locationResource: `accounts/${accountId}/locations/${locationId}`, status: 'linked' }).select('displayName address').lean();
-      if (!recentContentLoader) previousPosts = await ContentDraft.find({ workspace, googleConnection, accountId, locationId, $or: [{ aiGenerated: true }, { status: 'PUBLISHED', 'publication.googlePostId': { $exists: true } }] }).select('title content suggestedCta hashtags topicType generationCategory generationTopic aiGenerationMetadata status').sort({ updatedAt: -1 }).limit(Math.max(5, Number(recentContentLimit) || 30)).lean();
+      if (!recentContentLoader) previousPosts = await draftModel.find({ workspace, googleConnection, accountId, locationId, $or: [{ aiGenerated: true }, { status: 'PUBLISHED', 'publication.googlePostId': { $exists: true } }] }).select('title content suggestedCta hashtags topicType generationCategory generationTopic aiGenerationMetadata status').sort({ updatedAt: -1 }).limit(Math.max(5, Number(recentContentLimit) || 30)).lean();
       if (!catalogLoader && catalogModel?.find && mongoose.isObjectIdOrHexString(String(workspace))) catalogItems = await catalogModel.find({ workspace, active: true }).select('kind name category description').sort({ updatedAt: -1 }).limit(20).lean();
     }
     const generationPreferences = workspacePreferences?.generationPreferences && typeof workspacePreferences.generationPreferences === 'object'
@@ -555,10 +555,10 @@ export function createGooglePostGenerationService({ gemini, businessContextLoade
     }
     let draft;
     try {
-      draft = await ContentDraft.create({ workspace, googleConnection, accountId, locationId, generationSlotKey: slotKey, generationCategory: topicPlan.family, generationTopic: topicPlan.topic, ...(generatedMedia?.media?._id ? { mediaAsset: generatedMedia.media._id } : {}), title: result.title || result.content.slice(0, 100), content: result.content.trim(), topicType: type, suggestedCta: result.suggestedCta || null, scheduledAt, scheduledTimezone: timezone, status: 'DRAFT', approvalStatus: 'PENDING', aiGenerated: true, aiGenerationMetadata: { category, topicFamily: topicPlan.family, topic: topicPlan.topic, imageDescription: result.imageDescription || null, model: gemini.model, imageModel: generatedMedia?.media ? (imageGenerator.model || generatedMedia.media.generationMetadata?.model) : null, imageStatus: generatedMedia?.media ? 'PENDING_REVIEW' : imagePipelineEnabled ? 'FAILED' : 'NOT_CONFIGURED', hashtags: result.hashtags, contextSources: { googleProfile: Boolean(profile), linkedLocation: Boolean(linkedLocation), previousGeneratedPosts: previousPosts.length, googleSearchKeywords: relevantKeywords.length } }, createdBy: userId, updatedBy: userId });
+      draft = await draftModel.create({ workspace, googleConnection, accountId, locationId, generationSlotKey: slotKey, generationCategory: topicPlan.family, generationTopic: topicPlan.topic, ...(generatedMedia?.media?._id ? { mediaAsset: generatedMedia.media._id } : {}), title: result.title || result.content.slice(0, 100), content: result.content.trim(), topicType: type, suggestedCta: result.suggestedCta || null, scheduledAt, scheduledTimezone: timezone, status: 'DRAFT', approvalStatus: 'PENDING', aiGenerated: true, aiGenerationMetadata: { category, topicFamily: topicPlan.family, topic: topicPlan.topic, imageDescription: result.imageDescription || null, model: gemini.model, imageModel: generatedMedia?.media ? (imageGenerator.model || generatedMedia.media.generationMetadata?.model) : null, imageStatus: generatedMedia?.media ? 'PENDING_REVIEW' : imagePipelineEnabled ? 'FAILED' : 'NOT_CONFIGURED', hashtags: result.hashtags, contextSources: { googleProfile: Boolean(profile), linkedLocation: Boolean(linkedLocation), previousGeneratedPosts: previousPosts.length, googleSearchKeywords: relevantKeywords.length } }, createdBy: userId, updatedBy: userId });
     } catch (error) {
       if (error?.code !== 11000 || !slotKey) throw error;
-      const duplicate = await ContentDraft.findOne({ generationSlotKey: slotKey }).lean();
+      const duplicate = await draftModel.findOne({ generationSlotKey: slotKey }).lean();
       if (!duplicate) throw error;
       return duplicate;
     }
@@ -571,7 +571,7 @@ export function createGooglePostGenerationService({ gemini, businessContextLoade
     weekly: async ({ workspace, googleConnection, accountId, locationId, settings, userId, now = new Date(), leadTimeMs, forcedSlot = null, testRunId = null }) => {
       validateRecurringWeeklySettings(settings);
       if (settings.postMode === 'AUTOMATIC' && settings.automaticPostsEnabled) validateAutomaticWeeklySettings(settings);
-      const business = await Business.findById(workspace).select('owner members').lean();
+      const business = await businessModel.findById(workspace).select('owner members').lean();
       const testingQuotaBypass = isAIQuotaBypassAuthorized({ workspace, userId, business });
       if (!testingQuotaBypass) requireWeeklyQuota();
       const timezone = settings.timezone;
@@ -584,7 +584,7 @@ export function createGooglePostGenerationService({ gemini, businessContextLoade
       }
       for (const { scheduledAt } of slotsByWeek.values()) {
         const scope = { workspace, googleConnection, accountId, locationId, scheduledAt, topicType: 'STANDARD' };
-        const existing = await ContentDraft.findOne(scope).lean();
+        const existing = await draftModel.findOne(scope).lean();
         if (existing) {
           skippedSlots.push({ scheduledAt, reasonCode: 'existing_draft', draftId: String(existing._id) });
           continue;
