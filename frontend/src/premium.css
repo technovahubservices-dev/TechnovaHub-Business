@@ -108,3 +108,56 @@ body { color: var(--premium-ink); background: #edf4fc; }
 @media (max-width: 1100px) { .sidebar { width: 224px; } .workspace-main { margin-left: 224px; } .main-content { padding-inline: 24px; } }
 @media (max-width: 820px) { .sidebar { width: min(310px, 88vw); } .workspace-main { margin-left: 0; } .topbar { min-height: 66px; } .main-content { padding-inline: 18px; } }
 @media (max-width: 600px) { .main-content { padding: 22px 13px 32px; } .page-heading { align-items: flex-start; flex-direction: column; } .page-heading h1 { font-size: 30px; } .page-actions, .page-actions .button { width: 100%; } .page-actions .button { justify-content: center; } .workspace .form-card, .workspace .table-card, .workspace .connection-card { padding: 17px; } .auth-main { padding: 18px; } .auth-form-wrap { padding: 23px 18px; } }
+
+/* KPI cards: the text stack and sparkline occupy separate rows. */
+.dashboard-reference-page .dashboard-reference-kpi {
+  display: grid;
+  grid-template-rows: minmax(0, 1fr) 26px;
+  align-items: stretch;
+  min-height: 136px;
+  gap: 9px;
+  padding: 16px 15px 13px;
+  overflow: hidden;
+}
+.dashboard-reference-page .dashboard-reference-kpi-copy {
+  display: grid;
+  grid-template-rows: auto auto 1fr;
+  align-content: start;
+  align-items: start;
+  gap: 5px;
+  min-width: 0;
+  min-height: 0;
+}
+.dashboard-reference-page .dashboard-reference-kpi-label {
+  display: block;
+  min-height: 28px;
+  overflow-wrap: anywhere;
+  white-space: normal;
+  line-height: 1.28;
+}
+.dashboard-reference-page .dashboard-reference-kpi strong {
+  display: block;
+  min-height: 29px;
+  line-height: 1.05;
+}
+.dashboard-reference-page .dashboard-reference-kpi small {
+  display: block;
+  align-self: end;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  white-space: normal;
+  line-height: 1.25;
+}
+.dashboard-reference-page .dashboard-kpi-trend {
+  display: block;
+  align-self: end;
+  justify-self: end;
+  width: min(100%, 62px);
+  height: 26px;
+  margin: 0;
+  flex: none;
+  opacity: .78;
+}
+.dashboard-reference-page .dashboard-kpi-trend-empty { border-bottom: 2px dotted rgba(97, 132, 180, .42); }
+@media (max-width: 1180px) { .dashboard-reference-page .dashboard-reference-kpi { min-height: 132px; } }
+@media (max-width: 640px) { .dashboard-reference-page .dashboard-reference-kpi { min-height: 126px; padding: 14px 13px 11px; } .dashboard-reference-page .dashboard-reference-kpi-label { min-height: 27px; } .dashboard-reference-page .dashboard-reference-kpi small { display: block; font-size: 10px; } }
