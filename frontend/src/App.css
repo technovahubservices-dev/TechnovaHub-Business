@@ -1362,6 +1362,32 @@ body { background: var(--background); }
 .dashboard-reference-page::before, .dashboard-reference-page::after { right: 0; left: 0; }
 @media (max-width: 640px) { .dashboard-reference-page::before, .dashboard-reference-page::after { right: 0; left: 0; } }
 
+/* Hero secondary action: keep the existing link and placement, but give it a
+   stable contrast surface above the decorative SVG waves. */
+.dashboard-reference-page .dashboard-reference-hero-copy .dashboard-reference-actions .dashboard-reference-hero-link {
+  position: relative;
+  z-index: 5;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 38px;
+  padding: 0 13px;
+  color: #fff;
+  background: rgba(20, 49, 133, .42);
+  border: 1px solid rgba(255, 255, 255, .42);
+  border-radius: 999px;
+  box-shadow: 0 8px 18px rgba(16, 38, 102, .16), inset 0 1px rgba(255, 255, 255, .24);
+  text-shadow: 0 1px 2px rgba(10, 29, 82, .5);
+  backdrop-filter: blur(12px);
+  transition: background .18s ease, border-color .18s ease, transform .18s ease, box-shadow .18s ease;
+}
+.dashboard-reference-page .dashboard-reference-hero-copy .dashboard-reference-actions .dashboard-reference-hero-link svg { flex: none; color: #fff; filter: drop-shadow(0 1px 1px rgba(10, 29, 82, .45)); }
+.dashboard-reference-page .dashboard-reference-hero-copy .dashboard-reference-actions .dashboard-reference-hero-link:hover,
+.dashboard-reference-page .dashboard-reference-hero-copy .dashboard-reference-actions .dashboard-reference-hero-link:focus-visible { color: #fff; background: rgba(19, 46, 125, .64); border-color: rgba(255, 255, 255, .72); box-shadow: 0 10px 22px rgba(16, 38, 102, .22), inset 0 1px rgba(255, 255, 255, .32); transform: translateY(-1px); }
+.dashboard-reference-page .dashboard-reference-waves { z-index: -2; }
+.dashboard-reference-page .dashboard-reference-hero-copy { isolation: isolate; }
+@media (max-width: 640px) { .dashboard-reference-page .dashboard-reference-hero-copy .dashboard-reference-actions .dashboard-reference-hero-link { min-height: 36px; padding-inline: 12px; } }
+
 /* Contrast pass: rich ambient background, quiet decoration, opaque reading
    surfaces, and one clear text hierarchy. */
 .workspace:has(.dashboard-reference-page) .workspace-main {
