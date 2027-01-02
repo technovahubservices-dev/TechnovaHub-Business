@@ -45,7 +45,7 @@ export default function WorkspaceLayout() {
     <a className="skip-link" href="#main-content">Skip to content</a>
     {mobileOpen && <button className="drawer-backdrop" aria-label="Close navigation" onClick={() => setMobileOpen(false)} />}
     <aside id="workspace-navigation" className={`sidebar${mobileOpen ? ' sidebar-open' : ''}`}>
-      <div className="sidebar-brand"><Brand /><button className="icon-button drawer-close" aria-label="Close navigation" onClick={() => setMobileOpen(false)}><X size={19} /></button></div>
+      <div className="sidebar-brand"><div className="sidebar-brand-lockup"><Brand /><span>Business workspace</span></div><button className="icon-button drawer-close" aria-label="Close navigation" onClick={() => setMobileOpen(false)}><X size={19} /></button></div>
       <nav aria-label="Main navigation" className="side-nav">
         {visibleNavigation.map(({ group, items }) => <div className="nav-group" key={group}><span>{group}</span>
           {items.map(({ label, to, icon: Icon }) => <NavLink end key={to} to={to} onClick={() => setMobileOpen(false)}><Icon size={18} /><span>{label}</span></NavLink>)}

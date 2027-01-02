@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { Activity, ArrowRight, ArrowUpRight, BarChart3, CalendarDays, FileText, Link2, MapPin, MessageSquare, Plus, Star, Store } from 'lucide-react';
+import { Activity, ArrowRight, ArrowUpRight, BarChart3, CalendarDays, FileText, Link2, MapPin, MessageSquare, Plus, Store } from 'lucide-react';
 import { Link } from 'react-router-dom';
 import { Area, AreaChart, CartesianGrid, Legend, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
 import PostTargetFields from '../components/PostTargetFields';
@@ -163,21 +163,21 @@ export default function DashboardPage() {
   if (connected && connection.connectedAt) activity.push({ id: 'google', title: 'Google account connected', type: 'Live Google connection', at: connection.connectedAt, to: '/business-profiles', icon: Link2 });
   activity.sort((a, b) => new Date(b.at) - new Date(a.at));
 
-  return <>
+  return <div className="dashboard-page">
     <PageHeading title="Overview" description={`Welcome back, ${user.name.split(' ')[0]}. Here’s what’s happening in your ${BRANDING.displayName} workspace.`}>
       <Link className="button button-primary" to="/posts?compose=1"><Plus size={18} /> Create post</Link>
     </PageHeading>
-    <section className="dashboard-hero">
-      <div className="hero-content"><span className="hero-kicker"><Store size={14} /> GOOGLE BUSINESS PROFILE</span><h2>{connected ? 'Your Google account is connected' : 'Bring your Google presence into focus'}</h2><p>{connected ? 'Manage your connection and keep your content plans organized from one workspace.' : 'Connect your Google account to authorize access to your Business Profile.'}</p><Link className="button hero-button" to="/business-profiles">{connected ? 'Manage connection' : 'Connect Google Account'}<ArrowUpRight size={16} /></Link></div>
-      <div className="hero-art" aria-hidden="true"><div className="hero-orbit orbit-one" /><div className="hero-orbit orbit-two" /><div className="hero-orbit orbit-three" /><i className="art-spark spark-one" /><i className="art-spark spark-two" /><i className="art-spark spark-three" /><div className="hero-tile tile-left"><MapPin /></div><div className="hero-tile tile-main"><Store /></div><div className="hero-tile tile-right"><Star /></div></div>
+    <section className="dashboard-commandbar" aria-label="Google connection status">
+      <div className="dashboard-command-status"><span className={`status-pulse${connected ? ' is-connected' : ''}`} aria-hidden="true" /><div><span className="eyebrow">GOOGLE BUSINESS PROFILE</span><strong>{connected ? 'Connected and ready' : 'Connection required'}</strong><p>{connected ? 'Your workspace can access its selected Google Business Profile.' : 'Connect Google to load locations, analytics and publishing tools.'}</p></div></div>
+      <div className="dashboard-command-actions"><Link className="button button-secondary" to="/business-profiles">{connected ? 'Manage connection' : 'Connect Google'}<ArrowUpRight size={16} /></Link></div>
     </section>
     <section className="metrics-grid" aria-label="Workspace summary">
       {metrics.map(({ title, value, detail, icon: Icon, tone, compact, retry }) => <article className="card metric-card" key={title}><div className="metric-top"><span className={`tinted-icon tint-${tone}`}><Icon size={19} /></span></div><p>{title}</p><strong className={compact ? 'metric-text' : ''}>{value}</strong><small>{detail}</small>{retry && <button className="button button-quiet button-small metric-retry" onClick={retry}>Retry location count</button>}</article>)}
     </section>
-    <section className="card form-card review-location"><div className="connection-main"><span className="tinted-icon tint-violet"><Store size={19} /></span><div className="section-intro"><h2>Performance location</h2><p>Choose the Google account and location for this workspace.</p></div></div><PostTargetFields target={selectedTarget} onChange={updateTarget} /></section>
+    <section className="card form-card review-location"><div className="connection-main"><span className="tinted-icon tint-violet"><Store size={19} /></span><div className="section-intro"><span className="eyebrow">REPORTING SCOPE</span><h2>Performance location</h2><p>Choose the Google account and location for this workspace.</p></div></div><PostTargetFields target={selectedTarget} onChange={updateTarget} /></section>
     <div className="dashboard-grid"><PerformanceChart target={selectedTarget} activeWorkspace={activeWorkspace} connection={connection} selectedConnectionId={selectedConnectionId} /><section className="card dashboard-card quick-card"><div className="card-heading"><div><h2>Quick actions</h2><p>Pick up where you need to work.</p></div></div><div className="quick-list">{quickActions.map(({ title, description, to, icon: Icon, tone }) => <Link to={to} key={to}><span className={`tinted-icon tint-${tone}`}><Icon size={19} /></span><span><strong>{title}</strong><small>{description}</small></span><ArrowRight size={17} /></Link>)}</div></section></div>
     <section className="card dashboard-card activity-card"><div className="card-heading"><div><h2>Recent activity</h2><p>Google connection events and drafts from this browser.</p></div></div>
       {activity.length ? <ul className="activity-list">{activity.slice(0, 5).map(({ id, title, type, at, to, icon: Icon }) => <li key={id}><Link to={to}><span className="tinted-icon tint-violet"><Icon size={18} /></span><span><strong>{title}</strong><small>{type}</small></span><time dateTime={at}>{new Date(at).toLocaleDateString(undefined, { dateStyle: 'medium' })}</time></Link></li>)}</ul> : <EmptyState icon={Activity} title="No activity yet" description="A connected Google account or a saved draft will appear here." />}
     </section>
-  </>;
+  </div>;
 }
