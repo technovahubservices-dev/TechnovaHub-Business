@@ -1,5 +1,6 @@
 const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 export const OPENAI_IMAGE_ENDPOINT = 'https://api.openai.com/v1/images/generations';
+export const OPENAI_IMAGE_EDIT_ENDPOINT = 'https://api.openai.com/v1/images/edits';
 export const MAX_GENERATED_IMAGE_BYTES = 10 * 1024 * 1024;
 
 const safeText = (value) => String(value ?? '').replace(/bearer\s+[^\s]+/ig, 'Bearer [redacted]').replace(/https?:\/\/[^\s]+/ig, '[endpoint]').slice(0, 240);
@@ -56,9 +57,12 @@ function diagnostics(response, body) {
 export function createOpenAIImageGenerationService({ config, fetchImpl = globalThis.fetch, sleep = wait, logger = console } = {}) {
   const settings = config || {};
   const configured = Boolean(settings.apiKey);
-  const generate = async ({ prompt, workspace, generationKey, retryLimit } = {}) => {
+  const generate = async ({ prompt, workspace, generationKey, retryLimit, completePoster = false, referenceImage = null } = {}) => {
     if (!configured) throw new OpenAIImageGenerationError('OpenAI image generation is not configured.', { code: 'openai_image_missing_key', status: 503 });
     if (typeof fetchImpl !== 'function') throw new OpenAIImageGenerationError('The server cannot call the OpenAI image API.', { code: 'openai_image_unavailable', status: 503 });
+    if (completePoster && (!Buffer.isBuffer(referenceImage?.buffer) || !String(referenceImage?.mimeType || '').startsWith('image/'))) {
+      throw new OpenAIImageGenerationError('A workspace logo reference is required for complete-poster generation.', { code: 'openai_image_reference_missing', status: 409 });
+    }
     const body = {
       model: settings.imageModel,
       prompt: String(prompt || '').trim().slice(0, 4000),
@@ -69,15 +73,29 @@ export function createOpenAIImageGenerationService({ config, fetchImpl = globalT
       background: settings.imageBackground || 'opaque',
     };
     let lastError;
-    const effectiveRetryLimit = retryLimit === undefined ? Number(settings.retryLimit ?? 0) : Math.max(0, Number(retryLimit) || 0);
+    const effectiveRetryLimit = completePoster
+      ? 0
+      : retryLimit === undefined ? Number(settings.retryLimit ?? 0) : Math.max(0, Number(retryLimit) || 0);
     for (let attempt = 0; attempt <= effectiveRetryLimit; attempt += 1) {
       const controller = new AbortController();
       const timer = setTimeout(() => controller.abort(), Number(settings.imageTimeoutMs || 120_000));
       try {
-        const response = await fetchImpl(OPENAI_IMAGE_ENDPOINT, {
+        let requestUrl = OPENAI_IMAGE_ENDPOINT;
+        let requestBody = JSON.stringify(body);
+        const headers = { authorization: `Bearer ${settings.apiKey}` };
+        if (completePoster) {
+          requestUrl = OPENAI_IMAGE_EDIT_ENDPOINT;
+          const form = new FormData();
+          for (const [key, value] of Object.entries(body)) form.append(key, String(value));
+          form.append('image', new Blob([referenceImage.buffer], { type: referenceImage.mimeType }), String(referenceImage.filename || 'workspace-logo.png'));
+          requestBody = form;
+        } else {
+          headers['content-type'] = 'application/json';
+        }
+        const response = await fetchImpl(requestUrl, {
           method: 'POST',
-          headers: { authorization: `Bearer ${settings.apiKey}`, 'content-type': 'application/json' },
-          body: JSON.stringify(body),
+          headers,
+          body: requestBody,
           signal: controller.signal,
         });
         const raw = await response.text();

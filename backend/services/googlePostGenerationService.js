@@ -202,8 +202,10 @@ const openAIContextValue = (value, max = 400) => {
   if (typeof value === 'string') return openAIContextText(value, max);
   try { return JSON.stringify(value).slice(0, max); } catch { return ''; }
 };
+const exactPromptText = (value) => typeof value === 'string' ? value.trim() : '';
+const promptOverflow = () => Object.assign(new Error('The complete-poster brief cannot fit all required branding and approved content.'), { code: 'complete_poster_prompt_overflow', status: 422 });
 
-export function buildOpenAIImagePrompt({ safetyPrefix, verifiedContext = {}, imageDescription, title, content, topicPlan, topicFamily, brandingAddress = '', creativeDirection = null, generationKey = '' } = {}) {
+export function buildOpenAIImagePrompt({ safetyPrefix, verifiedContext = {}, imageDescription, title, content, posterDescription = '', supportingPoints = [], suggestedCta = '', topicPlan, topicFamily, brandingAddress = '', brandingDetails = {}, creativeDirection = null, generationKey = '', completePoster = false } = {}) {
   const contextItemText = (item) => typeof item === 'string'
     ? item
     : [item?.name, item?.category, item?.description].filter(Boolean).join(': ');
@@ -228,14 +230,65 @@ export function buildOpenAIImagePrompt({ safetyPrefix, verifiedContext = {}, ima
   const visualDirection = openAIContextText(imageDescription, 900);
   const postTitle = openAIContextText(title, 140);
   const postContent = openAIContextText(content, 1200);
+  const posterDescriptionText = openAIContextText(posterDescription, 320);
+  const posterPoints = openAIContextList(supportingPoints, 3, 140);
+  const posterCta = openAIContextText(suggestedCta, 80);
+  const details = brandingDetails || {};
+  const exactBusinessName = exactPromptText(details.businessName || verifiedContext.businessName);
+  const exactBusinessAddress = exactPromptText(details.businessAddress || brandingAddress);
+  const exactPhone = exactPromptText(details.phoneNumber);
+  const exactEmail = exactPromptText(details.emailAddress);
+  const exactWebsite = exactPromptText(details.websiteUrl || verifiedContext.website);
+  const exactTagline = exactPromptText(details.tagline);
+  const exactPrimaryColor = exactPromptText(details.primaryBrandColor);
+  const exactSecondaryColor = exactPromptText(details.secondaryBrandColor);
+  const exactSocialLinks = Object.entries(details.socialLinks || {}).filter(([, value]) => exactPromptText(value)).map(([key, value]) => `${key}: ${exactPromptText(value)}`);
   const brandingInstruction = context.businessName
     ? `Use the verified business identity of ${JSON.stringify(context.businessName)} when a restrained brand treatment is appropriate; never invent a logo, brand identity, trademark, or other visual mark.`
     : 'Use neutral, professional, category-appropriate branding; never invent a business name, logo, brand identity, trademark, or other visual mark.';
+  if (completePoster) {
+    const required = [
+      safetyPrefix,
+      'Create the COMPLETE promotional poster as one cohesive final design. Use exact quoted branding and approved promotional content. Do not create a background-only image, separate text panel, or second composition pass. The output requires human review before approval.',
+      `EXACT BUSINESS NAME: ${JSON.stringify(exactBusinessName)}`,
+      `EXACT BUSINESS ADDRESS: ${JSON.stringify(exactBusinessAddress)}`,
+      `Exact poster headline (approved): ${JSON.stringify(exactPromptText(title))}`,
+      `EXACT APPROVED PROMOTIONAL CONTENT: ${JSON.stringify(exactPromptText(content))}`,
+      `EXACT APPROVED POSTER DESCRIPTION: ${JSON.stringify(exactPromptText(posterDescription))}`,
+      `EXACT APPROVED SUPPORTING POINTS: ${JSON.stringify((Array.isArray(supportingPoints) ? supportingPoints : []).map(exactPromptText))}`,
+      `EXACT APPROVED CTA: ${JSON.stringify(exactPromptText(suggestedCta))}`,
+      `The supplied original logo image is authoritative. Preserve its recognizable mark, proportions and colors; do not redraw, replace, or invent another logo.`,
+      exactPhone ? `EXACT CONFIGURED PHONE: ${JSON.stringify(exactPhone)}` : '',
+      exactEmail ? `EXACT CONFIGURED EMAIL: ${JSON.stringify(exactEmail)}` : '',
+      exactWebsite ? `EXACT CONFIGURED WEBSITE: ${JSON.stringify(exactWebsite)}` : '',
+      exactTagline ? `EXACT CONFIGURED TAGLINE: ${JSON.stringify(exactTagline)}` : '',
+      exactPrimaryColor ? `CONFIGURED PRIMARY BRAND COLOR: ${JSON.stringify(exactPrimaryColor)}` : '',
+      exactSecondaryColor ? `CONFIGURED SECONDARY BRAND COLOR: ${JSON.stringify(exactSecondaryColor)}` : '',
+      exactSocialLinks.length ? `CONFIGURED SOCIAL LINKS (use only when visually relevant): ${JSON.stringify(exactSocialLinks)}` : '',
+    ].filter(Boolean);
+    let completePrompt = required.join(' ');
+    if (completePrompt.length > 4000) throw promptOverflow();
+    const optional = [
+      `Verified business context: ${JSON.stringify(presentContext)}`,
+      `Gemini visual direction: ${exactPromptText(imageDescription).slice(0, 360)}`,
+      `Selected topic: ${exactPromptText(topicPlan?.topic || topicFamily).slice(0, 240)}`,
+      `Topic format: ${exactPromptText(topicPlan?.format).slice(0, 120)}`,
+      `Art direction: ${JSON.stringify(creativeDirection || buildPromotionalCreativeDirection({ topicPlan, verifiedContext, generationKey })).slice(0, 500)}`,
+    ];
+    for (const line of optional) {
+      if (!line.trim()) continue;
+      const candidate = `${completePrompt} ${line}`;
+      if (candidate.length <= 4000) completePrompt = candidate;
+    }
+    return completePrompt;
+  }
   const prompt = [
     safetyPrefix,
     'Create a business-specific promotional visual for the actual business described below, not a generic stock image.',
     'Choose visual elements that fit the verified category and services. Avoid generic technology imagery for unrelated businesses, and avoid unrelated products, services, people, or misleading visuals.',
-    'Use a professional square social-media poster composition with attractive, balanced typography and graphics. Do not render critical business text, contact information, prices, discounts, testimonials, certifications, dates, or unsupported claims; leave text to a trusted backend overlay when applicable. Use the verified website only as context and do not invent or render a URL unless explicitly appropriate.',
+    completePoster
+      ? 'Create the COMPLETE promotional poster as one cohesive final design. Render the approved headline, supporting description, factual service or benefit points, CTA, exact business name and exact address directly in the poster with professional typography, spacing, hierarchy and contrast. Do not create a background-only image, a separate text panel, or a second composition pass.'
+      : 'Use a professional square social-media poster composition with attractive, balanced typography and graphics. Do not render critical business text, contact information, prices, discounts, testimonials, certifications, dates, or unsupported claims; leave text to a trusted backend overlay when applicable.',
     `Verified business context: ${JSON.stringify(presentContext)}`,
     `Gemini image description: ${visualDirection || 'No additional visual direction was provided; use only the verified business context.'}`,
     `Selected post topic: ${openAIContextText(topicPlan?.topic || topicFamily, 500) || 'Use only the verified business context.'}`,
@@ -243,10 +296,49 @@ export function buildOpenAIImagePrompt({ safetyPrefix, verifiedContext = {}, ima
     `Art direction: ${JSON.stringify(creativeDirection || buildPromotionalCreativeDirection({ topicPlan, verifiedContext, generationKey }))}`,
     `Generated post title: ${postTitle || 'Not provided'}`,
     `Generated post content: ${postContent || 'Not provided'}`,
-    brandingAddress ? `A trusted backend will render this exact business address in the final image footer: ${JSON.stringify(openAIContextText(brandingAddress, 500))}. Do not alter, paraphrase, or invent address text.` : 'No business address is configured; do not invent one.',
+    ...(completePoster ? [
+      `Exact poster headline: ${JSON.stringify(postTitle || 'Not provided')}`,
+      `Exact poster supporting description: ${JSON.stringify(posterDescriptionText || 'Not provided')}`,
+      `Exact poster supporting points: ${JSON.stringify(posterPoints)}`,
+      `Exact poster CTA: ${JSON.stringify(posterCta || 'Not provided')}`,
+      'The supplied logo image is the authoritative workspace logo reference. Preserve its recognizable mark and colors; do not redraw, replace, or invent another logo.',
+      'Use the exact quoted business information above. Do not add extra words, claims, prices, offers, contact details, or alternate addresses. The output remains subject to human visual and text review before approval.',
+    ] : []),
+    brandingAddress
+      ? (completePoster
+        ? `Render this exact business address in the final poster footer: ${JSON.stringify(openAIContextText(brandingAddress, 500))}. Do not alter, paraphrase, or invent address text.`
+        : `A trusted backend will render this exact business address in the final image footer: ${JSON.stringify(openAIContextText(brandingAddress, 500))}. Do not alter, paraphrase, or invent address text.`)
+      : 'No business address is configured; do not invent one.',
     `${brandingInstruction} Maintain clean spacing, accessible contrast, and PNG-ready artwork. Treat absent fields as unknown; never fill them with assumptions.`,
   ].join(' ');
   return prompt.slice(0, 4000);
+}
+
+// Reserve the complete maximum approved-content shape before Gemini runs. The
+// placeholders match the validated field lengths without inventing content.
+export function assertCompletePosterPromptPreflight({ businessName = '', branding = {}, promptLimit = 4000 } = {}) {
+  const maxContent = (length) => 'X'.repeat(length);
+  const details = { ...branding, businessName: branding.businessName || businessName };
+  try {
+    const reservedPrompt = buildOpenAIImagePrompt({
+      safetyPrefix: 'Create a complete promotional poster in one cohesive design.',
+      completePoster: true,
+      verifiedContext: { businessName: details.businessName },
+      brandingDetails: details,
+      title: maxContent(100),
+      content: maxContent(1500),
+      posterDescription: maxContent(280),
+      supportingPoints: [maxContent(100), maxContent(100), maxContent(100)],
+      suggestedCta: maxContent(80),
+    });
+    if (reservedPrompt.length > promptLimit) throw promptOverflow();
+  } catch (error) {
+    if (error?.code === 'complete_poster_prompt_overflow') throw error;
+    throw promptOverflow();
+  }
+  const requiredBrandingLength = [details.businessName, details.businessAddress, details.phoneNumber, details.emailAddress, details.websiteUrl, details.tagline, details.primaryBrandColor, details.secondaryBrandColor, ...Object.values(details.socialLinks || {})].filter(Boolean).join('').length;
+  if (requiredBrandingLength > promptLimit) throw promptOverflow();
+  return true;
 }
 const keywordCacheTtlMs = 15 * 60 * 1000;
 const keywordStopWords = new Set(['a', 'an', 'and', 'at', 'for', 'in', 'me', 'near', 'of', 'on', 'the', 'to', 'with']);
@@ -404,6 +496,15 @@ export function createGooglePostGenerationService({ gemini, businessContextLoade
     const quotaBypass = testingQuotaBypass && isAIQuotaBypassAuthorized({ workspace, userId, business });
     if (automaticWeekly && !quotaBypass) requireWeeklyQuota();
 
+    // Creative Testing must fail before Gemini if required workspace branding
+    // is unavailable; this protects both provider budgets and exact-text safety.
+    const preloadedBranding = brandingMode === 'ONE_TIME_TEST'
+      ? await runStage('workspace_branding_logo_loading', () => loadBranding(workspace))
+      : null;
+    if (brandingMode === 'ONE_TIME_TEST' && (!preloadedBranding?.logoBuffer || !String(preloadedBranding.businessAddress || '').trim())) {
+      throw Object.assign(new Error('Workspace branding and business address are required for complete-poster testing.'), { code: 'creative_testing_branding_unavailable', status: 409 });
+    }
+    if (brandingMode === 'ONE_TIME_TEST') assertCompletePosterPromptPreflight({ businessName: business.businessName, branding: preloadedBranding });
     const workspacePreferences = await runStage('workspace_preferences_loading', () => loadWorkspacePreferences(workspace));
     const profile = await runStage('google_business_profile_context_loading', () => loadProfile({ userId, workspace, connectionId: googleConnection, accountId, locationId }));
     let linkedLocation = null;
@@ -502,7 +603,12 @@ export function createGooglePostGenerationService({ gemini, businessContextLoade
       if (!textClaim.record?.geminiResponse) throw Object.assign(new Error('The weekly Gemini allowance has already been consumed and needs administrator remediation.'), { code: 'weekly_text_allowance_consumed', status: 409 });
       rawGemini = JSON.stringify(textClaim.record.geminiResponse);
     }
-    const textAttempts = textClaim ? 1 : Math.max(1, Math.min(4, Number(contentRegenerationLimit) + 1 || 1));
+    // Creative Testing is a credit-protected single-shot path. Its caller also
+    // supplies contentRegenerationLimit: 0, but keep the invariant here so a
+    // future caller cannot accidentally add Gemini retries to that path.
+    const textAttempts = textClaim || brandingMode === 'ONE_TIME_TEST'
+      ? 1
+      : Math.max(1, Math.min(4, Number(contentRegenerationLimit) + 1 || 1));
     for (let attempt = 0; attempt < textAttempts; attempt += 1) {
       try {
         if (rawGemini === undefined) {
@@ -552,7 +658,7 @@ export function createGooglePostGenerationService({ gemini, businessContextLoade
     const generationKey = slotKey || createHash('sha256').update(`${workspace}:${googleConnection}:${accountId}:${locationId}:${new Date(scheduledAt || now()).toISOString()}:${type}:${category}`).digest('hex');
     let generatedMedia = null;
     if (imagePipelineEnabled && generateImage !== false) {
-      const branding = automaticWeekly || brandingMode === 'ONE_TIME_TEST' ? await runStage('workspace_branding_logo_loading', () => loadBranding(workspace)) : null;
+      const branding = preloadedBranding || (automaticWeekly ? await runStage('workspace_branding_logo_loading', () => loadBranding(workspace)) : null);
       const mediaQueryEnabled = mediaModel && typeof mediaModel.findOne === 'function' && (mediaModel !== GoogleDriveMedia || mongoose.connection.readyState === 1);
       const existingMedia = mediaQueryEnabled
         ? await mediaModel.findOne({ workspace, generationKey }).lean()
@@ -573,17 +679,20 @@ export function createGooglePostGenerationService({ gemini, businessContextLoade
           await reserveQuota(workspace, 'IMAGE', generationLimits.maxImageGenerationsPerDay, quotaBypass);
           const safetyPrefix = 'Create a polished square promotional artwork background only. Do not render any words, letters, numbers, captions, labels, UI text, watermarks, signatures, logos, brand marks, or typography; a trusted backend will add exact text and the original uploaded logo. Do not add claims, prices, dates, contact details, offers, or trademarks. Use relevant, high-quality imagery, strong composition, accessible contrast, deliberate negative space, and no tiny unreadable details.';
           const creativeDirection = buildPromotionalCreativeDirection({ topicPlan, verifiedContext, generationKey });
-          const imagePrompt = buildOpenAIImagePrompt({ safetyPrefix, verifiedContext, topicPlan, topicFamily: topicPlan.family, imageDescription: result.imageDescription, title: result.title, content: result.content, brandingAddress: branding?.businessAddress, creativeDirection, generationKey });
+          const completePoster = brandingMode === 'ONE_TIME_TEST' && Boolean(branding?.logoBuffer);
+          const imagePrompt = buildOpenAIImagePrompt({ safetyPrefix: completePoster ? 'Create a complete promotional poster in one cohesive design. Do not generate a background-only image and do not rely on a later text-overlay composition.' : safetyPrefix, verifiedContext, topicPlan, topicFamily: topicPlan.family, imageDescription: result.imageDescription, title: result.title, content: result.content, posterDescription: result.posterDescription, supportingPoints: result.supportingPoints, suggestedCta: result.suggestedCta, brandingAddress: branding?.businessAddress, brandingDetails: branding, creativeDirection, generationKey, completePoster });
           try {
-            const image = await runStage('openai_image_generation', () => imageGenerator.generate({ prompt: imagePrompt, workspace, generationKey, ...(automaticWeekly ? { retryLimit: 0 } : {}) }));
+            const image = await runStage('openai_image_generation', () => imageGenerator.generate({ prompt: imagePrompt, workspace, generationKey, completePoster, ...(completePoster ? { referenceImage: { buffer: branding.logoBuffer, mimeType: branding.logoMimeType || 'image/png', filename: 'workspace-logo.png' }, retryLimit: 0 } : automaticWeekly ? { retryLimit: 0 } : {}) }));
             const generatedMimeType = image.mimeType || 'image/png';
             const outputFormat = generatedMimeType === 'image/jpeg' ? 'jpeg' : generatedMimeType === 'image/webp' ? 'webp' : 'png';
-            const finalBuffer = branding || result.title || result.suggestedCta
+            const finalBuffer = completePoster
+              ? image.buffer
+              : branding || result.title || result.suggestedCta
               ? await runStage('sharp_branding_composition', () => composeBrandedImage({ backgroundBuffer: image.buffer, logoBuffer: branding?.logoBuffer, businessAddress: branding?.businessAddress, businessName: business.businessName, headline: result.title, description: result.posterDescription, supportingPoints: result.supportingPoints, cta: result.suggestedCta, textPlacement: creativeDirection.textPlacement, layoutFamily: creativeDirection.layoutFamily, outputFormat }))
               : image.buffer;
             const finalMimeType = generatedMimeType;
             const generatedExtension = image.extension || (finalMimeType === 'image/jpeg' ? 'jpeg' : finalMimeType.slice('image/'.length));
-            generatedMedia = await driveMediaService.uploadGeneratedImage({ buffer: finalBuffer, mimeType: finalMimeType, filename: `google-post-${generationKey.slice(0, 16)}.${generatedExtension}`, generationKey, workspaceId: workspace, connectionId: googleConnection, userId, generationMetadata: { model: image.model || imageGenerator.model, category, topicFamily: topicPlan.family, type, topic: topicPlan.topic, imageDescription: result.imageDescription, posterDescription: result.posterDescription, supportingPoints: result.supportingPoints, branded: Boolean(branding && (branding.logoBuffer || branding.businessAddress)), businessAddressIncluded: Boolean(branding?.businessAddress), generatedAt: now() } });
+            generatedMedia = await driveMediaService.uploadGeneratedImage({ buffer: finalBuffer, mimeType: finalMimeType, filename: `google-post-${generationKey.slice(0, 16)}.${generatedExtension}`, generationKey, workspaceId: workspace, connectionId: googleConnection, userId, generationMetadata: { model: image.model || imageGenerator.model, category, topicFamily: topicPlan.family, type, topic: topicPlan.topic, imageDescription: result.imageDescription, posterDescription: result.posterDescription, supportingPoints: result.supportingPoints, posterGenerationMode: completePoster ? 'COMPLETE_POSTER_IMAGE_EDIT' : 'LEGACY_BACKGROUND_COMPOSITION', branded: Boolean(branding && (branding.logoBuffer || branding.businessAddress)), businessAddressIncluded: Boolean(branding?.businessAddress), verificationRequired: true, generatedAt: now() } });
             if (imageClaim) await completeWeeklyProviderAttempt({ id: imageClaim.record._id, kind: 'IMAGE', value: generatedMedia.media._id, usage: image.usage, cost: image.cost, requestId: image.requestId, model: claimModel });
           } catch (error) {
             if (imageClaim) await failWeeklyProviderAttempt({ id: imageClaim.record._id, kind: 'IMAGE', error, uncertain: true, model: claimModel }).catch(() => {});
@@ -594,7 +703,7 @@ export function createGooglePostGenerationService({ gemini, businessContextLoade
     }
     let draft;
     try {
-      draft = await draftModel.create({ workspace, googleConnection, accountId, locationId, generationSlotKey: slotKey, generationCategory: topicPlan.family, generationTopic: topicPlan.topic, ...(generatedMedia?.media?._id ? { mediaAsset: generatedMedia.media._id } : {}), title: result.title || result.content.slice(0, 100), content: result.content.trim(), topicType: type, suggestedCta: result.suggestedCta || null, scheduledAt, scheduledTimezone: timezone, status: 'DRAFT', approvalStatus: 'PENDING', aiGenerated: true, aiGenerationMetadata: { category, topicFamily: topicPlan.family, topic: topicPlan.topic, posterDescription: result.posterDescription || null, supportingPoints: result.supportingPoints || [], imageDescription: result.imageDescription || null, model: gemini.model, imageModel: generatedMedia?.media ? (imageGenerator.model || generatedMedia.media.generationMetadata?.model) : null, imageStatus: generatedMedia?.media ? 'PENDING_REVIEW' : imagePipelineEnabled ? 'FAILED' : 'NOT_CONFIGURED', hashtags: result.hashtags, contextSources: { googleProfile: Boolean(profile), linkedLocation: Boolean(linkedLocation), previousGeneratedPosts: previousPosts.length, googleSearchKeywords: relevantKeywords.length } }, createdBy: userId, updatedBy: userId });
+      draft = await draftModel.create({ workspace, googleConnection, accountId, locationId, generationSlotKey: slotKey, generationCategory: topicPlan.family, generationTopic: topicPlan.topic, ...(generatedMedia?.media?._id ? { mediaAsset: generatedMedia.media._id } : {}), title: result.title || result.content.slice(0, 100), content: result.content.trim(), topicType: type, suggestedCta: result.suggestedCta || null, scheduledAt, scheduledTimezone: timezone, status: 'DRAFT', approvalStatus: 'PENDING', aiGenerated: true, aiGenerationMetadata: { category, topicFamily: topicPlan.family, topic: topicPlan.topic, posterDescription: result.posterDescription || null, supportingPoints: result.supportingPoints || [], imageDescription: result.imageDescription || null, model: gemini.model, imageModel: generatedMedia?.media ? (imageGenerator.model || generatedMedia.media.generationMetadata?.model) : null, imageStatus: generatedMedia?.media ? 'PENDING_REVIEW' : imagePipelineEnabled ? 'FAILED' : 'NOT_CONFIGURED', verificationRequired: Boolean(generatedMedia?.media), hashtags: result.hashtags, contextSources: { googleProfile: Boolean(profile), linkedLocation: Boolean(linkedLocation), previousGeneratedPosts: previousPosts.length, googleSearchKeywords: relevantKeywords.length } }, createdBy: userId, updatedBy: userId });
     } catch (error) {
       if (error?.code !== 11000 || !slotKey) throw error;
       const duplicate = await draftModel.findOne({ generationSlotKey: slotKey }).lean();

@@ -2,8 +2,8 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { readOpenAIConfig } from '../config/openai.js';
 import { reserveAIGenerationQuota } from '../services/aiGenerationQuotaService.js';
-import { createOpenAIImageGenerationService, validateGeneratedImage, validateGeneratedPng } from '../services/openaiImageGenerationService.js';
-import { buildOpenAIImagePrompt, createGooglePostGenerationService, formatPromotionalCtaLabel, selectWeeklyTopic } from '../services/googlePostGenerationService.js';
+import { createOpenAIImageGenerationService, OPENAI_IMAGE_EDIT_ENDPOINT, validateGeneratedImage, validateGeneratedPng } from '../services/openaiImageGenerationService.js';
+import { assertCompletePosterPromptPreflight, buildOpenAIImagePrompt, createGooglePostGenerationService, formatPromotionalCtaLabel, selectWeeklyTopic } from '../services/googlePostGenerationService.js';
 import { scheduleGeneratedDraft } from '../services/googlePostGenerationScheduler.js';
 import { runOneTimeGooglePostScheduleRecovery } from '../services/googlePostOneTimeScheduleService.js';
 import { createGoogleDriveMediaService } from '../services/googleDriveMediaService.js';
@@ -47,6 +47,72 @@ test('OpenAI image service requests a square PNG and parses base64 output withou
   assert.equal(result.mimeType, 'image/png');
   assert.deepEqual(result.buffer, png);
   assert.deepEqual(request, { model: 'configured-image-model', prompt: 'A square promotion', n: 1, size: '1024x1024', output_format: 'png', quality: 'medium', background: 'opaque' });
+});
+
+test('complete-poster mode makes exactly one edit request with the original logo reference and never retries', async () => {
+  let attempts = 0;
+  let request;
+  const logo = Buffer.from('original-logo-bytes');
+  const service = createOpenAIImageGenerationService({
+    config: { apiKey: 'secret-test-key', imageModel: 'configured-image-model', imageQuality: 'high', imageTimeoutMs: 5000, retryLimit: 4 },
+    fetchImpl: async (url, input) => {
+      attempts += 1;
+      request = { url, body: input.body, headers: input.headers };
+      return { ok: true, status: 200, text: async () => JSON.stringify({ data: [{ b64_json: png.toString('base64') }] }) };
+    },
+  });
+  const result = await service.generate({ prompt: 'Complete poster brief', workspace, generationKey: 'complete-slot', completePoster: true, referenceImage: { buffer: logo, mimeType: 'image/png', filename: 'original-logo.png' } });
+  assert.equal(attempts, 1);
+  assert.equal(request.url, OPENAI_IMAGE_EDIT_ENDPOINT);
+  assert.equal(request.body.get('model'), 'configured-image-model');
+  assert.equal(request.body.get('prompt'), 'Complete poster brief');
+  assert.equal(request.body.get('n'), '1');
+  assert.equal(request.body.get('image').name, 'original-logo.png');
+  assert.deepEqual(Buffer.from(await request.body.get('image').arrayBuffer()), logo);
+  assert.equal(request.headers['content-type'], undefined);
+  assert.deepEqual(result.buffer, png);
+});
+
+test('the mocked Image Edit multipart request contains every configured branding field', async () => {
+  let request;
+  const logo = Buffer.from('original-logo-bytes');
+  const brief = buildOpenAIImagePrompt({
+    safetyPrefix: 'Complete poster.', completePoster: true,
+    verifiedContext: { businessName: 'Verified Business' },
+    brandingDetails: { businessName: 'Exact Brand', businessAddress: '12 Main Street, Chennai', phoneNumber: '+91 98765 43210', emailAddress: 'hello@example.com', websiteUrl: 'https://example.com', tagline: 'Approved tagline', primaryBrandColor: '#123456', secondaryBrandColor: '#F5C542', socialLinks: { instagram: 'https://instagram.com/example', facebook: 'https://facebook.com/example', linkedin: 'https://linkedin.com/company/example' } },
+    title: 'Approved headline', content: 'Approved promotional content', posterDescription: 'Approved description', supportingPoints: ['Approved point'], suggestedCta: 'Learn More',
+  });
+  const service = createOpenAIImageGenerationService({ config: { apiKey: 'secret-test-key', imageModel: 'configured-image-model' }, fetchImpl: async (_url, input) => { request = input; return { ok: true, status: 200, text: async () => JSON.stringify({ data: [{ b64_json: png.toString('base64') }] }) }; } });
+  await service.generate({ prompt: brief, completePoster: true, referenceImage: { buffer: logo, mimeType: 'image/png', filename: 'original-logo.png' } });
+  const sentPrompt = request.body.get('prompt');
+  for (const value of ['Exact Brand', '12 Main Street, Chennai', '+91 98765 43210', 'hello@example.com', 'https://example.com', 'Approved tagline', '#123456', '#F5C542', 'https://linkedin.com/company/example', 'Approved promotional content']) assert.ok(sentPrompt.includes(value), `missing transported branding value: ${value}`);
+  assert.deepEqual(Buffer.from(await request.body.get('image').arrayBuffer()), logo);
+});
+
+test('complete-poster mode fails without a logo reference before any provider request', async () => {
+  let attempts = 0;
+  const service = createOpenAIImageGenerationService({ config: { apiKey: 'secret-test-key' }, fetchImpl: async () => { attempts += 1; } });
+  await assert.rejects(() => service.generate({ prompt: 'Complete poster brief', completePoster: true }), (error) => error.code === 'openai_image_reference_missing');
+  assert.equal(attempts, 0);
+});
+
+test('complete-poster provider failure is not retried or routed through the legacy generation path', async () => {
+  let attempts = 0;
+  const logo = Buffer.from('original-logo-bytes');
+  const service = createOpenAIImageGenerationService({
+    config: { apiKey: 'secret-test-key', imageModel: 'configured-image-model', retryLimit: 5 },
+    sleep: async () => assert.fail('complete-poster mode must not sleep for a retry'),
+    fetchImpl: async (url) => {
+      attempts += 1;
+      assert.equal(url, OPENAI_IMAGE_EDIT_ENDPOINT);
+      return { ok: false, status: 500, text: async () => JSON.stringify({ error: { message: 'temporary provider failure' } }) };
+    },
+  });
+  await assert.rejects(
+    () => service.generate({ prompt: 'Complete poster brief', workspace, generationKey: 'complete-failure', completePoster: true, referenceImage: { buffer: logo, mimeType: 'image/png', filename: 'original-logo.png' } }),
+    (error) => error.code === 'openai_image_unavailable',
+  );
+  assert.equal(attempts, 1);
 });
 
 test('OpenAI image configuration is validated and JPEG output is signature-validated', async () => {
@@ -130,6 +196,124 @@ test('shared generation creates text and a pending-review Drive asset once, then
     Business.findById = originalBusinessFindById;
     ContentDraft.findOne = originalDraftFindOne;
     ContentDraft.create = originalDraftCreate;
+  }
+});
+
+test('complete-poster generation uses one Gemini call, one OpenAI edit call and no Sharp overlay', async () => {
+  const originalBusinessFindById = Business.findById;
+  const originalDraftFindOne = ContentDraft.findOne;
+  const originalDraftCreate = ContentDraft.create;
+  let stored;
+  let textCalls = 0;
+  let imageCalls = 0;
+  const logo = Buffer.from('original-workspace-logo');
+  Business.findById = () => ({ select: () => chain({ businessName: 'Verified Business', owner: 'owner-1' }) });
+  ContentDraft.findOne = () => chain(stored);
+  ContentDraft.create = async (input) => { stored = { _id: 'complete-poster-draft', ...input }; return stored; };
+  try {
+    const service = createGooglePostGenerationService({
+      gemini: { model: 'gemini-test', generate: async () => { textCalls += 1; return JSON.stringify({ title: 'Verified service headline', content: 'Approved factual promotional content for the verified service.', posterDescription: 'A concise approved description of the verified service.', supportingPoints: ['Verified service benefit', 'Factual service detail'], suggestedCta: 'LEARN_MORE', imageDescription: 'A relevant premium visual for the verified service.' }); } },
+      imageGenerator: { configured: true, model: 'gpt-image-test', generate: async ({ prompt, completePoster, referenceImage, retryLimit }) => { imageCalls += 1; assert.equal(completePoster, true); assert.equal(retryLimit, 0); assert.deepEqual(referenceImage.buffer, logo); for (const value of ['Verified Brand Name', '12 Knowledge Park, Puducherry 605001, India', '+91 98765 43210', 'hello@example.com', 'https://example.com', 'Practical technology for local teams', '#123456', 'https://instagram.com/example']) assert.ok(prompt.includes(value), `missing branding value: ${value}`); assert.match(prompt, /Exact poster headline/); assert.match(prompt, /Learn More/); return { buffer: png, mimeType: 'image/png', extension: 'png', model: 'gpt-image-test' }; } },
+      brandingLoader: async () => ({ businessName: 'Verified Brand Name', businessAddress: '12 Knowledge Park, Puducherry 605001, India', phoneNumber: '+91 98765 43210', emailAddress: 'hello@example.com', websiteUrl: 'https://example.com', tagline: 'Practical technology for local teams', primaryBrandColor: '#123456', secondaryBrandColor: '#F5C542', socialLinks: { instagram: 'https://instagram.com/example' }, logoBuffer: logo, logoMimeType: 'image/png' }),
+      driveMediaService: { uploadGeneratedImage: async ({ buffer, generationMetadata }) => { assert.deepEqual(buffer, png); assert.equal(generationMetadata.posterGenerationMode, 'COMPLETE_POSTER_IMAGE_EDIT'); assert.equal(generationMetadata.verificationRequired, true); return { media: { _id: 'complete-poster-media', status: 'PENDING_REVIEW', generationMetadata } }; } },
+      usageModel: null,
+    });
+    const draft = await service.generate({ ...scope, scheduledAt: new Date('2027-01-02T10:00:00Z'), slotKey: 'complete-poster-slot', category: 'updates', brandingMode: 'ONE_TIME_TEST' });
+    assert.equal(textCalls, 1);
+    assert.equal(imageCalls, 1);
+    assert.equal(draft.approvalStatus, 'PENDING');
+    assert.equal(draft.aiGenerationMetadata.verificationRequired, true);
+  } finally {
+    Business.findById = originalBusinessFindById;
+    ContentDraft.findOne = originalDraftFindOne;
+    ContentDraft.create = originalDraftCreate;
+  }
+});
+
+test('complete-poster prompt preserves configured branding fields and rejects oversized mandatory data', () => {
+  const prompt = buildOpenAIImagePrompt({
+    safetyPrefix: 'Complete poster.', completePoster: true,
+    verifiedContext: { businessName: 'Fallback Name' },
+    brandingDetails: { businessName: 'Exact Name', businessAddress: '12 Main Street, Chennai', phoneNumber: '+91 98765 43210', emailAddress: 'hello@example.com', websiteUrl: 'https://example.com', tagline: 'Approved tagline', primaryBrandColor: '#123456', secondaryBrandColor: '#F5C542', socialLinks: { instagram: 'https://instagram.com/example' } },
+    title: 'Approved headline', content: 'Approved promotional content', posterDescription: 'Approved description', supportingPoints: ['Approved point'], suggestedCta: 'Learn More', imageDescription: 'Optional visual direction', topicPlan: { topic: 'Service highlight', format: 'promotional' },
+  });
+  for (const value of ['Exact Name', '12 Main Street, Chennai', '+91 98765 43210', 'hello@example.com', 'https://example.com', 'Approved tagline', '#123456', '#F5C542', 'https://instagram.com/example', 'Approved promotional content']) assert.ok(prompt.includes(value));
+  assert.ok(prompt.length <= 4000);
+  assert.throws(() => buildOpenAIImagePrompt({ safetyPrefix: 'Complete poster.', completePoster: true, brandingDetails: { businessName: 'Exact Name', businessAddress: 'A'.repeat(500), phoneNumber: '+91 98765 43210', emailAddress: 'hello@example.com', websiteUrl: `https://${'x'.repeat(2040)}.com` }, title: 'H'.repeat(100), content: 'C'.repeat(1500), posterDescription: 'D'.repeat(280), supportingPoints: ['P'.repeat(140), 'P'.repeat(140), 'P'.repeat(140)], suggestedCta: 'Learn More' }), (error) => error.code === 'complete_poster_prompt_overflow');
+});
+
+test('oversized mandatory branding fails before Gemini is called', async () => {
+  const originalBusinessFindById = Business.findById;
+  const originalDraftFindOne = ContentDraft.findOne;
+  let geminiCalls = 0;
+  Business.findById = () => ({ select: () => chain({ businessName: 'Verified Business', owner: 'owner-1' }) });
+  ContentDraft.findOne = () => chain(null);
+  try {
+    const service = createGooglePostGenerationService({
+      gemini: { generate: async () => { geminiCalls += 1; return '{}'; } },
+      imageGenerator: { configured: true, generate: async () => assert.fail('OpenAI must not run') },
+      brandingLoader: async () => ({ businessName: 'B'.repeat(120), businessAddress: 'A'.repeat(500), phoneNumber: '+'.concat('1'.repeat(39)), emailAddress: `${'e'.repeat(240)}@example.com`, websiteUrl: `https://${'x'.repeat(2000)}.com`, tagline: 'T'.repeat(240), primaryBrandColor: '#123456', secondaryBrandColor: '#654321', socialLinks: { instagram: `https://${'i'.repeat(2000)}.com` }, logoBuffer: Buffer.from('logo'), logoMimeType: 'image/png' }),
+      usageModel: null,
+    });
+    await assert.rejects(() => service.generate({ ...scope, slotKey: 'oversized-branding-preflight', brandingMode: 'ONE_TIME_TEST' }), (error) => error.code === 'complete_poster_prompt_overflow');
+    assert.equal(geminiCalls, 0);
+  } finally {
+    Business.findById = originalBusinessFindById;
+    ContentDraft.findOne = originalDraftFindOne;
+  }
+});
+
+test('oversized reserved approved-content budget fails preflight before any generation call', () => {
+  let geminiCalls = 0;
+  assert.throws(() => assertCompletePosterPromptPreflight({ businessName: 'Verified Business', branding: { businessAddress: '12 Main Street, Chennai' }, promptLimit: 1000 }), (error) => error.code === 'complete_poster_prompt_overflow');
+  assert.equal(geminiCalls, 0);
+});
+
+test('final complete-poster prompt overflow after Gemini prevents OpenAI', async () => {
+  const originalBusinessFindById = Business.findById;
+  const originalDraftFindOne = ContentDraft.findOne;
+  const originalDraftCreate = ContentDraft.create;
+  let geminiCalls = 0;
+  let imageCalls = 0;
+  Business.findById = () => ({ select: () => chain({ businessName: 'Verified Business', owner: 'owner-1' }) });
+  ContentDraft.findOne = () => chain(null);
+  ContentDraft.create = async (value) => ({ _id: 'unexpected-draft', ...value });
+  try {
+    const service = createGooglePostGenerationService({
+      gemini: { generate: async () => { geminiCalls += 1; return JSON.stringify({ title: '"'.repeat(100), content: '"'.repeat(1500), posterDescription: '"'.repeat(280), supportingPoints: ['"'.repeat(100), '"'.repeat(100), '"'.repeat(100)], suggestedCta: '"'.repeat(80), imageDescription: 'A relevant visual.' }); } },
+      imageGenerator: { configured: true, generate: async ({ prompt }) => { imageCalls += 1; return { buffer: png, mimeType: 'image/png', extension: 'png' }; } },
+      brandingLoader: async () => ({ businessName: 'Verified Business', businessAddress: 'A'.repeat(500), phoneNumber: '+91 98765 43210', emailAddress: 'hello@example.com', websiteUrl: 'https://example.com', tagline: 'T'.repeat(200), logoBuffer: Buffer.from('logo'), logoMimeType: 'image/png' }),
+      driveMediaService: { uploadGeneratedImage: async () => assert.fail('Drive upload must not run') },
+      usageModel: null,
+    });
+    await assert.rejects(() => service.generate({ ...scope, slotKey: 'final-overflow', brandingMode: 'ONE_TIME_TEST' }), (error) => error.code === 'complete_poster_prompt_overflow');
+    assert.equal(geminiCalls, 1);
+    assert.equal(imageCalls, 0);
+  } finally {
+    Business.findById = originalBusinessFindById;
+    ContentDraft.findOne = originalDraftFindOne;
+    ContentDraft.create = originalDraftCreate;
+  }
+});
+
+test('complete-poster generation does not call Gemini when mandatory branding is unavailable', async () => {
+  const originalBusinessFindById = Business.findById;
+  const originalDraftFindOne = ContentDraft.findOne;
+  let geminiCalls = 0;
+  Business.findById = () => ({ select: () => chain({ businessName: 'Verified Business', owner: 'owner-1' }) });
+  ContentDraft.findOne = () => chain(null);
+  try {
+    const service = createGooglePostGenerationService({
+      gemini: { model: 'gemini-test', generate: async () => { geminiCalls += 1; return '{}'; } },
+      imageGenerator: { configured: true, generate: async () => assert.fail('OpenAI must not run') },
+      brandingLoader: async () => ({ businessAddress: '', logoBuffer: null }),
+      usageModel: null,
+    });
+    await assert.rejects(() => service.generate({ ...scope, slotKey: 'missing-required-branding', brandingMode: 'ONE_TIME_TEST' }), (error) => error.code === 'creative_testing_branding_unavailable');
+    assert.equal(geminiCalls, 0);
+  } finally {
+    Business.findById = originalBusinessFindById;
+    ContentDraft.findOne = originalDraftFindOne;
   }
 });
 

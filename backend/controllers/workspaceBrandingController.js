@@ -13,7 +13,11 @@ export function createWorkspaceBrandingController({ assetService } = {}) {
       requireManager(req);
       const connectionId = req.body?.connectionId || req.query?.connectionId;
       const removeLogo = req.body?.removeLogo === true || req.body?.removeLogo === 'true';
-      const result = await service.save({ workspaceId: workspaceId(req), userId: req.user._id, connectionId, address: req.body?.businessAddress, file: req.file, removeLogo });
+      let socialLinks = req.body?.socialLinks;
+      if (typeof socialLinks === 'string' && socialLinks.trim()) {
+        try { socialLinks = JSON.parse(socialLinks); } catch { throw Object.assign(new Error('Social links must be valid JSON.'), { code: 'branding_socialLinks_invalid', status: 400 }); }
+      }
+      const result = await service.save({ workspaceId: workspaceId(req), userId: req.user._id, connectionId, businessName: req.body?.businessName, address: req.body?.businessAddress, phoneNumber: req.body?.phoneNumber, emailAddress: req.body?.emailAddress, websiteUrl: req.body?.websiteUrl, tagline: req.body?.tagline, primaryBrandColor: req.body?.primaryBrandColor, secondaryBrandColor: req.body?.secondaryBrandColor, socialLinks, file: req.file, removeLogo });
       return res.json({ branding: result.settings });
     } catch (error) { return fail(res, error); }
     finally { if (req.file?.path) await fs.unlink(req.file.path).catch(() => {}); }

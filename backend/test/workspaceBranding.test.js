@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import sharp from 'sharp';
 import { calculateCompositionLayout, composeBrandedImage, prepareLogoOverlay, validateCompositionLayout } from '../services/brandingImageCompositionService.js';
-import { createWorkspaceBrandingService, sanitizeBusinessAddress } from '../services/workspaceBrandingService.js';
+import { createWorkspaceBrandingService, sanitizeBrandingColor, sanitizeBrandingEmail, sanitizeBrandingPhone, sanitizeBrandingUrl, sanitizeBusinessAddress } from '../services/workspaceBrandingService.js';
 import { createGooglePostGenerationService } from '../services/googlePostGenerationService.js';
 import Business from '../models/Business.js';
 import ContentDraft from '../models/ContentDraft.js';
@@ -15,6 +15,17 @@ const chain = (value) => ({ select: () => chain(value), lean: async () => value 
 test('branding address is sanitized and bounded without inventing content', () => {
   assert.equal(sanitizeBusinessAddress('  12 Main\nStreet,  Chennai  '), '12 Main Street, Chennai');
   assert.throws(() => sanitizeBusinessAddress({ address: 'not text' }), (error) => error.code === 'branding_address_invalid');
+});
+
+test('branding contact, URL and colour fields validate without changing legacy address behaviour', () => {
+  assert.equal(sanitizeBrandingPhone('+91 (98765) 43210'), '+91 (98765) 43210');
+  assert.equal(sanitizeBrandingEmail('hello@example.com'), 'hello@example.com');
+  assert.equal(sanitizeBrandingUrl('https://example.com'), 'https://example.com');
+  assert.equal(sanitizeBrandingColor('#12aB45', 'primaryBrandColor'), '#12aB45');
+  assert.throws(() => sanitizeBrandingPhone('not a phone'), (error) => error.code === 'branding_phoneNumber_invalid');
+  assert.throws(() => sanitizeBrandingEmail('not-an-email'), (error) => error.code === 'branding_emailAddress_invalid');
+  assert.throws(() => sanitizeBrandingUrl('javascript:alert(1)'), (error) => error.code === 'branding_websiteUrl_invalid');
+  assert.throws(() => sanitizeBrandingColor('#123', 'primaryBrandColor'), (error) => error.code === 'branding_primaryBrandColor_invalid');
 });
 
 test('branding service stores workspace-scoped logo metadata and preserves address updates', async () => {
@@ -34,6 +45,23 @@ test('branding service stores workspace-scoped logo metadata and preserves addre
   assert.equal(saved.workspace, workspace);
   assert.equal(result.settings.logoUrl, 'https://api.example.test/media/logo');
   assert.equal(result.settings.businessAddress, '12 Main Street, Chennai');
+});
+
+test('branding service persists optional contact, identity, colour and social fields', async () => {
+  let saved;
+  const settingsModel = {
+    findOne: () => chain({ workspace, businessName: '', logoUrl: null, logoAssetId: null, businessAddress: '' }),
+    findOneAndUpdate: (_filter, update) => { saved = { workspace, ...update.$set }; return { lean: async () => saved }; },
+  };
+  const service = createWorkspaceBrandingService({ settingsModel, assetService: { uploadForWorkspace: async () => ({ _id: 'unused' }) } });
+  const result = await service.save({ workspaceId: workspace, userId: user, connectionId: connection, businessName: 'Custom Display Name', address: '12 Main Street, Chennai', phoneNumber: '+91 98765 43210', emailAddress: 'hello@example.com', websiteUrl: 'https://example.com', tagline: 'Practical technology for local teams', primaryBrandColor: '#123456', secondaryBrandColor: '#F5C542', socialLinks: { instagram: 'https://instagram.com/example', facebook: 'https://facebook.com/example', linkedin: 'https://linkedin.com/company/example' } });
+  assert.equal(saved.businessName, 'Custom Display Name');
+  assert.equal(saved.phoneNumber, '+91 98765 43210');
+  assert.equal(saved.emailAddress, 'hello@example.com');
+  assert.equal(saved.websiteUrl, 'https://example.com');
+  assert.equal(saved.primaryBrandColor, '#123456');
+  assert.deepEqual(saved.socialLinks, { instagram: 'https://instagram.com/example', facebook: 'https://facebook.com/example', linkedin: 'https://linkedin.com/company/example' });
+  assert.equal(result.settings.tagline, 'Practical technology for local teams');
 });
 
 test('configured logo retrieval fails clearly instead of silently generating an incomplete poster', async () => {
@@ -159,6 +187,7 @@ test('weekly generation retrieves tenant branding and uploads the composed image
   assert.equal(upload.generationMetadata.branded, true);
   assert.equal(upload.generationMetadata.businessAddressIncluded, true);
   assert.notDeepEqual(upload.buffer, background);
+  assert.equal(upload.generationMetadata.posterGenerationMode, 'LEGACY_BACKGROUND_COMPOSITION');
 });
 
 test('ONE_TIME_TEST generation retrieves tenant branding and uploads the composed image without weekly claims', async (t) => {
@@ -188,5 +217,6 @@ test('ONE_TIME_TEST generation retrieves tenant branding and uploads the compose
   assert.equal(brandingLoads, 1);
   assert.equal(upload.generationMetadata.branded, true);
   assert.equal(upload.generationMetadata.businessAddressIncluded, true);
-  assert.notDeepEqual(upload.buffer, background);
+  assert.deepEqual(upload.buffer, background);
+  assert.equal(upload.generationMetadata.posterGenerationMode, 'COMPLETE_POSTER_IMAGE_EDIT');
 });

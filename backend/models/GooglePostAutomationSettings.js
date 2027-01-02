@@ -35,7 +35,21 @@ const schema = new mongoose.Schema({
   // MediaAsset store; logoUrl is a refreshed signed URL for the UI.
   logoUrl: { type: String, default: null, maxlength: 2048 },
   logoAssetId: { type: mongoose.Schema.Types.ObjectId, ref: 'MediaAsset', default: null },
+  // Optional branding overrides. The workspace Business name remains the
+  // default source when businessName is empty.
+  businessName: { type: String, default: '', trim: true, maxlength: 120 },
   businessAddress: { type: String, default: '', trim: true, maxlength: 500 },
+  phoneNumber: { type: String, default: '', trim: true, maxlength: 40 },
+  emailAddress: { type: String, default: '', trim: true, lowercase: true, maxlength: 254 },
+  websiteUrl: { type: String, default: '', trim: true, maxlength: 2048 },
+  tagline: { type: String, default: '', trim: true, maxlength: 240 },
+  primaryBrandColor: { type: String, default: '', trim: true, maxlength: 7 },
+  secondaryBrandColor: { type: String, default: '', trim: true, maxlength: 7 },
+  socialLinks: {
+    instagram: { type: String, default: '', trim: true, maxlength: 2048 },
+    facebook: { type: String, default: '', trim: true, maxlength: 2048 },
+    linkedin: { type: String, default: '', trim: true, maxlength: 2048 },
+  },
   enabledContentCategories: { type: [String], default: [] },
   googleConnection: { type: mongoose.Schema.Types.ObjectId, ref: 'GoogleConnection' },
   accountId: String, locationId: String,
