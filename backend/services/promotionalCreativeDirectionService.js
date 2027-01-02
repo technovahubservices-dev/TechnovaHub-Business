@@ -62,6 +62,6 @@ export function buildPromotionalCreativeDirection({ topicPlan = {}, verifiedCont
     palette: 'Use a restrained, industry-appropriate palette derived from the verified visual style; maintain strong contrast and avoid default blue corporate gradients.',
     typography: 'Reserve a clean, uncluttered safe area for backend-rendered text; use visual hierarchy rather than AI-rendered words, labels or fake UI.',
     exclusions: 'Do not use repetitive split-screen layouts, oversized headline strips, generic person-at-desk photography, card grids, fake logos, invented text, contact details, prices or unsupported claims.',
-    variationBasis: `Avoid these recent topics or visual concepts: ${recent.slice(0, 8).map((item) => [item.topic, item.concept, item.layoutFamily].filter(Boolean).join(' / ')).join('; ') || 'No recent creative history is available.'}`,
+    variationBasis: `Selected verified subject: ${normalize(topicPlan.subjectLabel, 160) || 'business context'}; selected angle: ${normalize(topicPlan.angleKey, 80) || 'fresh angle'}. Avoid these recent topics or visual concepts: ${recent.slice(0, 8).map((item) => [item.topic, item.concept, item.layoutFamily].filter(Boolean).join(' / ')).join('; ') || 'No recent creative history is available.'}`,
   };
 }

@@ -567,8 +567,8 @@ export function createGooglePostGenerationService({ gemini, businessContextLoade
     const generationPreferences = workspacePreferences?.generationPreferences && typeof workspacePreferences.generationPreferences === 'object'
       ? workspacePreferences.generationPreferences
       : {};
-    const catalogServices = catalogItems.filter((item) => item?.kind === 'SERVICE').map((item) => ({ name: profileText(item.name, 160), category: profileText(item.category, 100), description: profileText(item.description, 240) })).filter((item) => item.name);
-    const catalogProducts = catalogItems.filter((item) => item?.kind === 'PRODUCT').map((item) => ({ name: profileText(item.name, 160), category: profileText(item.category, 100), description: profileText(item.description, 240) })).filter((item) => item.name);
+    const catalogServices = catalogItems.filter((item) => item?.kind === 'SERVICE').map((item) => ({ _id: item._id, name: profileText(item.name, 160), category: profileText(item.category, 100), description: profileText(item.description, 240) })).filter((item) => item.name);
+    const catalogProducts = catalogItems.filter((item) => item?.kind === 'PRODUCT').map((item) => ({ _id: item._id, name: profileText(item.name, 160), category: profileText(item.category, 100), description: profileText(item.description, 240) })).filter((item) => item.name);
     const profileServices = (profile?.serviceItems ?? []).map((item) => profileText(item.structuredServiceItem?.description ?? item.freeFormServiceItem?.label, 180)).filter(Boolean).slice(0, 12);
     const primaryCategory = profile?.categories?.primaryCategory?.displayName ?? profile?.categories?.primaryCategory?.name ?? null;
     const preferenceValue = (key, max = 500) => profileText(profile?.[key] ?? generationPreferences?.[key], max) || null;
@@ -606,6 +606,8 @@ export function createGooglePostGenerationService({ gemini, businessContextLoade
     const topicSeed = slotKey || createHash('sha256').update(`${workspace}:${googleConnection}:${accountId}:${locationId}:${scheduledAt ? new Date(scheduledAt).toISOString() : 'manual'}:${type}:${category}`).digest('hex');
     const previousTopics = previousPosts.map((post) => post?.generationTopic || post?.aiGenerationMetadata?.topic).filter(Boolean);
     const previousTopicFamilies = previousPosts.map((post) => post?.generationCategory || post?.aiGenerationMetadata?.topicFamily).filter(Boolean);
+    const previousSubjectKeys = previousPosts.map((post) => post?.aiGenerationMetadata?.subjectKey || post?.generationSubjectKey).filter(Boolean);
+    const previousAngleKeys = previousPosts.map((post) => post?.aiGenerationMetadata?.angleKey || post?.aiGenerationMetadata?.contentAngle).filter(Boolean);
     const resolvedTopicPlan = resolveBusinessTopicPlan({
       slotKey: topicSeed,
       category,
@@ -613,6 +615,8 @@ export function createGooglePostGenerationService({ gemini, businessContextLoade
       businessName: business.businessName,
       previousTopicFamilies,
       previousTopics,
+      previousSubjectKeys,
+      previousAngleKeys,
     });
     const fallbackTopic = selectWeeklyTopic({
       slotKey: topicSeed,
@@ -626,6 +630,11 @@ export function createGooglePostGenerationService({ gemini, businessContextLoade
       label: resolvedTopicPlan?.label || 'Selected business topic',
       verifiedFacts: resolvedTopicPlan?.verifiedFacts || [...verifiedContext.services, ...verifiedContext.verifiedProducts.map((item) => item.name)].filter(Boolean),
       topic: normalizeTopicText(topic, 300) || resolvedTopicPlan?.topic || fallbackTopic,
+      subjectKey: resolvedTopicPlan?.subjectKey || null,
+      subjectId: resolvedTopicPlan?.subjectId || null,
+      subjectType: resolvedTopicPlan?.subjectType || null,
+      subjectLabel: resolvedTopicPlan?.subjectLabel || null,
+      angleKey: resolvedTopicPlan?.angleKey || null,
       hook: resolvedTopicPlan?.hook || 'Use a fresh, customer-useful opening rather than a company introduction.',
       structure: resolvedTopicPlan?.structure || 'Use a clear point, practical explanation, and useful next step.',
       cta: resolvedTopicPlan?.cta || 'Use a relevant, low-pressure next step only when suitable.',
@@ -748,7 +757,7 @@ export function createGooglePostGenerationService({ gemini, businessContextLoade
               : image.buffer;
             const finalMimeType = generatedMimeType;
             const generatedExtension = image.extension || (finalMimeType === 'image/jpeg' ? 'jpeg' : finalMimeType.slice('image/'.length));
-            generatedMedia = await driveMediaService.uploadGeneratedImage({ buffer: finalBuffer, mimeType: finalMimeType, filename: `google-post-${generationKey.slice(0, 16)}.${generatedExtension}`, generationKey, workspaceId: workspace, connectionId: googleConnection, userId, generationMetadata: { model: image.model || imageGenerator.model, category, topicFamily: topicPlan.family, type, topic: topicPlan.topic, imageDescription: result.imageDescription, posterDescription: result.posterDescription, descriptionIntro: result.descriptionIntro, descriptionPoints: result.descriptionPoints, supportingPoints: result.supportingPoints, creativeDirection, posterGenerationMode: completePoster ? 'COMPLETE_POSTER_IMAGE_EDIT' : 'LEGACY_BACKGROUND_COMPOSITION', branded: Boolean(branding && (branding.logoBuffer || branding.businessAddress)), businessAddressIncluded: Boolean(branding?.businessAddress), verificationRequired: true, generatedAt: now() } });
+            generatedMedia = await driveMediaService.uploadGeneratedImage({ buffer: finalBuffer, mimeType: finalMimeType, filename: `google-post-${generationKey.slice(0, 16)}.${generatedExtension}`, generationKey, workspaceId: workspace, connectionId: googleConnection, userId, generationMetadata: { model: image.model || imageGenerator.model, category, topicFamily: topicPlan.family, type, topic: topicPlan.topic, subjectKey: topicPlan.subjectKey, subjectId: topicPlan.subjectId, subjectType: topicPlan.subjectType, subjectLabel: topicPlan.subjectLabel, angleKey: topicPlan.angleKey, imageDescription: result.imageDescription, posterDescription: result.posterDescription, descriptionIntro: result.descriptionIntro, descriptionPoints: result.descriptionPoints, supportingPoints: result.supportingPoints, creativeDirection, posterGenerationMode: completePoster ? 'COMPLETE_POSTER_IMAGE_EDIT' : 'LEGACY_BACKGROUND_COMPOSITION', branded: Boolean(branding && (branding.logoBuffer || branding.businessAddress)), businessAddressIncluded: Boolean(branding?.businessAddress), verificationRequired: true, generatedAt: now() } });
             if (imageClaim) await completeWeeklyProviderAttempt({ id: imageClaim.record._id, kind: 'IMAGE', value: generatedMedia.media._id, usage: image.usage, cost: image.cost, requestId: image.requestId, model: claimModel });
           } catch (error) {
             if (imageClaim) await failWeeklyProviderAttempt({ id: imageClaim.record._id, kind: 'IMAGE', error, uncertain: true, model: claimModel }).catch(() => {});
@@ -759,7 +768,7 @@ export function createGooglePostGenerationService({ gemini, businessContextLoade
     }
     let draft;
     try {
-      draft = await draftModel.create({ workspace, googleConnection, accountId, locationId, generationSlotKey: slotKey, generationCategory: topicPlan.family, generationTopic: topicPlan.topic, ...(generatedMedia?.media?._id ? { mediaAsset: generatedMedia.media._id } : {}), title: result.title || result.content.slice(0, 100), content: result.content.trim(), topicType: type, suggestedCta: result.suggestedCta || null, scheduledAt, scheduledTimezone: timezone, status: 'DRAFT', approvalStatus: 'PENDING', aiGenerated: true, aiGenerationMetadata: { category, topicFamily: topicPlan.family, topic: topicPlan.topic, posterDescription: result.posterDescription || null, descriptionIntro: result.descriptionIntro || null, descriptionPoints: result.descriptionPoints || [], supportingPoints: result.supportingPoints || [], imageDescription: result.imageDescription || null, creativeDirection, model: gemini.model, imageModel: generatedMedia?.media ? (imageGenerator.model || generatedMedia.media.generationMetadata?.model) : null, imageStatus: generatedMedia?.media ? 'PENDING_REVIEW' : imagePipelineEnabled ? 'FAILED' : 'NOT_CONFIGURED', verificationRequired: Boolean(generatedMedia?.media), hashtags: result.hashtags, contextSources: { googleProfile: Boolean(profile), linkedLocation: Boolean(linkedLocation), previousGeneratedPosts: previousPosts.length, googleSearchKeywords: relevantKeywords.length } }, createdBy: userId, updatedBy: userId });
+      draft = await draftModel.create({ workspace, googleConnection, accountId, locationId, generationSlotKey: slotKey, generationCategory: topicPlan.family, generationTopic: topicPlan.topic, ...(generatedMedia?.media?._id ? { mediaAsset: generatedMedia.media._id } : {}), title: result.title || result.content.slice(0, 100), content: result.content.trim(), topicType: type, suggestedCta: result.suggestedCta || null, scheduledAt, scheduledTimezone: timezone, status: 'DRAFT', approvalStatus: 'PENDING', aiGenerated: true, aiGenerationMetadata: { category, topicFamily: topicPlan.family, topic: topicPlan.topic, subjectKey: topicPlan.subjectKey || null, subjectId: topicPlan.subjectId || null, subjectType: topicPlan.subjectType || null, subjectLabel: topicPlan.subjectLabel || null, angleKey: topicPlan.angleKey || null, posterDescription: result.posterDescription || null, descriptionIntro: result.descriptionIntro || null, descriptionPoints: result.descriptionPoints || [], supportingPoints: result.supportingPoints || [], imageDescription: result.imageDescription || null, creativeDirection, model: gemini.model, imageModel: generatedMedia?.media ? (imageGenerator.model || generatedMedia.media.generationMetadata?.model) : null, imageStatus: generatedMedia?.media ? 'PENDING_REVIEW' : imagePipelineEnabled ? 'FAILED' : 'NOT_CONFIGURED', verificationRequired: Boolean(generatedMedia?.media), hashtags: result.hashtags, contextSources: { googleProfile: Boolean(profile), linkedLocation: Boolean(linkedLocation), previousGeneratedPosts: previousPosts.length, googleSearchKeywords: relevantKeywords.length } }, createdBy: userId, updatedBy: userId });
     } catch (error) {
       if (error?.code !== 11000 || !slotKey) throw error;
       const duplicate = await draftModel.findOne({ generationSlotKey: slotKey }).lean();

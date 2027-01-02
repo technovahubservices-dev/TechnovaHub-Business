@@ -4,6 +4,7 @@ import {
   calculateContentSimilarity,
   deriveBusinessTopicCandidates,
   findNearDuplicatePost,
+  subjectsEquivalent,
   resolveBusinessTopicPlan,
   validateGeneratedPostFacts,
 } from '../services/googlePostContentDiversity.js';
@@ -55,6 +56,51 @@ test('topic candidates distinguish businesses with products, services, categorie
   assert.ok(productCandidates.some((candidate) => /In-store advice/i.test(candidate.topic)));
   const serviceOnlyCandidates = deriveBusinessTopicCandidates({ businessContext: contextFor(businesses[0]), slotKey: 'restaurant' });
   assert.ok(serviceOnlyCandidates.every((candidate) => !/Linen storage baskets|Weekend study workbook/i.test(candidate.topic)));
+});
+
+test('unused verified services and products rotate before reusing a recent subject', () => {
+  const context = contextFor({ name: 'Northstar Home Goods', category: 'Home goods retailer', services: ['In-store advice', 'Home organization consultation'], products: [{ name: 'Linen storage baskets', description: 'Woven storage for everyday spaces.' }], audience: 'home organizers' });
+  const first = resolveBusinessTopicPlan({ slotKey: 'rotation-1', category: 'services', businessContext: context });
+  const second = resolveBusinessTopicPlan({ slotKey: 'rotation-2', category: 'services', businessContext: context, previousSubjectKeys: [first.subjectKey], previousAngleKeys: [first.angleKey], previousTopics: [first.topic] });
+  assert.notEqual(second.subjectKey, first.subjectKey);
+  assert.ok(['SERVICE:in store advice', 'SERVICE:home organization consultation', 'PRODUCT:linen storage baskets'].includes(second.subjectKey));
+});
+
+test('single-service businesses vary the verified angle without inventing a second service', () => {
+  const context = contextFor({ name: 'ClearLedger Advisory', category: 'Accounting firm', services: ['Bookkeeping support'], products: [], audience: 'small business owners' });
+  const first = resolveBusinessTopicPlan({ slotKey: 'single-1', category: 'services', businessContext: context });
+  const second = resolveBusinessTopicPlan({ slotKey: 'single-2', category: 'services', businessContext: context, previousSubjectKeys: [first.subjectKey], previousAngleKeys: [first.angleKey], previousTopics: [first.topic] });
+  assert.equal(second.subjectKey, first.subjectKey);
+  assert.notEqual(second.angleKey, first.angleKey);
+  assert.match(second.topic, /Bookkeeping support/i);
+  assert.doesNotMatch(second.topic, /tax planning|payroll|audit/i);
+});
+
+test('semantic subject duplicates normalize to the same subject', () => {
+  assert.equal(subjectsEquivalent('Google Business Profile Optimization', 'google-business profile optimisation'), true);
+  assert.equal(subjectsEquivalent('Bookkeeping support', 'Mathematics tutoring'), false);
+  const plan = resolveBusinessTopicPlan({
+    slotKey: 'semantic-history',
+    category: 'services',
+    businessContext: contextFor({ services: ['Google Business Profile Optimisation', 'Website accessibility review'] }),
+    previousSubjectKeys: ['SERVICE:Google Business Profile Optimization'],
+  });
+  assert.equal(plan.subjectKey, 'SERVICE:website accessibility review');
+});
+
+test('subject history is isolated when a different workspace has similar history', () => {
+  const workspaceA = contextFor(businesses[0]);
+  const workspaceB = contextFor(businesses[4]);
+  const priorA = resolveBusinessTopicPlan({ slotKey: 'tenant-a', businessContext: workspaceA, category: 'services' });
+  const nextB = resolveBusinessTopicPlan({ slotKey: 'tenant-b', businessContext: workspaceB, category: 'services', previousSubjectKeys: [priorA.subjectKey], previousTopics: [priorA.topic] });
+  assert.match(nextB.subjectLabel, /Bookkeeping|Tax planning/i);
+  assert.doesNotMatch(nextB.topic, /Dine-in|Catering|Indian restaurant/i);
+});
+
+test('missing business context produces only controlled low-context candidates', () => {
+  const candidates = deriveBusinessTopicCandidates({ businessContext: {}, slotKey: 'low-context' });
+  assert.equal(candidates.every((candidate) => candidate.verifiedFacts.length === 0), true);
+  assert.doesNotMatch(candidates.map((candidate) => candidate.topic).join(' '), /discount|guarantee|rating|best/i);
 });
 
 test('normalized similarity rejects repeated wording and supports optional semantic similarity', async () => {
@@ -132,6 +178,9 @@ test('generation reads each workspace context and recent content through workspa
   assert.deepEqual(calls.recent, ['workspace-a', 'workspace-b']);
   assert.doesNotMatch(JSON.stringify(created[0]), /ClearLedger|Tax planning/);
   assert.doesNotMatch(JSON.stringify(created[1]), /Spice Garden|Catering/);
+  assert.ok(created[0].aiGenerationMetadata.subjectKey);
+  assert.ok(created[1].aiGenerationMetadata.subjectKey);
+  assert.notEqual(created[0].aiGenerationMetadata.subjectKey, created[1].aiGenerationMetadata.subjectKey);
 });
 
 async function withGenerationMocks(t, { previousPosts = [], geminiResponses } = {}) {

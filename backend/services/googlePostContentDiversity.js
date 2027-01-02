@@ -2,7 +2,8 @@ import { createHash } from 'node:crypto';
 
 const stopWords = new Set(['a', 'an', 'and', 'are', 'as', 'at', 'be', 'by', 'for', 'from', 'in', 'is', 'it', 'of', 'on', 'or', 'the', 'to', 'with']);
 const clean = (value) => String(value ?? '').toLocaleLowerCase('en').replace(/[^\p{L}\p{N}]+/gu, ' ').replace(/\s+/g, ' ').trim();
-const tokens = (value) => clean(value).split(' ').filter((token) => token.length > 1 && !stopWords.has(token));
+const canonicalToken = (token) => ({ optimisation: 'optimization', optimising: 'optimizing' }[token] || token);
+const tokens = (value) => clean(value).split(' ').map(canonicalToken).filter((token) => token.length > 1 && !stopWords.has(token));
 const stableIndex = (seed, length) => {
   const text = String(seed ?? '0');
   let hash = 0;
@@ -13,10 +14,29 @@ const normalizeText = (value, max = 300) => String(value ?? '').replace(/\s+/g, 
 const slug = (value, max = 54) => clean(value).replace(/\s+/g, '_').toUpperCase().slice(0, max) || 'GENERAL';
 const list = (value) => Array.isArray(value) ? value : [];
 
+export function normalizeSubject(value, max = 160) {
+  return clean(normalizeText(value, max)).split(' ').map(canonicalToken).join(' ');
+}
+
+export function subjectKeyFor(type, value) {
+  const subject = normalizeSubject(value);
+  return subject ? `${String(type || 'BUSINESS').toUpperCase()}:${subject}` : '';
+}
+
+export function subjectsEquivalent(left, right) {
+  const a = new Set(tokens(left));
+  const b = new Set(tokens(right));
+  if (!a.size || !b.size) return false;
+  if (a.size === b.size && [...a].every((token) => b.has(token))) return true;
+  let overlap = 0;
+  for (const token of a) if (b.has(token)) overlap += 1;
+  return overlap / Math.max(a.size, b.size) >= 0.8;
+}
+
 const FAMILY_PATTERNS = Object.freeze({
   PRODUCT: {
     label: 'Product focus',
-    angles: ['A useful question to consider about {subject}', 'How customers can evaluate {subject}', 'A practical way to understand {subject}'],
+    angles: ['A useful question to consider about {subject}', 'How customers can evaluate {subject}', 'A practical way to understand how {subject} works'],
     hooks: ['Start with the customer question behind the purchase.', 'The right choice becomes clearer when the use case comes first.'],
     structures: ['customer question -> useful context -> next step', 'use case -> practical consideration -> takeaway'],
     ctas: ['Consider which use case matters most before choosing.', 'Review the question this product should help answer.'],
@@ -24,7 +44,7 @@ const FAMILY_PATTERNS = Object.freeze({
   },
   SERVICE: {
     label: 'Service guidance',
-    angles: ['A practical way to approach {subject}', 'What to clarify before choosing {subject}', 'A useful customer question about {subject}'],
+    angles: ['A practical way to approach {subject}', 'What to clarify before choosing {subject}', 'A useful customer question about {subject}', 'How {subject} works in practice', 'When {subject} may suit a customer need'],
     hooks: ['A clear service conversation starts with the customer need.', 'Before choosing a service, define the question it should answer.'],
     structures: ['customer need -> service context -> next step', 'common question -> useful explanation -> takeaway'],
     ctas: ['Clarify the need you want this service to address.', 'Write down the outcome you want to discuss first.'],
@@ -60,31 +80,38 @@ function itemFacts(item) {
   return [item?.name, item?.category, item?.description].map((value) => normalizeText(value, 240)).filter(Boolean);
 }
 
-function addCandidate(candidates, type, subject, facts, seed) {
+function addCandidate(candidates, type, subject, facts, seed, subjectId = null) {
   const normalizedSubject = normalizeText(subject, 160);
   if (!normalizedSubject) return;
   const pattern = FAMILY_PATTERNS[type];
   const family = `${type}_${slug(normalizedSubject)}`.slice(0, 80);
-  if (candidates.some((candidate) => candidate.family === family)) return;
-  const angle = pattern.angles[stableIndex(`${seed}:angle`, pattern.angles.length)].replace('{subject}', normalizedSubject);
-  candidates.push({
-    family,
-    label: `${pattern.label}: ${normalizedSubject}`,
-    verifiedFacts: [...new Set(facts.map((fact) => normalizeText(fact, 240)).filter(Boolean))],
-    topic: angle,
-    hook: pattern.hooks[stableIndex(`${seed}:hook`, pattern.hooks.length)],
-    structure: pattern.structures[stableIndex(`${seed}:structure`, pattern.structures.length)],
-    cta: pattern.ctas[stableIndex(`${seed}:cta`, pattern.ctas.length)],
-    format: pattern.format,
-  });
+  const verifiedFacts = [...new Set(facts.map((fact) => normalizeText(fact, 240)).filter(Boolean))];
+  for (let angleIndex = 0; angleIndex < pattern.angles.length; angleIndex += 1) {
+    const angle = pattern.angles[angleIndex].replace('{subject}', normalizedSubject);
+    candidates.push({
+      family,
+      label: `${pattern.label}: ${normalizedSubject}`,
+      verifiedFacts,
+      topic: angle,
+      subjectKey: subjectKeyFor(type, normalizedSubject),
+      subjectId: subjectId ? String(subjectId) : null,
+      subjectType: type,
+      subjectLabel: normalizedSubject,
+      angleKey: `${type}:${angleIndex}`,
+      hook: pattern.hooks[stableIndex(`${seed}:${angleIndex}:hook`, pattern.hooks.length)],
+      structure: pattern.structures[stableIndex(`${seed}:${angleIndex}:structure`, pattern.structures.length)],
+      cta: pattern.ctas[stableIndex(`${seed}:${angleIndex}:cta`, pattern.ctas.length)],
+      format: pattern.format,
+    });
+  }
 }
 
 export function deriveBusinessTopicCandidates({ businessContext = {}, slotKey = '0' } = {}) {
   const candidates = [];
-  for (const product of list(businessContext.verifiedProducts)) addCandidate(candidates, 'PRODUCT', product?.name, itemFacts(product), `${slotKey}:product:${product?.name}`);
+  for (const product of list(businessContext.verifiedProducts)) addCandidate(candidates, 'PRODUCT', product?.name, itemFacts(product), `${slotKey}:product:${product?.name}`, product?._id || product?.id);
   for (const service of list(businessContext.services)) {
     const value = typeof service === 'string' ? service : service?.name;
-    addCandidate(candidates, 'SERVICE', value, typeof service === 'string' ? [value] : itemFacts(service), `${slotKey}:service:${value}`);
+    addCandidate(candidates, 'SERVICE', value, typeof service === 'string' ? [value] : itemFacts(service), `${slotKey}:service:${value}`, typeof service === 'string' ? null : service?._id || service?.id);
   }
   const categories = [businessContext.category, ...list(businessContext.additionalCategories)];
   for (const category of categories) addCandidate(candidates, 'CATEGORY', category, [category], `${slotKey}:category:${category}`);
@@ -95,14 +122,24 @@ export function deriveBusinessTopicCandidates({ businessContext = {}, slotKey = 
   return candidates;
 }
 
-export function resolveBusinessTopicPlan({ slotKey, category, businessContext = {}, previousTopicFamilies = [], previousTopics = [] } = {}) {
+export function resolveBusinessTopicPlan({ slotKey, category, businessContext = {}, previousTopicFamilies = [], previousTopics = [], previousSubjectKeys = [], previousAngleKeys = [] } = {}) {
   const all = deriveBusinessTopicCandidates({ businessContext, slotKey });
   const usedFamilies = new Set(list(previousTopicFamilies).map((value) => String(value || '').toUpperCase()));
   const recentTopics = new Set(list(previousTopics).map((value) => clean(value)));
-  const notRecentFamily = all.filter((candidate) => !usedFamilies.has(candidate.family));
-  const familyPool = notRecentFamily.length ? notRecentFamily : all;
-  const notRecentTopic = familyPool.filter((candidate) => !recentTopics.has(clean(candidate.topic)));
-  const pool = notRecentTopic.length ? notRecentTopic : familyPool;
+  const recentSubjects = list(previousSubjectKeys).map((value) => {
+    const [type, ...subjectParts] = String(value || '').split(':');
+    return { type: String(type || '').toUpperCase(), label: subjectParts.join(':') };
+  }).filter((value) => value.type && value.label);
+  const recentAngles = new Set(list(previousAngleKeys).map((value) => String(value || '').toLocaleLowerCase('en')).filter(Boolean));
+  const primaryCandidates = all.filter((candidate) => ['PRODUCT', 'SERVICE'].includes(candidate.subjectType));
+  const freshPrimaryAngles = primaryCandidates.filter((candidate) => !recentAngles.has(candidate.angleKey.toLocaleLowerCase('en')) && !recentTopics.has(clean(candidate.topic)));
+  const subjectCandidates = primaryCandidates.length && freshPrimaryAngles.length ? primaryCandidates : all;
+  const unusedSubjects = subjectCandidates.filter((candidate) => candidate.subjectKey && !recentSubjects.some((recent) => recent.type === candidate.subjectType && subjectsEquivalent(recent.label, candidate.subjectLabel)));
+  const subjectPool = unusedSubjects.length ? unusedSubjects : subjectCandidates;
+  const unusedFamilies = subjectPool.filter((candidate) => !usedFamilies.has(candidate.family));
+  const familyPool = unusedFamilies.length ? unusedFamilies : subjectPool;
+  const notRecentAngle = familyPool.filter((candidate) => !recentAngles.has(candidate.angleKey.toLocaleLowerCase('en')) && !recentTopics.has(clean(candidate.topic)));
+  const pool = notRecentAngle.length ? notRecentAngle : familyPool;
   const requested = clean(category);
   const selected = pool[stableIndex(`${slotKey}:${requested}`, pool.length)] || pool[0];
   return { ...selected, requestedCategory: normalizeText(category, 80) || null };
