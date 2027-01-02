@@ -20,7 +20,10 @@ export default function CreativeTestingPage() {
       const result = await creativeTestingApi.generate();
       setState({ running: false, error: '', result });
     } catch (error) {
-      setState({ running: false, error: apiMessage(error, 'Unable to generate creative test content.'), result: null });
+      const message = error?.code === 'ECONNABORTED'
+        ? 'Creative Testing took longer than expected. No publishing action was performed; please try again.'
+        : apiMessage(error, 'Unable to generate creative test content.');
+      setState({ running: false, error: message, result: null });
     } finally {
       inFlight.current = false;
     }
