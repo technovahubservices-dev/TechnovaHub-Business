@@ -60,3 +60,18 @@ test('creative testing response is sanitized and reports no production actions',
   assert.deepEqual(result.body.caption, { title: 'Test title', content: 'Test caption', suggestedCta: 'Learn more' });
   assert.deepEqual(result.body.safeguards, { draftStatus: 'DRAFT', approvalStatus: 'PENDING', publicationCreated: false, uploadedToGoogleDrive: false, scheduled: false, instagramAction: false });
 });
+
+test('creative testing controller logs correlation-safe entry and exit events', async () => {
+  const events = [];
+  const logger = { info: (message, data) => events.push({ message, data }) };
+  const controller = createDevelopmentCreativeTestingController({
+    logger,
+    env: { NODE_ENV: 'development', TECHNOVAHUB_DEV_PROMOTIONAL_IMAGE_TEST: 'true' },
+    runTest: async () => ({ status: 'GENERATED', draft: { status: 'DRAFT', approvalStatus: 'PENDING' } }),
+  });
+  const result = response();
+  await controller({ id: 'creative-request-1', user: { role: 'administrator' } }, result);
+  assert.deepEqual(events.map((event) => event.message), ['Creative Testing controller entered', 'Creative Testing controller exited']);
+  assert.ok(events.every((event) => event.data.requestId === 'creative-request-1'));
+  assert.equal(events[1].data.status, 201);
+});

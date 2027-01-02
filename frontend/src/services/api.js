@@ -52,6 +52,11 @@ export function watchTokenExpiry(currentToken) {
 
 const apiOrigin = (import.meta.env.VITE_API_URL ?? '').trim().replace(/\/+$/, '');
 
+function requestId() {
+  if (globalThis.crypto?.randomUUID) return globalThis.crypto.randomUUID();
+  return `web-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+}
+
 export const api = axios.create({
   baseURL: apiOrigin ? `${apiOrigin}/api` : '/api',
   timeout: 15_000,
@@ -62,6 +67,7 @@ api.interceptors.request.use((config) => {
     config.headers.set('Authorization', `Bearer ${token}`);
     config.sessionToken = token;
   }
+  config.headers.set('X-Request-ID', requestId());
   return config;
 });
 

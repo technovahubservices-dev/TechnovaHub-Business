@@ -18,6 +18,7 @@ test('temporary Creative Testing page is wired to the development endpoint', () 
   assert.match(app, /creativeTestingEnabled && <Route path="creative-testing"/);
   assert.match(api, /creativeTestingApi/);
   assert.match(api, /post\('\/creative-testing\/generate'/);
+  assert.match(api, /X-Request-ID/);
   assert.match(page, /Generate Test Content/);
   assert.match(page, /creativeTestingApi\.generate/);
   assert.match(page, /disabled=\{state\.running\}/);

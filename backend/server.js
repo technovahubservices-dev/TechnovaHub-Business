@@ -1,4 +1,5 @@
 import { once } from 'node:events';
+import { randomUUID } from 'node:crypto';
 import { createServer, STATUS_CODES } from 'node:http';
 import { fileURLToPath } from 'node:url';
 import cors from 'cors';
@@ -100,6 +101,18 @@ function readConfig() {
 
 const app = express();
 const server = createServer(app);
+app.use((req, res, next) => {
+  const supplied = String(req.get('x-request-id') || '').trim();
+  const requestId = /^[A-Za-z0-9._:-]{1,100}$/.test(supplied) ? supplied : randomUUID();
+  req.id = requestId;
+  res.setHeader('x-request-id', requestId);
+  const isCreativeTesting = req.path === '/api/creative-testing/generate';
+  if (isCreativeTesting) {
+    console.info('Creative Testing request received', { requestId, method: req.method, path: req.path });
+    res.once('finish', () => console.info('Creative Testing request completed', { requestId, status: res.statusCode }));
+  }
+  return next();
+});
 let shuttingDown = false;
 let databaseInitializationPromise;
 let databaseRetryTimer;
@@ -230,7 +243,14 @@ async function start() {
   app.use('/api/ai-settings', createAISettingsRoutes(jwtConfig));
   app.use('/api/google-post-automation', createGooglePostAutomationRoutes(jwtConfig, googleConfig));
   app.use('/api/google-post-generation', createGooglePostGenerationRoutes(jwtConfig, createGeminiService(aiConfig), googleConfig, openAIConfig));
-  if (isPromotionalImageTestEnabled(process.env)) {
+  const creativeTestingEnabled = isPromotionalImageTestEnabled(process.env);
+  console.info('Creative Testing route registration', {
+    enabled: creativeTestingEnabled,
+    nodeEnv: process.env.NODE_ENV,
+    developmentFlag: process.env.TECHNOVAHUB_DEV_PROMOTIONAL_IMAGE_TEST === 'true',
+    productionFlag: process.env.TECHNOVAHUB_PROD_PROMOTIONAL_IMAGE_TEST === 'true',
+  });
+  if (creativeTestingEnabled) {
     const creativeGenerationDependencies = createGooglePostGenerationDependencies({ gemini: createGeminiService(aiConfig), googleConfig, openAIConfig });
     app.use('/api/creative-testing', createDevelopmentCreativeTestingRoutes(jwtConfig, { generationDependencies: creativeGenerationDependencies }));
   }

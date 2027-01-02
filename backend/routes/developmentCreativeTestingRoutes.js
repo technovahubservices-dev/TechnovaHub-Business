@@ -5,19 +5,25 @@ import { requireTenantAccess } from '../middleware/tenantMiddleware.js';
 import { runDevelopmentPromotionalImageGenerationTestScript } from '../scripts/runDevelopmentPromotionalImageGenerationTest.js';
 import { createCreativeTestingStageLogger } from '../services/creativeTestingDiagnostics.js';
 
-export function createDevelopmentCreativeTestingController({ runTest = runDevelopmentPromotionalImageGenerationTestScript, env = process.env, generationDependencies } = {}) {
+export function createDevelopmentCreativeTestingController({ runTest = runDevelopmentPromotionalImageGenerationTestScript, env = process.env, generationDependencies, logger = console } = {}) {
   let inFlight = false;
   return async (req, res) => {
+    const requestId = String(req.id || '').slice(0, 100) || 'unassigned';
+    logger.info?.('Creative Testing controller entered', { requestId });
+    const respond = (status, payload) => {
+      logger.info?.('Creative Testing controller exited', { requestId, status, code: payload?.code || 'success' });
+      return res.status(status).json(payload);
+    };
     const enabled = (env.NODE_ENV === 'development' && env.TECHNOVAHUB_DEV_PROMOTIONAL_IMAGE_TEST === 'true')
       || (env.NODE_ENV === 'production' && env.TECHNOVAHUB_PROD_PROMOTIONAL_IMAGE_TEST === 'true');
     if (!enabled) {
-      return res.status(404).json({ error: 'Creative testing is disabled.', code: 'creative_testing_disabled' });
+      return respond(404, { error: 'Creative testing is disabled.', code: 'creative_testing_disabled' });
     }
     const role = req.tenant?.role || req.user?.role;
     if (!['business_owner', 'administrator'].includes(role)) {
-      return res.status(403).json({ error: 'Administrator access is required.', code: 'admin_required' });
+      return respond(403, { error: 'Administrator access is required.', code: 'admin_required' });
     }
-    if (inFlight) return res.status(409).json({ error: 'A creative test is already running.', code: 'creative_testing_in_flight' });
+    if (inFlight) return respond(409, { error: 'A creative test is already running.', code: 'creative_testing_in_flight' });
     inFlight = true;
     const stageLogger = createCreativeTestingStageLogger({ requestId: req.id });
     try {
@@ -26,7 +32,7 @@ export function createDevelopmentCreativeTestingController({ runTest = runDevelo
       const imageDataUrl = await stageLogger.run('final_image_response_serialization', async () => media?.localPath
         ? `data:${media.mimeType};base64,${(await readFile(media.localPath)).toString('base64')}`
         : null);
-      return res.status(result.deduplicated ? 200 : 201).json({
+      return respond(result.deduplicated ? 200 : 201, {
         status: result.status,
         deduplicated: Boolean(result.deduplicated),
         slotKey: result.slotKey,
@@ -39,7 +45,7 @@ export function createDevelopmentCreativeTestingController({ runTest = runDevelo
         safeguards: { draftStatus: result.draft?.status, approvalStatus: result.draft?.approvalStatus, publicationCreated: false, uploadedToGoogleDrive: false, scheduled: false, instagramAction: false },
       });
     } catch (error) {
-      return res.status(error.status || 502).json({ error: error.message || 'Creative test failed.', code: error.code || 'creative_testing_failed' });
+      return respond(error.status || 502, { error: error.message || 'Creative test failed.', code: error.code || 'creative_testing_failed' });
     } finally {
       inFlight = false;
     }
