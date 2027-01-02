@@ -3,6 +3,7 @@ import { readFile } from 'node:fs/promises';
 import { requireAuth } from '../middleware/authMiddleware.js';
 import { requireTenantAccess } from '../middleware/tenantMiddleware.js';
 import { runDevelopmentPromotionalImageGenerationTestScript } from '../scripts/runDevelopmentPromotionalImageGenerationTest.js';
+import { createCreativeTestingStageLogger } from '../services/creativeTestingDiagnostics.js';
 
 export function createDevelopmentCreativeTestingController({ runTest = runDevelopmentPromotionalImageGenerationTestScript, env = process.env, generationDependencies } = {}) {
   let inFlight = false;
@@ -18,12 +19,13 @@ export function createDevelopmentCreativeTestingController({ runTest = runDevelo
     }
     if (inFlight) return res.status(409).json({ error: 'A creative test is already running.', code: 'creative_testing_in_flight' });
     inFlight = true;
+    const stageLogger = createCreativeTestingStageLogger({ requestId: req.id });
     try {
-      const result = await runTest({ env, request: req, generationDependencies });
+      const result = await runTest({ env, request: req, generationDependencies, stageLogger });
       const media = result.media;
-      const imageDataUrl = media?.localPath
+      const imageDataUrl = await stageLogger.run('final_image_response_serialization', async () => media?.localPath
         ? `data:${media.mimeType};base64,${(await readFile(media.localPath)).toString('base64')}`
-        : null;
+        : null);
       return res.status(result.deduplicated ? 200 : 201).json({
         status: result.status,
         deduplicated: Boolean(result.deduplicated),

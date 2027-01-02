@@ -86,7 +86,8 @@ function validGoogleResource(value) {
   return /^\d+$/.test(String(value || '').trim()) ? String(value).trim() : null;
 }
 
-export async function resolveProductionCreativeTestFixture({ request, models = {} } = {}) {
+export async function resolveProductionCreativeTestFixture({ request, models = {}, stageLogger = null } = {}) {
+  const execute = async () => {
   const workspace = String(request?.tenant?.businessId || '').trim();
   const userId = String(request?.user?._id || '').trim();
   if (!mongoose.isObjectIdOrHexString(workspace) || !mongoose.isObjectIdOrHexString(userId)) {
@@ -111,6 +112,8 @@ export async function resolveProductionCreativeTestFixture({ request, models = {
   const link = await linkModel.findOne({ workspace, googleConnection: connectionId, accountResource: `accounts/${accountId}`, locationResource: `accounts/${accountId}/locations/${locationId}`, status: 'linked' }).select('_id').lean();
   if (!link) throw Object.assign(new Error('The configured Google location is not linked to this workspace connection.'), { code: 'creative_testing_google_location_unlinked', status: 409 });
   return { user: { _id: userId }, business: { ...business, _id: workspace }, connection: { _id: connectionId }, accountId, locationId, timezone: String(settings?.timezone || 'UTC'), category: settings?.enabledContentCategories?.[0] || 'general' };
+  };
+  return stageLogger?.run ? stageLogger.run('google_connection_location_resolution', execute) : execute();
 }
 
 function safeError(error) {
@@ -119,10 +122,10 @@ function safeError(error) {
     .slice(0, 500);
 }
 
-export async function runDevelopmentPromotionalImageGenerationTestScript({ env = process.env, request, generationDependencies } = {}) {
+export async function runDevelopmentPromotionalImageGenerationTestScript({ env = process.env, request, generationDependencies, stageLogger = null } = {}) {
   assertDevelopmentPromotionalImageTestEnvironment(env);
   const production = env.NODE_ENV === 'production';
-  const activeFixture = production ? await resolveProductionCreativeTestFixture({ request }) : fixture;
+  const activeFixture = production ? await resolveProductionCreativeTestFixture({ request, stageLogger }) : fixture;
   const providerEnv = developmentProviderEnv(env);
   let settingsModel;
   let brandingLoader;
@@ -135,15 +138,15 @@ export async function runDevelopmentPromotionalImageGenerationTestScript({ env =
     if (!generationDependencies?.gemini || !generationDependencies?.imageGenerator || !generationDependencies?.brandingLoader || !generationDependencies?.businessContextLoader || !generationDependencies?.keywordContextLoader) {
       throw Object.assign(new Error('Production Creative Testing dependencies are unavailable.'), { code: 'creative_testing_dependencies_unavailable', status: 503 });
     }
-    const profile = await generationDependencies.businessContextLoader({ userId: activeFixture.user._id, workspace: activeFixture.business._id, connectionId: activeFixture.connection._id, locationId: activeFixture.locationId });
+    const profile = await (stageLogger?.run ? stageLogger.run('google_business_profile_context_loading', () => generationDependencies.businessContextLoader({ userId: activeFixture.user._id, workspace: activeFixture.business._id, connectionId: activeFixture.connection._id, locationId: activeFixture.locationId })) : generationDependencies.businessContextLoader({ userId: activeFixture.user._id, workspace: activeFixture.business._id, connectionId: activeFixture.connection._id, locationId: activeFixture.locationId }));
     if (!profile) throw Object.assign(new Error('Verified Google Business Profile context is unavailable for this workspace location.'), { code: 'creative_testing_profile_context_unavailable', status: 409 });
-    const branding = await generationDependencies.brandingLoader({ workspace: activeFixture.business._id });
+    const branding = await (stageLogger?.run ? stageLogger.run('workspace_branding_logo_loading', () => generationDependencies.brandingLoader({ workspace: activeFixture.business._id })) : generationDependencies.brandingLoader({ workspace: activeFixture.business._id }));
     if (!branding || (!branding.logoBuffer && !String(branding.businessAddress || '').trim())) {
       throw Object.assign(new Error('Workspace branding and business address are unavailable for Creative Testing.'), { code: 'creative_testing_branding_unavailable', status: 409 });
     }
     settingsModel = WorkspaceAISettings;
-    brandingLoader = generationDependencies.brandingLoader;
-    businessContextLoader = generationDependencies.businessContextLoader;
+    brandingLoader = async () => branding;
+    businessContextLoader = async () => profile;
     keywordContextLoader = generationDependencies.keywordContextLoader;
     gemini = generationDependencies.gemini;
     imageGenerator = generationDependencies.imageGenerator;
@@ -183,6 +186,7 @@ export async function runDevelopmentPromotionalImageGenerationTestScript({ env =
     usageModel,
     generationLimits: { maxTextGenerationsPerDay: 1, maxImageGenerationsPerDay: 1 },
     contentRegenerationLimit: 0,
+    stageLogger,
   });
   const result = await runDevelopmentPromotionalImageGenerationTest({ generationService, fixture: activeFixture, draftModel, mediaModel, publicationOperationModel: { findOne: () => chain(null) } });
   return { ...result, media: mediaModel.records.find((item) => String(item._id) === String(result.draft?.mediaAsset)) || null };

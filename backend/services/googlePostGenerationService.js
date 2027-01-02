@@ -293,7 +293,8 @@ export function createGooglePostProfileContextLoader({ connectionService, profil
   };
 }
 
-export function createGooglePostGenerationService({ gemini, businessContextLoader, keywordContextLoader, imageGenerator, driveMediaService, brandingLoader, mediaModel = GoogleDriveMedia, draftModel = ContentDraft, businessModel = Business, catalogModel = BusinessCatalogItem, catalogLoader, settingsModel = null, workspacePreferencesLoader, usageModel = null, generationLimits = {}, weeklyModel = GooglePostWeeklyGeneration, manualWeeklyModel = GooglePostManualTestGeneration, semanticSimilarity, contentRegenerationLimit = 2, recentContentLimit = 30, recentContentLoader, logger = console, now = () => new Date() }) {
+export function createGooglePostGenerationService({ gemini, businessContextLoader, keywordContextLoader, imageGenerator, driveMediaService, brandingLoader, mediaModel = GoogleDriveMedia, draftModel = ContentDraft, businessModel = Business, catalogModel = BusinessCatalogItem, catalogLoader, settingsModel = null, workspacePreferencesLoader, usageModel = null, generationLimits = {}, weeklyModel = GooglePostWeeklyGeneration, manualWeeklyModel = GooglePostManualTestGeneration, semanticSimilarity, contentRegenerationLimit = 2, recentContentLimit = 30, recentContentLoader, logger = console, stageLogger = null, now = () => new Date() }) {
+  const runStage = (stage, operation) => stageLogger?.run ? stageLogger.run(stage, operation) : operation();
   const profileCache = new Map();
   const keywordCache = new Map();
   const weeklyQuotaAvailable = () => Boolean(
@@ -372,12 +373,12 @@ export function createGooglePostGenerationService({ gemini, businessContextLoade
     const quotaBypass = testingQuotaBypass && isAIQuotaBypassAuthorized({ workspace, userId, business });
     if (automaticWeekly && !quotaBypass) requireWeeklyQuota();
 
-    const workspacePreferences = await loadWorkspacePreferences(workspace);
-    const profile = await loadProfile({ userId, workspace, connectionId: googleConnection, accountId, locationId });
+    const workspacePreferences = await runStage('workspace_preferences_loading', () => loadWorkspacePreferences(workspace));
+    const profile = await runStage('google_business_profile_context_loading', () => loadProfile({ userId, workspace, connectionId: googleConnection, accountId, locationId }));
     let linkedLocation = null;
     let previousPosts = [];
     let catalogItems = [];
-    if (recentContentLoader) previousPosts = await recentContentLoader({ workspace, googleConnection, accountId, locationId, limit: Math.max(5, Number(recentContentLimit) || 30) }) || [];
+    if (recentContentLoader) previousPosts = await runStage('recent_contentdraft_context_loading', () => recentContentLoader({ workspace, googleConnection, accountId, locationId, limit: Math.max(5, Number(recentContentLimit) || 30) })) || [];
     if (catalogLoader) catalogItems = await catalogLoader({ workspace }) || [];
     if (mongoose.connection.readyState === 1) {
       linkedLocation = await GoogleLocationLink.findOne({ workspace, googleConnection, accountResource: `accounts/${accountId}`, locationResource: `accounts/${accountId}/locations/${locationId}`, status: 'linked' }).select('displayName address').lean();
@@ -412,7 +413,7 @@ export function createGooglePostGenerationService({ gemini, businessContextLoade
       website: profileText(profile?.websiteUri, 300) || null,
       recentPosts: previousPosts.map((post) => ({ type: post.topicType, content: profileText(post.content, 350) })),
     };
-    const analyticsKeywords = await loadKeywords({ userId, workspace, connectionId: googleConnection, accountId, locationId, timezone });
+    const analyticsKeywords = await runStage('performance_keyword_loading', () => loadKeywords({ userId, workspace, connectionId: googleConnection, accountId, locationId, timezone }));
     const relevantKeywords = selectRelevantGoogleKeywords(analyticsKeywords, [
       business.businessName,
       category,
@@ -478,7 +479,7 @@ export function createGooglePostGenerationService({ gemini, businessContextLoade
           const avoidInstruction = attempt > 0
             ? ` Regeneration ${attempt + 1}: the previous candidate was too similar or unsupported. Change the hook, structure, examples and CTA while staying within verified facts.`
             : '';
-          rawGemini = await gemini.generate(`${basePrompt}${avoidInstruction}`);
+          rawGemini = await runStage('gemini_text_generation', () => gemini.generate(`${basePrompt}${avoidInstruction}`));
         }
         const candidate = safeJson(rawGemini, { requireImageDescription: imagePipelineEnabled && generateImage !== false });
         validateGeneratedPostFacts(candidate, verifiedContext);
@@ -513,7 +514,7 @@ export function createGooglePostGenerationService({ gemini, businessContextLoade
     const generationKey = slotKey || createHash('sha256').update(`${workspace}:${googleConnection}:${accountId}:${locationId}:${new Date(scheduledAt || now()).toISOString()}:${type}:${category}`).digest('hex');
     let generatedMedia = null;
     if (imagePipelineEnabled && generateImage !== false) {
-      const branding = automaticWeekly || brandingMode === 'ONE_TIME_TEST' ? await loadBranding(workspace) : null;
+      const branding = automaticWeekly || brandingMode === 'ONE_TIME_TEST' ? await runStage('workspace_branding_logo_loading', () => loadBranding(workspace)) : null;
       const mediaQueryEnabled = mediaModel && typeof mediaModel.findOne === 'function' && (mediaModel !== GoogleDriveMedia || mongoose.connection.readyState === 1);
       const existingMedia = mediaQueryEnabled
         ? await mediaModel.findOne({ workspace, generationKey }).lean()
@@ -536,11 +537,11 @@ export function createGooglePostGenerationService({ gemini, businessContextLoade
           const creativeDirection = buildPromotionalCreativeDirection({ topicPlan, verifiedContext, generationKey });
           const imagePrompt = buildOpenAIImagePrompt({ safetyPrefix, verifiedContext, topicPlan, topicFamily: topicPlan.family, imageDescription: result.imageDescription, title: result.title, content: result.content, brandingAddress: branding?.businessAddress, creativeDirection, generationKey });
           try {
-            const image = await imageGenerator.generate({ prompt: imagePrompt, workspace, generationKey, ...(automaticWeekly ? { retryLimit: 0 } : {}) });
+            const image = await runStage('openai_image_generation', () => imageGenerator.generate({ prompt: imagePrompt, workspace, generationKey, ...(automaticWeekly ? { retryLimit: 0 } : {}) }));
             const generatedMimeType = image.mimeType || 'image/png';
             const outputFormat = generatedMimeType === 'image/jpeg' ? 'jpeg' : generatedMimeType === 'image/webp' ? 'webp' : 'png';
             const finalBuffer = branding || result.title || result.suggestedCta
-              ? await composeBrandedImage({ backgroundBuffer: image.buffer, logoBuffer: branding?.logoBuffer, businessAddress: branding?.businessAddress, headline: result.title, cta: result.suggestedCta, textPlacement: creativeDirection.textPlacement, outputFormat })
+              ? await runStage('sharp_branding_composition', () => composeBrandedImage({ backgroundBuffer: image.buffer, logoBuffer: branding?.logoBuffer, businessAddress: branding?.businessAddress, headline: result.title, cta: result.suggestedCta, textPlacement: creativeDirection.textPlacement, outputFormat }))
               : image.buffer;
             const finalMimeType = generatedMimeType;
             const generatedExtension = image.extension || (finalMimeType === 'image/jpeg' ? 'jpeg' : finalMimeType.slice('image/'.length));
