@@ -1362,6 +1362,67 @@ body { background: var(--background); }
 .dashboard-reference-page::before, .dashboard-reference-page::after { right: 0; left: 0; }
 @media (max-width: 640px) { .dashboard-reference-page::before, .dashboard-reference-page::after { right: 0; left: 0; } }
 
+/* Contrast pass: rich ambient background, quiet decoration, opaque reading
+   surfaces, and one clear text hierarchy. */
+.workspace:has(.dashboard-reference-page) .workspace-main {
+  background: linear-gradient(132deg, #d8e8fb 0%, #e7e7fa 46%, #ede3f8 100%);
+}
+.workspace:has(.dashboard-reference-page) .topbar {
+  background: rgba(248, 251, 255, .9);
+  border-bottom-color: rgba(117, 151, 204, .48);
+}
+.dashboard-reference-page::before { opacity: .62; filter: saturate(1.2) contrast(1.06); }
+.dashboard-reference-page::after { opacity: .52; filter: blur(38px) saturate(1.15); }
+.dashboard-reference-page .dashboard-reference-panel,
+.dashboard-reference-page .dashboard-reference-kpi,
+.dashboard-reference-page .dashboard-reference-scope {
+  color: #263b61;
+  background: linear-gradient(145deg, rgba(255, 255, 255, .94), rgba(249, 252, 255, .88));
+  border-color: rgba(112, 153, 211, .58);
+  box-shadow: 0 15px 32px rgba(44, 76, 132, .12), inset 0 1px rgba(255, 255, 255, .98);
+  backdrop-filter: blur(22px) saturate(115%);
+}
+.dashboard-reference-page .dashboard-reference-panel p,
+.dashboard-reference-page .dashboard-reference-scope-status,
+.dashboard-reference-page .dashboard-reference-kpi small,
+.dashboard-reference-page .detail-text { color: #536887; }
+.dashboard-reference-page .dashboard-reference-panel-heading h2,
+.dashboard-reference-page .dashboard-reference-scope h2,
+.dashboard-reference-page .performance-card .card-heading h2 { color: #172f57; }
+.dashboard-reference-page .dashboard-reference-panel-heading .eyebrow,
+.dashboard-reference-page .dashboard-reference-scope .eyebrow,
+.dashboard-reference-page .performance-card .eyebrow { color: #526b91; }
+.dashboard-reference-page .dashboard-reference-kpi-label { color: #415a80; font-weight: 760; }
+.dashboard-reference-page .dashboard-reference-kpi strong,
+.dashboard-reference-page .dashboard-reference-rail-value { color: #122b54; }
+.dashboard-reference-page .dashboard-reference-hero-link,
+.dashboard-reference-page .dashboard-reference-panel .text-link { color: #1f5eb9; }
+.dashboard-reference-page .dashboard-reference-rail-panel:first-child { background: linear-gradient(145deg, rgba(239, 249, 255, .94), rgba(255, 255, 255, .9)); }
+.dashboard-reference-page .dashboard-reference-rail-panel:nth-child(2) { background: linear-gradient(145deg, rgba(246, 242, 255, .94), rgba(255, 255, 255, .9)); }
+.dashboard-reference-page .dashboard-reference-quick { background: linear-gradient(145deg, rgba(244, 241, 255, .94), rgba(255, 255, 255, .9)); }
+.dashboard-reference-page .dashboard-reference-feed { background: linear-gradient(145deg, rgba(240, 249, 255, .94), rgba(255, 255, 255, .9)); }
+.dashboard-reference-page .dashboard-reference-feed:nth-of-type(2) { background: linear-gradient(145deg, rgba(255, 250, 239, .94), rgba(255, 255, 255, .9)); }
+.dashboard-reference-page .performance-card .chart-wrap { background: linear-gradient(180deg, rgba(232, 245, 255, .82), rgba(244, 240, 255, .78)); border-color: rgba(103, 153, 215, .5); }
+.dashboard-reference-page .recharts-legend-item-text { color: #344d73 !important; }
+.dashboard-reference-page .quick-list a,
+.dashboard-reference-page .activity-list a { color: #30496f; background: rgba(255, 255, 255, .72); border-color: rgba(135, 170, 220, .46); }
+.dashboard-reference-page .quick-list a strong,
+.dashboard-reference-page .activity-list a strong { color: #1e385f; }
+.workspace:has(.dashboard-reference-page) .sidebar {
+  background: linear-gradient(180deg, rgba(231, 243, 255, .96), rgba(236, 232, 250, .96));
+  border-right-color: rgba(101, 143, 204, .52);
+}
+.workspace:has(.dashboard-reference-page) .sidebar::before { opacity: .5; filter: saturate(1.25) contrast(1.08); }
+.workspace:has(.dashboard-reference-page) .sidebar::after { opacity: .42; }
+.workspace:has(.dashboard-reference-page) .nav-group > span { color: #526b91; }
+.workspace:has(.dashboard-reference-page) .nav-group a { color: #294568; }
+.workspace:has(.dashboard-reference-page) .nav-group a > svg { color: #5076a8; }
+.workspace:has(.dashboard-reference-page) .nav-group a.active { color: #173f7d; background: linear-gradient(105deg, rgba(209, 233, 255, .9), rgba(229, 220, 255, .84)); border-color: rgba(92, 145, 218, .74); box-shadow: inset 3px 0 #2869c8, 0 7px 17px rgba(53, 91, 155, .14); }
+.workspace:has(.dashboard-reference-page) .nav-group a.active > svg { color: #2869c8; }
+.workspace:has(.dashboard-reference-page) .sidebar-footer { border-color: rgba(103, 148, 210, .54); background: rgba(255, 255, 255, .65); }
+.workspace:has(.dashboard-reference-page) .sidebar-footer strong { color: #203f6b; }
+.workspace:has(.dashboard-reference-page) .sidebar-footer small { color: #526b91; }
+
 /* Consolidated dashboard art direction: intentional variants instead of a
    single repeated white-card treatment. */
 .dashboard-reference-page { --dash-ink: #1b3159; --dash-muted: #6c7d9c; --dash-edge: rgba(142, 178, 228, .58); }
