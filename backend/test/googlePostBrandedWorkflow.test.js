@@ -30,7 +30,7 @@ function isolatedWeeklyModel() {
   };
 }
 
-test('isolated weekly branding test uses one mocked draft and image without production providers or publication', async (t) => {
+test('weekly complete-poster mode uses one mocked Image Edit poster without publication', async (t) => {
   const originalBusinessFindById = Business.findById;
   const originalDraftFindOne = ContentDraft.findOne;
   const originalDraftCreate = ContentDraft.create;
@@ -51,7 +51,7 @@ test('isolated weekly branding test uses one mocked draft and image without prod
 
   const background = await sharp({ create: { width: 1024, height: 1024, channels: 4, background: '#24415f' } }).png().toBuffer();
   const logo = await sharp({ create: { width: 96, height: 48, channels: 4, background: '#f5c542' } }).png().toBuffer();
-  const brandingSettingsModel = { findOne: () => chain({ workspace, logoUrl: 'https://local.test/logo', logoAssetId: 'logo-asset', businessAddress: '12 Knowledge Park, Puducherry 605001, India' }) };
+  const brandingSettingsModel = { findOne: () => chain({ workspace, logoUrl: 'https://local.test/logo', logoAssetId: 'logo-asset', businessName: 'TechnovaHub', businessAddress: '12 Knowledge Park, Puducherry 605001, India', phoneNumber: '+91 98765 43210', emailAddress: 'hello@example.com', websiteUrl: 'https://example.com', tagline: 'Practical technology for local teams', primaryBrandColor: '#123456', secondaryBrandColor: '#F5C542', socialLinks: { instagram: 'https://instagram.com/example' } }) };
   const brandingAssetService = { readBuffer: async ({ assetId, workspaceId }) => { assert.equal(assetId, 'logo-asset'); assert.equal(workspaceId, workspace); return { buffer: logo, mimeType: 'image/png' }; } };
   const branding = createWorkspaceBrandingService({ settingsModel: brandingSettingsModel, assetService: brandingAssetService });
   const weeklyModel = isolatedWeeklyModel();
@@ -59,8 +59,8 @@ test('isolated weekly branding test uses one mocked draft and image without prod
     weeklyModel,
     brandingLoader: branding.loadForGeneration,
     gemini: { model: 'gemini-mock', generate: async (prompt) => { geminiCalls += 1; assert.match(prompt, /TechnovaHub/); return JSON.stringify({ title: 'Practical technology for growing teams', content: 'A useful, factual technology tip for local businesses.', suggestedCta: 'Learn more', hashtags: ['#Technology'], imageDescription: 'A clean promotional visual showing a business team using practical digital tools.' }); } },
-    imageGenerator: { configured: true, model: 'image-mock', generate: async ({ prompt }) => { imageCalls += 1; assert.match(prompt, /12 Knowledge Park, Puducherry 605001, India/); return { buffer: background, mimeType: 'image/png', extension: 'png', model: 'image-mock' }; } },
-    driveMediaService: { uploadGeneratedImage: async ({ buffer, mimeType, filename, workspaceId }) => { uploadCalls += 1; assert.equal(workspaceId, workspace); assert.equal(mimeType, 'image/png'); assert.match(filename, /\.png$/); const metadata = await sharp(buffer).metadata(); assert.equal(metadata.format, 'png'); assert.equal(metadata.width, 1024); assert.equal(metadata.height, 1024); assert.notDeepEqual(buffer, background); return { media: media, reviewStatus: 'PENDING_REVIEW' }; } },
+    imageGenerator: { configured: true, model: 'image-mock', generate: async ({ prompt, completePoster, referenceImage, retryLimit }) => { imageCalls += 1; assert.equal(completePoster, true); assert.equal(retryLimit, 0); assert.deepEqual(referenceImage.buffer, logo); for (const value of ['12 Knowledge Park, Puducherry 605001, India', '+91 98765 43210', 'hello@example.com', 'https://example.com', 'Practical technology for local teams', '#123456', 'https://instagram.com/example']) assert.match(prompt, new RegExp(value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))); return { buffer: background, mimeType: 'image/png', extension: 'png', model: 'image-mock' }; } },
+    driveMediaService: { uploadGeneratedImage: async ({ buffer, mimeType, filename, workspaceId, generationMetadata }) => { uploadCalls += 1; assert.equal(workspaceId, workspace); assert.equal(mimeType, 'image/png'); assert.match(filename, /\.png$/); assert.deepEqual(buffer, background); assert.equal(generationMetadata.posterGenerationMode, 'COMPLETE_POSTER_IMAGE_EDIT'); const metadata = await sharp(buffer).metadata(); assert.equal(metadata.format, 'png'); assert.equal(metadata.width, 1024); assert.equal(metadata.height, 1024); return { media: media, reviewStatus: 'PENDING_REVIEW' }; } },
     settingsModel: null,
   });
 

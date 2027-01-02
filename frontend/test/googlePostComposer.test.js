@@ -41,7 +41,7 @@ test('Google Post draft payload preserves supported types and metadata fields', 
   assert.equal(draft.approvalStatus, 'PENDING');
 });
 
-test('Google Posts automation panel exposes persisted settings, consent and weekly actions', async () => {
+test('Google Posts automation panel exposes persisted production settings without test controls', async () => {
   const api = await readFile(new URL('../src/services/api.js', import.meta.url), 'utf8');
   const panel = await readFile(new URL('../src/components/GooglePostAutomationPanel.jsx', import.meta.url), 'utf8');
   assert.match(api, /updateSettings: async/);
@@ -53,7 +53,9 @@ test('Google Posts automation panel exposes persisted settings, consent and week
   assert.match(panel, /preferredPostingDays/);
   assert.match(panel, /preferredPostingTimes/);
   assert.match(panel, /timezone/);
-  assert.match(panel, /Generate weekly drafts/);
+  assert.doesNotMatch(panel, /Generate weekly drafts/);
+  assert.doesNotMatch(panel, /Generate one test draft/);
+  assert.doesNotMatch(panel, /Run Weekly Automation Test/);
   assert.match(panel, /publishToGoogle/);
   assert.match(panel, /publishToInstagram/);
   assert.match(panel, /Also publish to Instagram/);
@@ -72,14 +74,23 @@ test('Google Posts automation settings loading cancels stale requests and cleans
   assert.match(panel, /clearInterval\(timer\)/);
 });
 
-test('manual test-draft generation warns about daily quota, guards repeated clicks and preserves deduplication feedback', async () => {
+test('Google Posts settings autosave is debounced, validates before saving and queues newer edits', async () => {
   const panel = await readFile(new URL('../src/components/GooglePostAutomationPanel.jsx', import.meta.url), 'utf8');
-  assert.match(panel, /Generate one test draft\? This may consume your daily Gemini and image-generation quota\./);
-  assert.match(panel, /testGenerationInFlight\.current/);
-  assert.match(panel, /if \(testGenerationInFlight\.current \|\| state\.generating \|\| state\.loading\) return/);
-  assert.match(panel, /no additional generation was performed/);
-  assert.match(panel, /ready for review/);
-  assert.match(panel, /disabled=\{state\.generating \|\| state\.loading\}/);
+  assert.match(panel, /setTimeout\(\(\) => \{/);
+  assert.match(panel, /1800/);
+  assert.match(panel, /Explicit consent is required before enabling Automatic publishing/);
+  assert.match(panel, /autosaveRef\.current\.inFlight/);
+  assert.match(panel, /autosaveRef\.current\.pending/);
+  assert.match(panel, /version === autosaveRef\.current\.version/);
+  assert.match(panel, /message: 'Unsaved changes'/);
+  assert.match(panel, /message: refreshError \? .*automatic \? 'Saved' :/);
+});
+
+test('Posts panel does not expose manual generation or test-draft controls', async () => {
+  const panel = await readFile(new URL('../src/components/GooglePostAutomationPanel.jsx', import.meta.url), 'utf8');
+  assert.doesNotMatch(panel, /generateTestDraft/);
+  assert.doesNotMatch(panel, /generateWeekly/);
+  assert.doesNotMatch(panel, /runWeeklyAutomationTest/);
 });
 
 test('Google Posts automation exposes the Drive rotation library and ten-image batch upload', async () => {
@@ -131,7 +142,7 @@ test('automation time controls use 12-hour selectors but persist and reload back
   assert.match(panel, /Posting time \$\{index \+ 1\} hour/);
   assert.match(panel, /Posting time \$\{index \+ 1\} minute/);
   assert.match(panel, /AM or PM/);
-  assert.match(panel, /preferredPostingTimes: form\.preferredPostingTimes/);
+  assert.match(panel, /preferredPostingTimes: nextForm\.preferredPostingTimes/);
   assert.match(panel, /const refreshed = await googlePostAutomationApi\.settings\(scope\)/);
   assert.match(panel, /setForm\(formFromSettings\(persisted\)\)/);
   assert.match(panel, /formatConfiguredTime\(value, form\.timezone\)/);

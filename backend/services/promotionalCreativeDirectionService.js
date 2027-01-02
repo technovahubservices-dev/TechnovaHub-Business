@@ -33,12 +33,23 @@ const fallback = [
 ];
 const LAYOUT_FAMILIES = Object.freeze(['premium-editorial', 'modern-luxury', 'bold-commercial', 'minimal-professional', 'creative-agency']);
 
-export function buildPromotionalCreativeDirection({ topicPlan = {}, verifiedContext = {}, generationKey = '' } = {}) {
+export function buildPromotionalCreativeDirection({ topicPlan = {}, verifiedContext = {}, generationKey = '', recentCreativeDirections = [], recentTopics = [] } = {}) {
   const format = normalize(topicPlan.format, 80).toLocaleLowerCase('en');
   const choices = DIRECTIONS[format] || fallback;
-  const selected = choices[indexFor(`${generationKey}:${topicPlan.family}:${topicPlan.topic}`, choices.length)];
+  const recent = (Array.isArray(recentCreativeDirections) ? recentCreativeDirections : [])
+    .map((item) => ({ concept: normalize(item?.concept, 120), layoutFamily: normalize(item?.layoutFamily, 80), topic: normalize(item?.topic, 180) }))
+    .filter((item) => item.concept || item.layoutFamily || item.topic);
+  for (const topic of (Array.isArray(recentTopics) ? recentTopics : []).map((item) => normalize(item, 180)).filter(Boolean)) {
+    if (!recent.some((item) => item.topic === topic)) recent.push({ concept: '', layoutFamily: '', topic });
+  }
+  const directionOptions = choices.map((choice, index) => ({ choice, index, key: `${choice.concept}|${LAYOUT_FAMILIES[index % LAYOUT_FAMILIES.length]}` }));
+  const unusedDirections = directionOptions.filter((item) => !recent.some((entry) => entry.concept === item.choice.concept && (!entry.topic || entry.topic !== topicPlan.topic)));
+  const directionPool = unusedDirections.length ? unusedDirections : directionOptions;
+  const selected = directionPool[indexFor(`${generationKey}:${topicPlan.family}:${topicPlan.topic}`, directionPool.length)]?.choice || choices[0];
   const verifiedCategory = normalize(verifiedContext.category, 120);
-  const layoutFamily = LAYOUT_FAMILIES[indexFor(`${generationKey}:layout:${verifiedCategory}`, LAYOUT_FAMILIES.length)];
+  const unusedLayouts = LAYOUT_FAMILIES.filter((layout) => !recent.some((entry) => entry.layoutFamily === layout && entry.topic !== topicPlan.topic));
+  const layoutPool = unusedLayouts.length ? unusedLayouts : LAYOUT_FAMILIES;
+  const layoutFamily = layoutPool[indexFor(`${generationKey}:layout:${verifiedCategory}:${selected.concept}`, layoutPool.length)];
   const services = (Array.isArray(verifiedContext.services) ? verifiedContext.services : [])
     .map((item) => normalize(typeof item === 'string' ? item : item?.name, 100))
     .filter((item) => item && !genericSubjects.has(item.toLocaleLowerCase('en'))).slice(0, 4);
@@ -51,5 +62,6 @@ export function buildPromotionalCreativeDirection({ topicPlan = {}, verifiedCont
     palette: 'Use a restrained, industry-appropriate palette derived from the verified visual style; maintain strong contrast and avoid default blue corporate gradients.',
     typography: 'Reserve a clean, uncluttered safe area for backend-rendered text; use visual hierarchy rather than AI-rendered words, labels or fake UI.',
     exclusions: 'Do not use repetitive split-screen layouts, oversized headline strips, generic person-at-desk photography, card grids, fake logos, invented text, contact details, prices or unsupported claims.',
+    variationBasis: `Avoid these recent topics or visual concepts: ${recent.slice(0, 8).map((item) => [item.topic, item.concept, item.layoutFamily].filter(Boolean).join(' / ')).join('; ') || 'No recent creative history is available.'}`,
   };
 }

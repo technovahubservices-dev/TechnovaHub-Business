@@ -7,7 +7,7 @@ import ContentDraft from '../models/ContentDraft.js';
 import GoogleLocationLink from '../models/GoogleLocationLink.js';
 import GoogleConnection from '../models/GoogleConnection.js';
 import InstagramConnection from '../models/InstagramConnection.js';
-import { createGooglePostAutomationController } from '../controllers/googlePostAutomationController.js';
+import { cancelFutureWeeklyPublicationOperations, createGooglePostAutomationController } from '../controllers/googlePostAutomationController.js';
 import { resolveGooglePostScope } from '../services/googlePostScope.js';
 import { calculateGooglePostScheduleStatus } from '../services/googlePostGenerationScheduler.js';
 
@@ -16,6 +16,28 @@ const user = new mongoose.Types.ObjectId('507f1f77bcf86cd799439802');
 const connection = new mongoose.Types.ObjectId('507f1f77bcf86cd799439803');
 const req = (body = {}, query = {}, role = 'business_owner') => ({ user: { _id: user }, tenant: { businessId: workspace, role }, body, query });
 const res = () => ({ statusCode: 200, value: null, status(n) { this.statusCode = n; return this; }, json(v) { this.value = v; return this; } });
+
+test('disabling automatic publishing cancels only future recurring weekly operations and their actions', async () => {
+  const operation = { _id: 'weekly-operation', version: 2 };
+  const operationCalls = [];
+  const actionCalls = [];
+  const instagramCalls = [];
+  const operationModel = {
+    find: () => ({ select() { return this; }, lean: async () => [operation] }),
+    findOneAndUpdate: (filter, update) => { operationCalls.push({ filter, update }); return { lean: async () => ({ ...operation, version: 3 }) }; },
+  };
+  const scheduledActionModel = { updateOne: async (filter, update) => actionCalls.push({ filter, update }) };
+  const instagramPublicationModel = { updateOne: async (filter, update) => instagramCalls.push({ filter, update }) };
+  operation.instagramPublication = 'instagram-publication';
+  await cancelFutureWeeklyPublicationOperations({ workspace, googleConnection: connection, accountId: 'account', locationId: 'location' }, { operationModel, scheduledActionModel, instagramPublicationModel, connectionState: 1 });
+  assert.equal(operationCalls.length, 1);
+  assert.equal(operationCalls[0].filter.status.$in.includes('QUEUED'), true);
+  assert.equal(operationCalls[0].update.$set.errorReason, 'automatic_publishing_disabled');
+  assert.equal(actionCalls.length, 1);
+  assert.equal(actionCalls[0].update.$set.status, 'CANCELLED');
+  assert.equal(instagramCalls.length, 1);
+  assert.equal(instagramCalls[0].update.$set.status, 'CANCELLED');
+});
 
 test('Google Posts settings defaults are disabled and suggestions-only', async (t) => {
   t.mock.method(GooglePostAutomationSettings, 'findOne', () => ({ lean: async () => null }));

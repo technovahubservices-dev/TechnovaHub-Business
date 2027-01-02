@@ -76,6 +76,7 @@ export async function recoverDecemberWeeklySlot({ generationService, ...input } 
     slotKey: checked.slotKey,
     automaticWeekly: true,
     weeklyWeekKey: FAILED_DECEMBER_WEEKLY_SLOT.weekKey,
+    brandingMode: 'WEEKLY_COMPLETE_POSTER',
     testingQuotaBypass: true,
   });
   return { status: 'GENERATED', draft, slotKey: checked.slotKey, publicationCreated: false };

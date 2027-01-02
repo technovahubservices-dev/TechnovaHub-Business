@@ -1,6 +1,6 @@
 /* eslint-disable react-hooks/exhaustive-deps */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { CalendarClock, Plus, RefreshCw, Save, X } from 'lucide-react';
+import { Plus, RefreshCw, Save, X } from 'lucide-react';
 import { Badge, Notice } from './ui';
 import PostTargetFields from './PostTargetFields';
 import { apiMessage, googlePostAutomationApi, instagramApi } from '../services/api';
@@ -16,9 +16,6 @@ const weekdays = [
 
 const developmentWeeklySchedulerBypass = import.meta.env.DEV
   && import.meta.env.VITE_TECHNOVAHUB_DEV_WEEKLY_SCHEDULER_BYPASS === 'true';
-const developmentWeeklyAutomationTestEnabled = import.meta.env.DEV
-  && import.meta.env.VITE_TECHNOVAHUB_DEV_WEEKLY_AUTOMATION_TEST === 'true';
-const productionWeeklyAutomationTestEnabled = import.meta.env.VITE_TECHNOVAHUB_PROD_WEEKLY_AUTOMATION_TEST === 'true';
 const minimumGenerationLeadTimeMinutes = developmentWeeklySchedulerBypass ? 1 : 15;
 
 function scopeFor({ workspaceId, target, connection }) {
@@ -64,9 +61,8 @@ export default function GooglePostAutomationPanel({ workspaceId, target, setTarg
   const [settings, setSettings] = useState(null);
   const [form, setForm] = useState({ publishToGoogle: true, publishToInstagram: false, instagramConnection: '', automaticPostsEnabled: false, imageAutomationEnabled: false, postMode: 'SUGGESTIONS_ONLY', postingFrequency: 'WEEKLY', preferredPostingDays: [], preferredPostingTimes: ['10:00'], generationLeadTimeMinutes: 1440, timezone: 'UTC', enabledContentCategories: [] });
   const [instagramState, setInstagramState] = useState({ loading: false, error: '', connections: [] });
-  const [state, setState] = useState({ loading: false, saving: false, generating: false, recovering: false, weeklyTesting: false, error: '', errorCode: '', message: '' });
-  const [recoveryResponse, setRecoveryResponse] = useState(null);
-  const testGenerationInFlight = useRef(false);
+  const [state, setState] = useState({ loading: false, saving: false, error: '', errorCode: '', message: '' });
+  const autosaveRef = useRef({ initialized: false, timer: null, inFlight: false, pending: false, version: 0 });
   const [consent, setConsent] = useState(false);
   const [oneTimeSchedules, setOneTimeSchedules] = useState([]);
   const [oneTime, setOneTime] = useState({ localDate: '', localTime: '', category: 'STANDARD', instructions: '', mediaId: '' });
@@ -75,6 +71,8 @@ export default function GooglePostAutomationPanel({ workspaceId, target, setTarg
   const scope = useMemo(() => scopeFor({ workspaceId, target, connection: { ...connection, connectionId: selectedConnectionId } }), [workspaceId, targetAccountId, targetLocationId, selectedConnectionId]);
   const instagramConnections = instagramState.connections.filter((item) => item.status === 'CONNECTED' && item.instagramAccountId);
   const selectedInstagramConnection = instagramConnections.find((item) => item.connectionId === form.instagramConnection) || instagramConnections[0];
+  const latestFormRef = useRef(form);
+  latestFormRef.current = form;
 
   async function load() {
     const sequence = settingsLoadRef.current.sequence + 1;
@@ -92,6 +90,7 @@ export default function GooglePostAutomationPanel({ workspaceId, target, setTarg
       setOneTimeSchedules(scheduleResult.schedules ?? []);
       setForm(formFromSettings(value));
       setConsent(value.consentStatus === 'GRANTED' && value.consentVersion === 'v1');
+      autosaveRef.current.initialized = true;
       setState((current) => ({ ...current, loading: false }));
     } catch (error) {
       if (controller.signal.aborted || settingsLoadRef.current.sequence !== sequence) return;
@@ -152,35 +151,44 @@ export default function GooglePostAutomationPanel({ workspaceId, target, setTarg
     });
   }
 
-  async function save(event) {
+  async function save(event, { automatic = false, version = autosaveRef.current.version } = {}) {
     event.preventDefault();
-    if (!validTimezone(form.timezone)) {
+    if (!automatic && autosaveRef.current.timer) { clearTimeout(autosaveRef.current.timer); autosaveRef.current.timer = null; }
+    if (automatic && autosaveRef.current.inFlight) { autosaveRef.current.pending = true; return; }
+    const nextForm = automatic ? latestFormRef.current : form;
+    if (!validTimezone(nextForm.timezone)) {
       setState((current) => ({ ...current, error: 'Enter a valid IANA timezone, such as Asia/Kolkata.', message: '' }));
       return;
     }
-    if (form.automaticPostsEnabled && !consent) {
+    if (nextForm.automaticPostsEnabled && !consent) {
       setState((current) => ({ ...current, error: 'Explicit consent is required before enabling Automatic publishing.', message: '' }));
       return;
     }
-    if (form.publishToInstagram && (!selectedInstagramConnection || !form.publishToGoogle)) {
-      setState((current) => ({ ...current, error: !form.publishToGoogle ? 'Instagram publishing requires Google Business Profile publishing to remain enabled for the shared Drive media.' : 'Connect an Instagram Professional account before enabling Instagram publishing.', message: '' }));
+    const nextInstagramConnection = instagramConnections.find((item) => item.connectionId === nextForm.instagramConnection) || instagramConnections[0];
+    if (nextForm.publishToInstagram && (!nextInstagramConnection || !nextForm.publishToGoogle)) {
+      setState((current) => ({ ...current, error: !nextForm.publishToGoogle ? 'Instagram publishing requires Google Business Profile publishing to remain enabled for the shared Drive media.' : 'Connect an Instagram Professional account before enabling Instagram publishing.', message: '' }));
       return;
     }
-    setState((current) => ({ ...current, saving: true, error: '', message: '' }));
+    if (automatic) autosaveRef.current.inFlight = true;
+    setState((current) => ({ ...current, saving: true, error: '', message: automatic ? 'Saving...' : '' }));
     try {
-      const needsConsent = form.automaticPostsEnabled && !(settings?.consentStatus === 'GRANTED' && settings?.consentVersion === 'v1');
-      if (needsConsent) await googlePostAutomationApi.consentSettings({ ...scope, consent: true, consentVersion: 'v1' });
+      const needsConsent = nextForm.automaticPostsEnabled && !(settings?.consentStatus === 'GRANTED' && settings?.consentVersion === 'v1');
+      if (needsConsent && !automatic) await googlePostAutomationApi.consentSettings({ ...scope, consent: true, consentVersion: 'v1' });
+      if (needsConsent && automatic) {
+        setState((current) => ({ ...current, saving: false, error: 'Explicit consent is required before enabling Automatic publishing.', message: 'Unsaved changes' }));
+        return;
+      }
       const result = await googlePostAutomationApi.updateSettings({
         ...scope,
-        ...form,
-        preferredPostingDays: form.preferredPostingDays.map(Number),
-        preferredPostingTimes: form.preferredPostingTimes,
-         generationLeadTimeMinutes: Number(form.generationLeadTimeMinutes),
-        enabledContentCategories: form.enabledContentCategories,
-        imageAutomationEnabled: form.imageAutomationEnabled,
-         publishToGoogle: form.publishToGoogle,
-         publishToInstagram: form.publishToInstagram,
-         instagramConnection: form.publishToInstagram ? (form.instagramConnection || selectedInstagramConnection?.connectionId) : form.instagramConnection,
+        ...nextForm,
+        preferredPostingDays: nextForm.preferredPostingDays.map(Number),
+        preferredPostingTimes: nextForm.preferredPostingTimes,
+        generationLeadTimeMinutes: Number(nextForm.generationLeadTimeMinutes),
+        enabledContentCategories: nextForm.enabledContentCategories,
+        imageAutomationEnabled: nextForm.imageAutomationEnabled,
+        publishToGoogle: nextForm.publishToGoogle,
+        publishToInstagram: nextForm.publishToInstagram,
+        instagramConnection: nextForm.publishToInstagram ? (nextForm.instagramConnection || nextInstagramConnection?.connectionId) : nextForm.instagramConnection,
         consent,
       });
       let persisted = result.settings ?? null;
@@ -191,17 +199,42 @@ export default function GooglePostAutomationPanel({ workspaceId, target, setTarg
       } catch (error) {
         refreshError = apiMessage(error, 'Settings were saved, but the latest scheduler status could not be refreshed.');
       }
-      if (persisted) {
+      if (persisted && (!automatic || version === autosaveRef.current.version)) {
         setSettings(persisted);
         setForm(formFromSettings(persisted));
         setConsent(persisted.consentStatus === 'GRANTED' && persisted.consentVersion === 'v1');
       }
-      setState((current) => ({ ...current, saving: false, error: refreshError, message: refreshError ? 'Settings saved. Scheduler information may be out of date.' : 'Automation settings saved.' }));
+      if (version === autosaveRef.current.version) setState((current) => ({ ...current, saving: false, error: refreshError, message: refreshError ? 'Save failed: settings saved, but scheduler information could not be refreshed.' : (automatic ? 'Saved' : 'Automation settings saved.') }));
       onChanged?.(persisted);
     } catch (error) {
-      setState((current) => ({ ...current, saving: false, error: apiMessage(error, 'Unable to save automation settings.') }));
+      if (version === autosaveRef.current.version) setState((current) => ({ ...current, saving: false, error: apiMessage(error, 'Unable to save automation settings.'), message: automatic ? 'Save failed' : '' }));
+    } finally {
+      if (automatic) {
+        autosaveRef.current.inFlight = false;
+        if (autosaveRef.current.pending) {
+          autosaveRef.current.pending = false;
+          void save({ preventDefault() {} }, { automatic: true, version: autosaveRef.current.version });
+        }
+      }
     }
   }
+
+  useEffect(() => {
+    if (!complete || !autosaveRef.current.initialized || !settings) return undefined;
+    if (JSON.stringify(formFromSettings(settings)) === JSON.stringify(form)) return undefined;
+    const version = ++autosaveRef.current.version;
+    setState((current) => ({ ...current, message: 'Unsaved changes', error: '' }));
+    if (autosaveRef.current.timer) clearTimeout(autosaveRef.current.timer);
+    autosaveRef.current.timer = setTimeout(() => {
+      autosaveRef.current.timer = null;
+      void save({ preventDefault() {} }, { automatic: true, version });
+    }, 1800);
+    return undefined;
+  }, [complete, form, settings]);
+
+  useEffect(() => () => {
+    if (autosaveRef.current.timer) clearTimeout(autosaveRef.current.timer);
+  }, []);
 
   async function revoke() {
     setState((current) => ({ ...current, saving: true, error: '', message: '' }));
@@ -214,61 +247,6 @@ export default function GooglePostAutomationPanel({ workspaceId, target, setTarg
       onChanged?.(result.settings);
     } catch (error) {
       setState((current) => ({ ...current, saving: false, error: apiMessage(error, 'Unable to revoke consent.') }));
-    }
-  }
-
-  async function generateWeekly() {
-    setState((current) => ({ ...current, generating: true, error: '', message: '' }));
-    try {
-      const result = await googlePostAutomationApi.generateWeekly(scope);
-      setState((current) => ({ ...current, generating: false, message: `${result.drafts?.length ?? 0} weekly draft(s) generated.` }));
-      onChanged?.(settings);
-    } catch (error) {
-      setState((current) => ({ ...current, generating: false, error: apiMessage(error, 'Unable to generate weekly drafts.') }));
-    }
-  }
-
-  async function generateTestDraft() {
-    if (testGenerationInFlight.current || state.generating || state.loading) return;
-    if (!window.confirm('Generate one test draft? This may consume your daily Gemini and image-generation quota.')) return;
-    testGenerationInFlight.current = true;
-    setState((current) => ({ ...current, generating: true, error: '', message: '' }));
-    try {
-      const result = await googlePostAutomationApi.generateTest(scope);
-      setState((current) => ({ ...current, generating: false, message: result.deduplicated ? 'The one-time test draft already exists; no additional generation was performed.' : 'One-time test draft generated successfully and is ready for review.' }));
-      onChanged?.(settings);
-    } catch (error) {
-      setState((current) => ({ ...current, generating: false, error: apiMessage(error, 'Unable to generate the one-time test draft.') }));
-    } finally {
-      testGenerationInFlight.current = false;
-    }
-  }
-
-  async function runWeeklyAutomationTest() {
-    if (!(developmentWeeklyAutomationTestEnabled || productionWeeklyAutomationTestEnabled) || state.weeklyTesting || state.loading || workspaceRole !== 'business_owner') return;
-    const productionTest = productionWeeklyAutomationTestEnabled;
-    const confirmation = productionTest
-      ? 'Run the authorized production weekly automation test? It will generate one caption and one branded image, auto-approve only this test draft after validation, and schedule Google and Instagram publishing using the existing consent and connected-account settings.'
-      : 'Run the development weekly automation test? It will generate one caption and one branded image as a draft for review. Nothing will be published automatically.';
-    if (!window.confirm(confirmation)) return;
-    setState((current) => ({ ...current, weeklyTesting: true, error: '', errorCode: '', message: '' }));
-    setRecoveryResponse(null);
-    try {
-      const result = productionWeeklyAutomationTestEnabled
-        ? await googlePostAutomationApi.runProductionWeeklyAutomationTest(scope)
-        : await googlePostAutomationApi.runWeeklyAutomationTest(scope);
-      setRecoveryResponse(result);
-      const message = result.deduplicated
-        ? 'The weekly automation test already exists; no duplicate generation or publication schedule was created.'
-        : productionTest
-          ? `Production weekly automation test queued (${result.status || 'QUEUED'}). Google and Instagram publication are scheduled through the existing workers; provider publication is not yet confirmed.`
-          : 'Development weekly automation test completed. The draft and branded image are ready for review; nothing was published.';
-      setState((current) => ({ ...current, weeklyTesting: false, message }));
-      await load();
-      onChanged?.(settings);
-    } catch (error) {
-      setState((current) => ({ ...current, weeklyTesting: false, error: apiMessage(error, 'The weekly automation test could not be completed.'), errorCode: error.response?.data?.code || '' }));
-      setRecoveryResponse(error.response?.data || null);
     }
   }
 
@@ -332,8 +310,7 @@ export default function GooglePostAutomationPanel({ workspaceId, target, setTarg
         <label className="post-checkbox-row"><input type="checkbox" checked={consent} onChange={(event) => setConsent(event.target.checked)} /><span><strong>Consent to automatic Google Post publishing</strong><small>Consent version: {settings?.consentVersion ?? 'not recorded'}</small></span></label>
         <label className="post-checkbox-row"><input type="checkbox" checked={form.imageAutomationEnabled} onChange={(event) => update('imageAutomationEnabled', event.target.checked)} /><span><strong>Use rotating Drive images</strong><small>Requires a batch of at least 10 images and an approved HTTPS media proxy.</small></span></label>
       </div>
-      <div className="post-automation-actions"><button className="button button-primary" type="submit" disabled={state.saving || state.loading}><Save size={16} /> {state.saving ? 'Saving...' : 'Save settings'}</button><button className="button button-secondary" type="button" onClick={generateWeekly} disabled={state.generating || state.loading}><CalendarClock size={16} /> {state.generating ? 'Generating...' : 'Generate weekly drafts'}</button><button className="button button-quiet" type="button" onClick={generateTestDraft} disabled={state.generating || state.loading}>Generate one test draft</button>{(developmentWeeklyAutomationTestEnabled || productionWeeklyAutomationTestEnabled) && workspaceRole === 'business_owner' && <button className="button button-secondary" type="button" onClick={() => void runWeeklyAutomationTest()} disabled={state.weeklyTesting || state.loading}><RefreshCw size={16} /> {state.weeklyTesting ? 'Running Weekly Automation Test…' : 'Run Weekly Automation Test'}</button>}{consent && <button className="button button-quiet" type="button" onClick={revoke} disabled={state.saving}><RefreshCw size={16} /> Revoke consent</button>}</div>
-      {recoveryResponse && <details className="post-recovery-response"><summary>Weekly recovery response</summary><pre>{JSON.stringify(recoveryResponse, null, 2)}</pre></details>}
+      <div className="post-automation-actions"><button className="button button-primary" type="submit" disabled={state.saving || state.loading}><Save size={16} /> {state.saving ? 'Saving...' : 'Save settings'}</button>{consent && <button className="button button-quiet" type="button" onClick={revoke} disabled={state.saving}><RefreshCw size={16} /> Revoke consent</button>}</div>
     </form>
     <GooglePostMediaLibrary workspaceId={workspaceId} target={target} selectedConnectionId={selectedConnectionId} workspaceRole={workspaceRole} />
     <form onSubmit={scheduleOneTime} className="post-automation-form" aria-label="Schedule one-time Google Post">

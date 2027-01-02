@@ -43,9 +43,10 @@ function installDraftMocks(t, { existing = () => null, create = (value) => ({ _i
   t.mock.method(ContentDraft, 'create', async (value) => create(value));
 }
 
-function serviceWithProviders({ weeklyModel = inMemoryWeeklyModel(), gemini, imageGenerator, driveMediaService, mediaModel, t } = {}) {
+function serviceWithProviders({ weeklyModel = inMemoryWeeklyModel(), gemini, imageGenerator, driveMediaService, mediaModel, brandingLoader, t } = {}) {
   return createGooglePostGenerationService({
     weeklyModel,
+    ...(brandingLoader ? { brandingLoader } : {}),
     gemini: gemini || { model: 'gemini-test', generate: async () => JSON.stringify({ content: 'A quota-safe update', imageDescription: 'A verified service visual.' }) },
     imageGenerator: imageGenerator || { configured: false, generate: async () => ({ buffer: png, model: 'image-test' }) },
     driveMediaService: driveMediaService || { uploadGeneratedImage: async () => ({ media: { _id: 'media-quota', status: 'PENDING_REVIEW' } }) },
@@ -114,6 +115,7 @@ test('AUTOMATIC and SUGGESTIONS_ONLY recurring modes share one weekly provider a
   });
   const service = serviceWithProviders({
     weeklyModel,
+    brandingLoader: async () => ({ businessName: 'Quota Test Business', businessAddress: '12 Quota Street', logoBuffer: Buffer.from('quota-logo'), logoMimeType: 'image/png' }),
     gemini: { model: 'gemini-test', generate: async () => { geminiCalls += 1; return JSON.stringify({ content: 'One shared weekly update', imageDescription: 'A verified visual.' }); } },
     imageGenerator: { configured: true, generate: async () => { imageCalls += 1; return { buffer: png, model: 'image-test' }; } },
     mediaModel: { findOne: () => chain(null) },

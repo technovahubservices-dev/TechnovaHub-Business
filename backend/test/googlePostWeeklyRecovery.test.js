@@ -76,6 +76,25 @@ test('valid recovery calls the existing generation service once and never create
     assert.equal(calls[0].slotKey, slotKey);
     assert.equal(calls[0].automaticWeekly, true);
     assert.equal(calls[0].weeklyWeekKey, '2026-W53');
+    assert.equal(calls[0].brandingMode, 'WEEKLY_COMPLETE_POSTER');
+  } finally { restore(); }
+});
+
+test('recovery propagates missing branding before Gemini and never falls back to Sharp', async () => {
+  const restore = env();
+  try {
+    let calls = 0;
+    await assert.rejects(() => recoverDecemberWeeklySlot({ ...baseInput(), generationService: { generate: async (input) => { calls += 1; assert.equal(input.brandingMode, 'WEEKLY_COMPLETE_POSTER'); throw Object.assign(new Error('Workspace branding and business address are required for complete-poster generation.'), { code: 'weekly_complete_poster_branding_unavailable', status: 409 }); } } }), (error) => error.code === 'weekly_complete_poster_branding_unavailable');
+    assert.equal(calls, 1);
+  } finally { restore(); }
+});
+
+test('recovery propagates Image Edit failure without invoking a legacy composition fallback', async () => {
+  const restore = env();
+  try {
+    let calls = 0;
+    await assert.rejects(() => recoverDecemberWeeklySlot({ ...baseInput(), generationService: { generate: async (input) => { calls += 1; assert.equal(input.brandingMode, 'WEEKLY_COMPLETE_POSTER'); throw Object.assign(new Error('Image Edit unavailable'), { code: 'openai_image_unavailable', status: 503 }); } } }), (error) => error.code === 'openai_image_unavailable');
+    assert.equal(calls, 1);
   } finally { restore(); }
 });
 

@@ -10,6 +10,8 @@ import { validateGenerationLeadTimeMinutes } from '../services/googlePostGenerat
 import GooglePostWeeklyGeneration from '../models/GooglePostWeeklyGeneration.js';
 import { automaticWeeklyWeekKey } from '../services/googlePostWeeklyGenerationGuard.js';
 import InstagramConnection from '../models/InstagramConnection.js';
+import ScheduledAction from '../models/ScheduledAction.js';
+import InstagramPublication from '../models/InstagramPublication.js';
 
 async function checkScope(req, values) {
   if (!values.googleConnection || !values.accountId || !values.locationId) return null;
@@ -69,6 +71,34 @@ async function upsertAutomationSettings(values, update) {
   } catch (error) {
     if (error?.code !== 11000) throw error;
     return GooglePostAutomationSettings.findOneAndUpdate(filter, { $set: { ...target, ...update } }, { new: true, runValidators: true }).lean();
+  }
+}
+export async function cancelFutureWeeklyPublicationOperations(values, { operationModel = GooglePostPublicationOperation, scheduledActionModel = ScheduledAction, instagramPublicationModel = InstagramPublication, connectionState = mongoose.connection.readyState } = {}) {
+  if (connectionState !== 1 || typeof operationModel.find !== 'function') return;
+  const query = operationModel.find({
+    ...targetFilter(values),
+    operationType: { $ne: 'MANUAL_CREATE' },
+    status: { $in: ['SCHEDULED', 'QUEUED'] },
+    scheduledAt: { $gt: new Date() },
+  });
+  const operations = await (typeof query.select === 'function' ? query.select('_id version instagramPublication').lean() : query);
+  for (const operation of operations ?? []) {
+    const updated = await operationModel.findOneAndUpdate(
+      { _id: operation._id, workspace: values.workspace, version: operation.version, status: { $in: ['SCHEDULED', 'QUEUED'] } },
+      { $inc: { version: 1 }, $set: { status: 'BLOCKED', errorReason: 'automatic_publishing_disabled', queueJobId: null } },
+      { new: true },
+    ).lean();
+    if (!updated) continue;
+    if (operation.instagramPublication && typeof instagramPublicationModel?.updateOne === 'function') {
+      await instagramPublicationModel.updateOne(
+        { _id: operation.instagramPublication, workspace: values.workspace, status: 'SCHEDULED' },
+        { $set: { status: 'CANCELLED', error: { code: 'automatic_publishing_disabled', message: 'The linked weekly Google automation was disabled before publication.' } } },
+      );
+    }
+    await scheduledActionModel.updateOne(
+      { workspace: values.workspace, resourceType: 'GooglePostPublicationOperation', resourceId: String(operation._id), actionType: 'GOOGLE_POST_PUBLICATION', operationVersion: operation.version, status: { $in: ['SCHEDULED', 'QUEUED'] } },
+      { $set: { status: 'CANCELLED', queueJobId: null }, $inc: { operationVersion: 1 } },
+    );
   }
 }
 async function refreshScheduleStatus(settings, values) {
@@ -135,6 +165,9 @@ export function createGooglePostAutomationController() {
         if (instagramError) return res.status(instagramError.status).json({ error: instagramError.error, code: instagramError.code });
       }
       if ((body.automaticPostsEnabled === true || body.postMode === 'AUTOMATIC' || current?.automaticPostsEnabled === true) && (calendarInvalid({ ...current, ...body }, true))) { const strictError = calendarInvalid({ ...current, ...body }, true); return res.status(strictError.status).json({ error: strictError.error, code: strictError.code }); }
+      const disablingAutomaticPublishing = current?.automaticPostsEnabled === true
+        && (body.automaticPostsEnabled === false || body.postMode === 'SUGGESTIONS_ONLY' || body.publishToGoogle === false);
+      if (disablingAutomaticPublishing) await cancelFutureWeeklyPublicationOperations(values);
       const updateValues = { updatedBy: req.user._id, googleConnection: values.googleConnection, accountId: values.accountId, locationId: values.locationId };
       for (const field of ['postingFrequency', 'preferredPostingDays', 'preferredPostingTimes', 'timezone', 'generationLeadTimeMinutes', 'enabledContentCategories', 'imageAutomationEnabled', 'publishToGoogle', 'publishToInstagram']) if (body[field] !== undefined) updateValues[field] = body[field];
       if (body.instagramConnection !== undefined) updateValues.instagramConnection = requestedInstagramConnection;

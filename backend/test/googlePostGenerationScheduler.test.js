@@ -4,6 +4,8 @@ import { googlePostSchedulerIntervalMs, normalizeGooglePostSchedulerIntervalMs, 
 import { createGooglePostProfileContextLoader, generationSlotKey } from '../services/googlePostGenerationService.js';
 import { DEVELOPMENT_WEEKLY_SCHEDULER_BYPASS_ENV } from '../config/development.js';
 
+const validWorkspaceLogo = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64');
+
 function testWeeklyModel() {
   let row;
   return {
@@ -502,7 +504,7 @@ test('weekly slot uses the saved timezone weekday and date across the UTC day bo
   Draft.create = async (value) => ({ _id: 'generated', ...value });
   Business.findById = () => ({ select: () => ({ lean: async () => ({ businessName: 'Test business', owner: 'owner' }) }) });
   try {
-    const service = createGooglePostGenerationService({ gemini: { model: 'mock', generate: async () => JSON.stringify({ content: 'Weekly update' }) }, weeklyModel: testWeeklyModel() });
+    const service = createGooglePostGenerationService({ gemini: { model: 'mock', generate: async () => JSON.stringify({ content: 'Weekly update' }) }, brandingLoader: async () => ({ businessName: 'Test business', businessAddress: '12 Test Street', logoBuffer: validWorkspaceLogo, logoMimeType: 'image/png' }), weeklyModel: testWeeklyModel() });
     const settings = { postingFrequency: 'WEEKLY', preferredPostingDays: [2], preferredPostingTimes: ['10:00'], timezone: 'Asia/Kolkata', enabledContentCategories: [] };
     const generated = await service.weekly({ workspace: 'workspace', googleConnection: 'connection', accountId: 'account', locationId: 'location', settings, userId: 'user', leadTimeMs: 7 * 24 * 60 * 60 * 1000 });
     assert.equal(generated.length, 1);
@@ -646,6 +648,7 @@ test('manual and automatic Google Post generation use relevant keywords once wit
       gemini: { model: 'mock', generate: async (prompt) => { prompts.push(prompt); return JSON.stringify({ content: 'A factual update' }); } },
       businessContextLoader: async () => ({ title: 'Main location', categories: { primaryCategory: { displayName: 'Bakery' } }, profile: { description: 'Independent bakery serving the neighborhood.' }, serviceItems: [{ freeFormServiceItem: { label: 'Custom cakes' } }] }),
       keywordContextLoader: async (scope) => { keywordLoads += 1; assert.equal(scope.workspace, 'workspace'); assert.equal(scope.connectionId, 'connection'); assert.equal(scope.locationId, 'location'); return [{ keyword: 'custom cakes', value: '12' }, { keyword: 'bakery near me', value: '8' }, { keyword: 'plumbing services', value: '100' }]; },
+      brandingLoader: async () => ({ businessName: 'Verified Test Business', businessAddress: '12 Test Street', logoBuffer: validWorkspaceLogo, logoMimeType: 'image/png' }),
       weeklyModel: testWeeklyModel(),
     });
     await service.generate({ workspace: 'workspace', googleConnection: 'connection', accountId: 'account', locationId: 'location', category: 'seasonal', userId: 'user' });
