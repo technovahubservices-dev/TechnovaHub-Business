@@ -55,7 +55,7 @@ export default function WorkspaceLayout() {
     </aside>
     <div className="workspace-main">
       <header className="topbar">
-        <div className="breadcrumbs"><button className="icon-button mobile-menu" aria-label="Open navigation" aria-controls="workspace-navigation" aria-expanded={mobileOpen} onClick={() => setMobileOpen(!mobileOpen)}><Menu size={22} /></button><span>Workspace</span><ChevronRight size={14} /><strong>{current}</strong></div>
+        <div className="topbar-leading"><div className="breadcrumbs"><button className="icon-button mobile-menu" aria-label="Open navigation" aria-controls="workspace-navigation" aria-expanded={mobileOpen} onClick={() => setMobileOpen(!mobileOpen)}><Menu size={22} /></button><span>Workspace</span><ChevronRight size={14} /><strong>{current}</strong></div></div>
         <div className="topbar-actions">
           <NotificationCenter />
           <label className="connection-selector">{connectionsError ? 'Google unavailable' : <><span>Google</span><select aria-label="Select Google connection" value={selectedConnectionId} onChange={(event) => selectConnection(event.target.value)} disabled={connectionsLoading || !connections.length}><option value="">{connectionsLoading ? 'Loading…' : connections.length ? 'Select connection' : 'No connection'}</option>{connections.map((item) => <option key={item.connectionId} value={item.connectionId}>{item.connectionId.slice(0, 8)} · {item.status}</option>)}</select></>}</label>
