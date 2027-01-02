@@ -170,6 +170,8 @@ export default function DashboardPage() {
     <section className="dashboard-commandbar" aria-label="Google connection status">
       <div className="dashboard-command-status"><span className={`status-pulse${connected ? ' is-connected' : ''}`} aria-hidden="true" /><div><span className="eyebrow">GOOGLE BUSINESS PROFILE</span><strong>{connected ? 'Connected and ready' : 'Connection required'}</strong><p>{connected ? 'Your workspace can access its selected Google Business Profile.' : 'Connect Google to load locations, analytics and publishing tools.'}</p></div></div>
       <div className="dashboard-command-actions"><Link className="button button-secondary" to="/business-profiles">{connected ? 'Manage connection' : 'Connect Google'}<ArrowUpRight size={16} /></Link></div>
+      <svg className="dashboard-waves" viewBox="0 0 900 220" preserveAspectRatio="none" aria-hidden="true"><path d="M0 160C150 90 250 205 390 132S650 30 900 95V220H0Z" /><path d="M0 186C180 112 286 220 452 154S700 74 900 118V220H0Z" /></svg>
+      <img className="dashboard-storefront" src="/storefront-illustration.png" alt="" aria-hidden="true" />
     </section>
     <section className="metrics-grid" aria-label="Workspace summary">
       {metrics.map(({ title, value, detail, icon: Icon, tone, compact, retry }) => <article className="card metric-card" key={title}><div className="metric-top"><span className={`tinted-icon tint-${tone}`}><Icon size={19} /></span></div><p>{title}</p><strong className={compact ? 'metric-text' : ''}>{value}</strong><small>{detail}</small>{retry && <button className="button button-quiet button-small metric-retry" onClick={retry}>Retry location count</button>}</article>)}
