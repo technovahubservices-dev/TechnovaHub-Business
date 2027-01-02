@@ -36,6 +36,14 @@ test('branding service stores workspace-scoped logo metadata and preserves addre
   assert.equal(result.settings.businessAddress, '12 Main Street, Chennai');
 });
 
+test('configured logo retrieval fails clearly instead of silently generating an incomplete poster', async () => {
+  const service = createWorkspaceBrandingService({
+    settingsModel: { findOne: () => chain({ workspace, logoUrl: 'https://local.test/logo', logoAssetId: 'asset-missing', businessAddress: '12 Main Street, Chennai' }) },
+    assetService: { readBuffer: async () => { throw new Error('asset unavailable'); } },
+  });
+  await assert.rejects(() => service.loadForGeneration(workspace), (error) => error.code === 'branding_logo_unavailable' && error.status === 409);
+});
+
 test('final composition includes the original logo and exact address while preserving PNG output', async () => {
   const background = await sharp({ create: { width: 400, height: 400, channels: 4, background: '#336699' } }).png().toBuffer();
   const logo = await sharp({ create: { width: 80, height: 40, channels: 4, background: { r: 255, g: 255, b: 255, alpha: 1 } } }).png().toBuffer();
@@ -105,8 +113,11 @@ test('composition validation rejects overlap and accepts separated logo, text an
 });
 
 test('long headlines, CTAs and unbroken words fit or fail clearly without silent truncation', async () => {
-  const layout = calculateCompositionLayout({ width: 800, height: 800, footerHeight: 80, headline: 'Supercalifragilisticexpialidocious customer guidance for a considered decision', cta: 'Review the next practical step before choosing this service.' });
+  const layout = calculateCompositionLayout({ width: 800, height: 800, footerHeight: 80, businessName: 'Sample Workspace', headline: 'Supercalifragilisticexpialidocious customer guidance for a considered decision', description: 'A supporting explanation that remains readable and relevant to the selected service.', supportingPoints: ['A factual service point', 'A second verified benefit'], cta: 'Review the next practical step before choosing this service.' });
   assert.ok(layout.titleLines.some((line) => line.includes('Supercalifragilisticexpialidocious'.slice(0, 20))));
+  assert.ok(layout.descriptionLines.length > 0);
+  assert.equal(layout.pointLines.length, 2);
+  assert.ok(layout.ctaLines.length > 0);
   assert.ok(layout.bottom <= 800 - 80);
   const background = await sharp({ create: { width: 800, height: 800, channels: 3, background: '#24415f' } }).png().toBuffer();
   const result = await composeBrandedImage({ backgroundBuffer: background, headline: 'Supercalifragilisticexpialidocious customer guidance for a considered decision', cta: 'Review the next practical step before choosing this service.', outputFormat: 'png' });

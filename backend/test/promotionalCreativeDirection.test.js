@@ -30,3 +30,21 @@ test('image prompt requests a visual background and leaves exact text to the bac
   assert.match(prompt, /watermarks/i);
   assert.match(prompt, /original uploaded logo/i);
 });
+
+test('creative direction remains business-specific across supported industry contexts', () => {
+  const contexts = [
+    { category: 'Technology services', services: ['Cloud migration'] },
+    { category: 'Restaurant', services: ['Catering'] },
+    { category: 'Healthcare services', services: ['Preventive care'] },
+    { category: 'Retail', services: ['Custom furniture'] },
+    { category: 'Professional services', services: ['Tax planning'] },
+  ];
+  const directions = contexts.map((verifiedContext, index) => buildPromotionalCreativeDirection({
+    generationKey: `industry-${index}`,
+    topicPlan: { family: 'SERVICE_CARE', topic: `${verifiedContext.category} customer guidance`, format: 'service guidance' },
+    verifiedContext,
+  }));
+  assert.deepEqual(directions.map((direction) => direction.verifiedSubjects[0]), contexts.map((context) => context.services[0]));
+  assert.ok(directions.every((direction) => ['premium-editorial', 'modern-luxury', 'bold-commercial', 'minimal-professional', 'creative-agency'].includes(direction.layoutFamily)));
+  assert.ok(new Set(directions.map((direction) => direction.layoutFamily)).size > 1);
+});

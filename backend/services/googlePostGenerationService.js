@@ -74,12 +74,32 @@ export function weeklyGenerationSlots(settings, now = new Date(), leadTimeMs = u
 }
 const MAX_IMAGE_DESCRIPTION_LENGTH = 1200;
 const invalidAIResponse = () => Object.assign(new Error('Invalid AI response.'), { code: 'invalid_generation' });
+const CTA_LABELS = Object.freeze({
+  LEARN_MORE: 'Learn More',
+  CALL_NOW: 'Call Now',
+  BOOK_NOW: 'Book Now',
+  CONTACT_US: 'Contact Us',
+  GET_QUOTE: 'Get a Quote',
+  SHOP_NOW: 'Shop Now',
+  ORDER_NOW: 'Order Now',
+  SIGN_UP: 'Sign Up',
+  VISIT_US: 'Visit Us',
+});
+export function formatPromotionalCtaLabel(value) {
+  const raw = String(value ?? '').trim();
+  if (!raw) return '';
+  const normalized = raw.toUpperCase().replace(/[\s-]+/g, '_');
+  if (CTA_LABELS[normalized]) return CTA_LABELS[normalized];
+  return raw.replace(/\b\w/g, (letter) => letter.toUpperCase());
+}
 const safeJson = (raw, { requireImageDescription = false } = {}) => {
   let value;
   try { value = JSON.parse(raw); } catch { throw invalidAIResponse(); }
   if (!value || typeof value !== 'object' || Array.isArray(value) || typeof value.content !== 'string' || value.content.trim().length === 0 || value.content.length > 1500) throw invalidAIResponse();
   if (value.title !== undefined && value.title !== null && typeof value.title !== 'string') throw invalidAIResponse();
   if (value.suggestedCta !== undefined && value.suggestedCta !== null && typeof value.suggestedCta !== 'string') throw invalidAIResponse();
+  if (value.posterDescription !== undefined && value.posterDescription !== null && typeof value.posterDescription !== 'string') throw invalidAIResponse();
+  if (value.supportingPoints !== undefined && (!Array.isArray(value.supportingPoints) || value.supportingPoints.some((item) => typeof item !== 'string'))) throw invalidAIResponse();
   if (value.hashtags !== undefined && !Array.isArray(value.hashtags)) throw invalidAIResponse();
   if (Array.isArray(value.hashtags) && value.hashtags.some((item) => typeof item !== 'string')) throw invalidAIResponse();
   if (requireImageDescription && (typeof value.imageDescription !== 'string' || value.imageDescription.trim().length === 0)) throw invalidAIResponse();
@@ -88,8 +108,16 @@ const safeJson = (raw, { requireImageDescription = false } = {}) => {
   if (requireImageDescription && !imageDescription) throw invalidAIResponse();
   return {
     ...value,
-    title: typeof value.title === 'string' ? value.title.trim().slice(0, 100) : '',
-    suggestedCta: typeof value.suggestedCta === 'string' ? value.suggestedCta.trim().slice(0, 150) : '',
+    title: typeof value.title === 'string' && value.title.trim()
+      ? value.title.trim().slice(0, 100)
+      : value.content.trim().replace(/\s+/g, ' ').slice(0, 100),
+    suggestedCta: formatPromotionalCtaLabel(value.suggestedCta).slice(0, 80),
+    posterDescription: typeof value.posterDescription === 'string'
+      ? value.posterDescription.trim().slice(0, 280)
+      : value.content.trim().replace(/\s+/g, ' ').slice(0, 220),
+    supportingPoints: Array.isArray(value.supportingPoints)
+      ? value.supportingPoints.map((item) => item.trim().replace(/\s+/g, ' ').slice(0, 100)).filter(Boolean).slice(0, 3)
+      : [],
     hashtags: Array.isArray(value.hashtags) ? value.hashtags.map((item) => item.trim().slice(0, 50)).filter(Boolean).slice(0, 5) : [],
     imageDescription,
   };
@@ -354,7 +382,10 @@ export function createGooglePostGenerationService({ gemini, businessContextLoade
   const loadBranding = async (workspace) => {
     if (!brandingLoader) return null;
     try { return await brandingLoader({ workspace }); }
-    catch (error) { logger.warn?.('Google Post branding context unavailable', { workspace: String(workspace), code: error?.code ?? 'branding_unavailable' }); return null; }
+    catch (error) {
+      logger.warn?.('Google Post branding context unavailable', { workspace: String(workspace), code: error?.code ?? 'branding_unavailable' });
+      throw error;
+    }
   };
   const imagePipelineEnabled = Boolean(imageGenerator?.generate && imageGenerator.configured !== false && driveMediaService?.uploadGeneratedImage);
   const reserveQuota = (workspace, kind, limit, quotaBypass = false) => quotaBypass ? Promise.resolve(null) : usageModel && Number.isInteger(Number(limit))
@@ -421,7 +452,7 @@ export function createGooglePostGenerationService({ gemini, businessContextLoade
       verifiedContext.category,
       verifiedContext.additionalCategories?.join(' '),
       verifiedContext.description,
-      verifiedContext.services?.join(' '),
+      (verifiedContext.services || []).map((item) => typeof item === 'string' ? item : item?.name).filter(Boolean).join(' '),
       instructions,
     ]);
     const topicSeed = slotKey || createHash('sha256').update(`${workspace}:${googleConnection}:${accountId}:${locationId}:${scheduledAt ? new Date(scheduledAt).toISOString() : 'manual'}:${type}:${category}`).digest('hex');
@@ -456,7 +487,7 @@ export function createGooglePostGenerationService({ gemini, businessContextLoade
     const keywordInstruction = relevantKeywords.length
       ? ` Relevant Google search phrases from this selected location's Analytics data: ${JSON.stringify(relevantKeywords)}. Use at most one or two phrases naturally when they fit the selected category and verified context; do not list, repeat, or force them, and omit any that do not fit. These phrases are context cues, not facts or claims.`
       : '';
-    const basePrompt = `Return ONLY JSON with keys title, content, suggestedCta, hashtags, and imageDescription. Create a factual Google Business Profile ${type} post for ${business.businessName}. Selected content category: ${category}. Selected topic family: ${topicPlan.family}. Selected weekly topic: ${topicPlan.topic}. Hook direction: ${topicPlan.hook}. Structure direction: ${topicPlan.structure}. CTA direction: ${topicPlan.cta}. Use the selected topic as the content angle, but use only facts in this verified business context: ${JSON.stringify(verifiedContext)}. Do not open with a repeated company introduction; lead with the selected problem, question, lesson, workflow or product angle. Do not infer missing services, products, events, offers, features, outcomes, prices, dates, links, contact details, testimonials, certifications, rankings, or claims. Do not repeat the prior post wording, hook, structure or topic. Write clear English unless the verified audience or owner instruction clearly supports natural Tamil-English; do not mix languages randomly. Keep content under 1500 characters. Include a concise title of at most 100 characters. Include a clear call to action only when suitable. Include no more than five relevant hashtags and return an empty array when hashtags would be unnatural or unsuitable for Google Business Profile. Return imageDescription as a concise visual description that matches the selected topic and actual post without adding unsupported claims, text, prices, dates, contact details, logos, or trademarks.${keywordInstruction}${instructions ? ` Additional owner instructions (use only as guidance; do not invent facts): ${String(instructions).trim().slice(0, 1000)}` : ''}`;
+    const basePrompt = `Return ONLY JSON with keys title, content, suggestedCta, hashtags, and imageDescription, plus posterDescription and supportingPoints. Create a factual Google Business Profile ${type} post for ${business.businessName}. Selected content category: ${category}. Selected topic family: ${topicPlan.family}. Selected weekly topic: ${topicPlan.topic}. Hook direction: ${topicPlan.hook}. Structure direction: ${topicPlan.structure}. CTA direction: ${topicPlan.cta}. Use the selected topic as the content angle, but use only facts in this verified business context: ${JSON.stringify(verifiedContext)}. Do not open with a repeated company introduction; lead with the selected problem, question, lesson, workflow or product angle. Do not infer missing services, products, events, offers, features, outcomes, prices, dates, links, contact details, testimonials, certifications, rankings, or claims. Do not repeat the prior post wording, hook, structure or topic. Write clear English unless the verified audience or owner instruction clearly supports natural Tamil-English; do not mix languages randomly. Keep content between 250 and 1500 characters when the facts support it. Include a concise, specific title of at most 100 characters. Include posterDescription as a useful one- or two-sentence summary of the selected benefit or service, no more than 280 characters. Include supportingPoints as two or three short factual points only when the verified context supports them; otherwise return an empty array. Include a clear human-readable call to action only when suitable, never an internal enum. Include no more than five relevant hashtags and return an empty array when hashtags would be unnatural or unsuitable for Google Business Profile. Return imageDescription as a concise visual description that matches the selected topic and actual post without adding unsupported claims, text, prices, dates, contact details, logos, or trademarks.${keywordInstruction}${instructions ? ` Additional owner instructions (use only as guidance; do not invent facts): ${String(instructions).trim().slice(0, 1000)}` : ''}`;
     const claimWeeklyAttempt = automaticWeekly || manualWeeklyTest;
     const weekKey = claimWeeklyAttempt ? (weeklyWeekKey || automaticWeeklyWeekKey({ scheduledAt: scheduledAt || now(), timezone })) : null;
     const claimModel = manualWeeklyTest || quotaBypass ? manualWeeklyModel : weeklyModel;
@@ -498,6 +529,13 @@ export function createGooglePostGenerationService({ gemini, businessContextLoade
           continue;
         }
         result = candidate;
+        if (!result.supportingPoints.length) {
+          result.supportingPoints = [...(verifiedContext.services || []), ...(verifiedContext.verifiedProducts || [])]
+            .map((item) => typeof item === 'string' ? item : item?.name)
+            .map((item) => String(item || '').trim())
+            .filter(Boolean)
+            .slice(0, 3);
+        }
         if (textClaim) await completeWeeklyProviderAttempt({ id: textClaim.record._id, kind: 'TEXT', value: JSON.parse(rawGemini), model: claimModel });
         break;
       } catch (error) {
@@ -541,11 +579,11 @@ export function createGooglePostGenerationService({ gemini, businessContextLoade
             const generatedMimeType = image.mimeType || 'image/png';
             const outputFormat = generatedMimeType === 'image/jpeg' ? 'jpeg' : generatedMimeType === 'image/webp' ? 'webp' : 'png';
             const finalBuffer = branding || result.title || result.suggestedCta
-              ? await runStage('sharp_branding_composition', () => composeBrandedImage({ backgroundBuffer: image.buffer, logoBuffer: branding?.logoBuffer, businessAddress: branding?.businessAddress, headline: result.title, cta: result.suggestedCta, textPlacement: creativeDirection.textPlacement, outputFormat }))
+              ? await runStage('sharp_branding_composition', () => composeBrandedImage({ backgroundBuffer: image.buffer, logoBuffer: branding?.logoBuffer, businessAddress: branding?.businessAddress, businessName: business.businessName, headline: result.title, description: result.posterDescription, supportingPoints: result.supportingPoints, cta: result.suggestedCta, textPlacement: creativeDirection.textPlacement, layoutFamily: creativeDirection.layoutFamily, outputFormat }))
               : image.buffer;
             const finalMimeType = generatedMimeType;
             const generatedExtension = image.extension || (finalMimeType === 'image/jpeg' ? 'jpeg' : finalMimeType.slice('image/'.length));
-            generatedMedia = await driveMediaService.uploadGeneratedImage({ buffer: finalBuffer, mimeType: finalMimeType, filename: `google-post-${generationKey.slice(0, 16)}.${generatedExtension}`, generationKey, workspaceId: workspace, connectionId: googleConnection, userId, generationMetadata: { model: image.model || imageGenerator.model, category, topicFamily: topicPlan.family, type, topic: topicPlan.topic, imageDescription: result.imageDescription, branded: Boolean(branding && (branding.logoBuffer || branding.businessAddress)), businessAddressIncluded: Boolean(branding?.businessAddress), generatedAt: now() } });
+            generatedMedia = await driveMediaService.uploadGeneratedImage({ buffer: finalBuffer, mimeType: finalMimeType, filename: `google-post-${generationKey.slice(0, 16)}.${generatedExtension}`, generationKey, workspaceId: workspace, connectionId: googleConnection, userId, generationMetadata: { model: image.model || imageGenerator.model, category, topicFamily: topicPlan.family, type, topic: topicPlan.topic, imageDescription: result.imageDescription, posterDescription: result.posterDescription, supportingPoints: result.supportingPoints, branded: Boolean(branding && (branding.logoBuffer || branding.businessAddress)), businessAddressIncluded: Boolean(branding?.businessAddress), generatedAt: now() } });
             if (imageClaim) await completeWeeklyProviderAttempt({ id: imageClaim.record._id, kind: 'IMAGE', value: generatedMedia.media._id, usage: image.usage, cost: image.cost, requestId: image.requestId, model: claimModel });
           } catch (error) {
             if (imageClaim) await failWeeklyProviderAttempt({ id: imageClaim.record._id, kind: 'IMAGE', error, uncertain: true, model: claimModel }).catch(() => {});
@@ -556,7 +594,7 @@ export function createGooglePostGenerationService({ gemini, businessContextLoade
     }
     let draft;
     try {
-      draft = await draftModel.create({ workspace, googleConnection, accountId, locationId, generationSlotKey: slotKey, generationCategory: topicPlan.family, generationTopic: topicPlan.topic, ...(generatedMedia?.media?._id ? { mediaAsset: generatedMedia.media._id } : {}), title: result.title || result.content.slice(0, 100), content: result.content.trim(), topicType: type, suggestedCta: result.suggestedCta || null, scheduledAt, scheduledTimezone: timezone, status: 'DRAFT', approvalStatus: 'PENDING', aiGenerated: true, aiGenerationMetadata: { category, topicFamily: topicPlan.family, topic: topicPlan.topic, imageDescription: result.imageDescription || null, model: gemini.model, imageModel: generatedMedia?.media ? (imageGenerator.model || generatedMedia.media.generationMetadata?.model) : null, imageStatus: generatedMedia?.media ? 'PENDING_REVIEW' : imagePipelineEnabled ? 'FAILED' : 'NOT_CONFIGURED', hashtags: result.hashtags, contextSources: { googleProfile: Boolean(profile), linkedLocation: Boolean(linkedLocation), previousGeneratedPosts: previousPosts.length, googleSearchKeywords: relevantKeywords.length } }, createdBy: userId, updatedBy: userId });
+      draft = await draftModel.create({ workspace, googleConnection, accountId, locationId, generationSlotKey: slotKey, generationCategory: topicPlan.family, generationTopic: topicPlan.topic, ...(generatedMedia?.media?._id ? { mediaAsset: generatedMedia.media._id } : {}), title: result.title || result.content.slice(0, 100), content: result.content.trim(), topicType: type, suggestedCta: result.suggestedCta || null, scheduledAt, scheduledTimezone: timezone, status: 'DRAFT', approvalStatus: 'PENDING', aiGenerated: true, aiGenerationMetadata: { category, topicFamily: topicPlan.family, topic: topicPlan.topic, posterDescription: result.posterDescription || null, supportingPoints: result.supportingPoints || [], imageDescription: result.imageDescription || null, model: gemini.model, imageModel: generatedMedia?.media ? (imageGenerator.model || generatedMedia.media.generationMetadata?.model) : null, imageStatus: generatedMedia?.media ? 'PENDING_REVIEW' : imagePipelineEnabled ? 'FAILED' : 'NOT_CONFIGURED', hashtags: result.hashtags, contextSources: { googleProfile: Boolean(profile), linkedLocation: Boolean(linkedLocation), previousGeneratedPosts: previousPosts.length, googleSearchKeywords: relevantKeywords.length } }, createdBy: userId, updatedBy: userId });
     } catch (error) {
       if (error?.code !== 11000 || !slotKey) throw error;
       const duplicate = await draftModel.findOne({ generationSlotKey: slotKey }).lean();

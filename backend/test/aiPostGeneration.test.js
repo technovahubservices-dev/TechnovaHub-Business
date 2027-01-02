@@ -3,7 +3,7 @@ import test from 'node:test';
 import { readOpenAIConfig } from '../config/openai.js';
 import { reserveAIGenerationQuota } from '../services/aiGenerationQuotaService.js';
 import { createOpenAIImageGenerationService, validateGeneratedImage, validateGeneratedPng } from '../services/openaiImageGenerationService.js';
-import { buildOpenAIImagePrompt, createGooglePostGenerationService, selectWeeklyTopic } from '../services/googlePostGenerationService.js';
+import { buildOpenAIImagePrompt, createGooglePostGenerationService, formatPromotionalCtaLabel, selectWeeklyTopic } from '../services/googlePostGenerationService.js';
 import { scheduleGeneratedDraft } from '../services/googlePostGenerationScheduler.js';
 import { runOneTimeGooglePostScheduleRecovery } from '../services/googlePostOneTimeScheduleService.js';
 import { createGoogleDriveMediaService } from '../services/googleDriveMediaService.js';
@@ -26,6 +26,12 @@ test('OpenAI configuration has a current configurable image default and no secre
   assert.equal(config.imageBackground, 'opaque');
   assert.equal(config.imageTimeoutMs, 120000);
   assert.equal(config.maxImageGenerationsPerDay, 25);
+});
+
+test('promotional CTA enums become human-readable labels', () => {
+  assert.equal(formatPromotionalCtaLabel('LEARN_MORE'), 'Learn More');
+  assert.equal(formatPromotionalCtaLabel('CALL-NOW'), 'Call Now');
+  assert.equal(formatPromotionalCtaLabel('Already Friendly'), 'Already Friendly');
 });
 
 test('OpenAI image service requests a square PNG and parses base64 output without logging the key', async () => {
@@ -103,7 +109,7 @@ test('shared generation creates text and a pending-review Drive asset once, then
   ContentDraft.create = async (input) => { stored = { _id: 'draft-1', ...input }; return stored; };
   try {
     const service = createGooglePostGenerationService({
-      gemini: { model: 'gemini-test', generate: async (prompt) => { textCalls += 1; assert.match(prompt, /title, content, suggestedCta, hashtags, and imageDescription/); assert.match(prompt, /Selected weekly topic:/); return JSON.stringify({ title: 'Spring update', content: 'A factual TechnovaHub update.', suggestedCta: 'Learn more', hashtags: ['#TechnovaHub'], imageDescription: 'A clean visual highlighting the verified business service.' }); } },
+      gemini: { model: 'gemini-test', generate: async (prompt) => { textCalls += 1; assert.match(prompt, /title, content, suggestedCta, hashtags, and imageDescription/); assert.match(prompt, /posterDescription and supportingPoints/); assert.match(prompt, /Selected weekly topic:/); return JSON.stringify({ title: 'Spring update', content: 'A factual TechnovaHub update.', posterDescription: 'A useful explanation of the verified service for local customers.', supportingPoints: ['Refrigerator repair', 'Verified local service'], suggestedCta: 'LEARN_MORE', hashtags: ['#TechnovaHub'], imageDescription: 'A clean visual highlighting the verified business service.' }); } },
       imageGenerator: { configured: true, model: 'gpt-image-test', generate: async ({ prompt }) => { imageCalls += 1; assert.match(prompt, /square promotional artwork/); assert.match(prompt, /Gemini image description: A clean visual highlighting the verified business service/); return { buffer: png, mimeType: 'image/png', extension: 'png', model: 'gpt-image-test' }; } },
       driveMediaService: { uploadGeneratedImage: async (input) => { transferCalls += 1; assert.equal(input.generationKey, 'slot-1'); assert.equal(input.mimeType, 'image/png'); assert.match(input.filename, /\.png$/); return { media: { _id: 'media-1', status: 'PENDING_REVIEW', generationMetadata: { model: 'gpt-image-test' } } }; } },
       usageModel: null,
@@ -113,6 +119,9 @@ test('shared generation creates text and a pending-review Drive asset once, then
     assert.equal(first.mediaAsset, 'media-1');
     assert.equal(first.approvalStatus, 'PENDING');
     assert.equal(first.aiGenerationMetadata.imageStatus, 'PENDING_REVIEW');
+    assert.equal(first.suggestedCta, 'Learn More');
+    assert.equal(first.aiGenerationMetadata.posterDescription, 'A useful explanation of the verified service for local customers.');
+    assert.deepEqual(first.aiGenerationMetadata.supportingPoints, ['Refrigerator repair', 'Verified local service']);
     assert.equal(second._id, 'draft-1');
     assert.equal(textCalls, 1);
     assert.equal(imageCalls, 1);

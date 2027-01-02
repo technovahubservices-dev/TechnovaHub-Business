@@ -141,7 +141,7 @@ export async function runDevelopmentPromotionalImageGenerationTestScript({ env =
     const profile = await (stageLogger?.run ? stageLogger.run('google_business_profile_context_loading', () => generationDependencies.businessContextLoader({ userId: activeFixture.user._id, workspace: activeFixture.business._id, connectionId: activeFixture.connection._id, locationId: activeFixture.locationId })) : generationDependencies.businessContextLoader({ userId: activeFixture.user._id, workspace: activeFixture.business._id, connectionId: activeFixture.connection._id, locationId: activeFixture.locationId }));
     if (!profile) throw Object.assign(new Error('Verified Google Business Profile context is unavailable for this workspace location.'), { code: 'creative_testing_profile_context_unavailable', status: 409 });
     const branding = await (stageLogger?.run ? stageLogger.run('workspace_branding_logo_loading', () => generationDependencies.brandingLoader({ workspace: activeFixture.business._id })) : generationDependencies.brandingLoader({ workspace: activeFixture.business._id }));
-    if (!branding || (!branding.logoBuffer && !String(branding.businessAddress || '').trim())) {
+    if (!branding?.logoBuffer || !String(branding.businessAddress || '').trim()) {
       throw Object.assign(new Error('Workspace branding and business address are unavailable for Creative Testing.'), { code: 'creative_testing_branding_unavailable', status: 409 });
     }
     settingsModel = WorkspaceAISettings;

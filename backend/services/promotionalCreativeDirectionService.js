@@ -31,17 +31,20 @@ const fallback = [
   { concept: 'focused editorial scene', composition: 'one relevant focal subject, balanced negative space and a polished editorial composition', textPlacement: 'top-left' },
   { concept: 'contextual detail study', composition: 'a close, relevant detail with layered depth and restrained supporting elements', textPlacement: 'top-right' },
 ];
+const LAYOUT_FAMILIES = Object.freeze(['premium-editorial', 'modern-luxury', 'bold-commercial', 'minimal-professional', 'creative-agency']);
 
 export function buildPromotionalCreativeDirection({ topicPlan = {}, verifiedContext = {}, generationKey = '' } = {}) {
   const format = normalize(topicPlan.format, 80).toLocaleLowerCase('en');
   const choices = DIRECTIONS[format] || fallback;
   const selected = choices[indexFor(`${generationKey}:${topicPlan.family}:${topicPlan.topic}`, choices.length)];
   const verifiedCategory = normalize(verifiedContext.category, 120);
+  const layoutFamily = LAYOUT_FAMILIES[indexFor(`${generationKey}:layout:${verifiedCategory}`, LAYOUT_FAMILIES.length)];
   const services = (Array.isArray(verifiedContext.services) ? verifiedContext.services : [])
     .map((item) => normalize(typeof item === 'string' ? item : item?.name, 100))
     .filter((item) => item && !genericSubjects.has(item.toLocaleLowerCase('en'))).slice(0, 4);
   return {
     ...selected,
+    layoutFamily,
     format: format || 'educational post',
     verifiedCategory,
     verifiedSubjects: services,

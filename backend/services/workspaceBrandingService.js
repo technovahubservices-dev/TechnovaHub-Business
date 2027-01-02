@@ -70,8 +70,8 @@ export function createWorkspaceBrandingService({ assetService, settingsModel = G
     try {
       const asset = await assetService.readBuffer({ assetId: branding.logoAssetId, workspaceId });
       return { ...branding, logoBuffer: asset.buffer, logoMimeType: asset.mimeType };
-    } catch {
-      return { ...branding, logoBuffer: null, logoMimeType: null };
+    } catch (error) {
+      throw Object.assign(new Error('The configured workspace logo could not be retrieved.'), { code: 'branding_logo_unavailable', status: 409, cause: error });
     }
   };
   return { get, save, loadForGeneration };
