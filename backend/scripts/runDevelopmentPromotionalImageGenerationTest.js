@@ -20,6 +20,8 @@ import Business from '../models/Business.js';
 import GoogleConnection from '../models/GoogleConnection.js';
 import GoogleLocationLink from '../models/GoogleLocationLink.js';
 import GooglePostAutomationSettings from '../models/GooglePostAutomationSettings.js';
+import WorkspaceAISettings from '../models/WorkspaceAISettings.js';
+import ContentDraft from '../models/ContentDraft.js';
 
 dotenv.config();
 
@@ -97,7 +99,7 @@ export async function resolveProductionCreativeTestFixture({ request, models = {
   const settingsModel = models.GooglePostAutomationSettings || GooglePostAutomationSettings;
   const business = await businessModel.findOne({ _id: workspace, $or: [{ owner: userId }, { members: { $elemMatch: { user: userId, role: { $in: ['administrator', 'manager', 'staff', 'team_member'] } } } }] }).select('businessName owner members').lean();
   if (!business) throw Object.assign(new Error('The authenticated user does not have access to this workspace.'), { code: 'creative_testing_workspace_forbidden', status: 403 });
-  const settings = await settingsModel.findOne({ workspace }).select('googleConnection accountId locationId timezone').lean();
+  const settings = await settingsModel.findOne({ workspace }).select('googleConnection accountId locationId timezone enabledContentCategories').lean();
   const connectionId = String(settings?.googleConnection || '').trim();
   const accountId = validGoogleResource(settings?.accountId);
   const locationId = validGoogleResource(settings?.locationId);
@@ -108,7 +110,7 @@ export async function resolveProductionCreativeTestFixture({ request, models = {
   if (!connection) throw Object.assign(new Error('The configured Google connection is not owned by this workspace user.'), { code: 'creative_testing_google_connection_forbidden', status: 403 });
   const link = await linkModel.findOne({ workspace, googleConnection: connectionId, accountResource: `accounts/${accountId}`, locationResource: `accounts/${accountId}/locations/${locationId}`, status: 'linked' }).select('_id').lean();
   if (!link) throw Object.assign(new Error('The configured Google location is not linked to this workspace connection.'), { code: 'creative_testing_google_location_unlinked', status: 409 });
-  return { user: { _id: userId }, business: { ...business, _id: workspace }, connection: { _id: connectionId }, accountId, locationId, timezone: String(settings?.timezone || 'UTC') };
+  return { user: { _id: userId }, business: { ...business, _id: workspace }, connection: { _id: connectionId }, accountId, locationId, timezone: String(settings?.timezone || 'UTC'), category: settings?.enabledContentCategories?.[0] || 'general' };
 }
 
 function safeError(error) {
@@ -117,25 +119,54 @@ function safeError(error) {
     .slice(0, 500);
 }
 
-export async function runDevelopmentPromotionalImageGenerationTestScript({ env = process.env, request } = {}) {
+export async function runDevelopmentPromotionalImageGenerationTestScript({ env = process.env, request, generationDependencies } = {}) {
   assertDevelopmentPromotionalImageTestEnvironment(env);
-  const activeFixture = env.NODE_ENV === 'production' ? await resolveProductionCreativeTestFixture({ request }) : fixture;
+  const production = env.NODE_ENV === 'production';
+  const activeFixture = production ? await resolveProductionCreativeTestFixture({ request }) : fixture;
   const providerEnv = developmentProviderEnv(env);
-  const settings = { workspace: activeFixture.business._id, logoAssetId: 'development-branding-logo', businessAddress: 'Development test address' };
-  const settingsModel = { findOne: () => chain(settings) };
-  const logoBuffer = await createSyntheticDevelopmentLogo();
-  const assetService = { readBuffer: async ({ assetId, workspaceId }) => {
-    if (assetId !== settings.logoAssetId || workspaceId !== activeFixture.business._id) throw new Error('Development branding asset scope mismatch.');
-    return { buffer: logoBuffer, mimeType: 'image/png' };
-  } };
-  const brandingLoader = createWorkspaceBrandingService({ assetService, settingsModel }).loadForGeneration;
+  let settingsModel;
+  let brandingLoader;
+  let businessContextLoader;
+  let keywordContextLoader;
+  let gemini;
+  let imageGenerator;
+  let recentContentLoader;
+  if (production) {
+    if (!generationDependencies?.gemini || !generationDependencies?.imageGenerator || !generationDependencies?.brandingLoader || !generationDependencies?.businessContextLoader || !generationDependencies?.keywordContextLoader) {
+      throw Object.assign(new Error('Production Creative Testing dependencies are unavailable.'), { code: 'creative_testing_dependencies_unavailable', status: 503 });
+    }
+    const profile = await generationDependencies.businessContextLoader({ userId: activeFixture.user._id, workspace: activeFixture.business._id, connectionId: activeFixture.connection._id, locationId: activeFixture.locationId });
+    if (!profile) throw Object.assign(new Error('Verified Google Business Profile context is unavailable for this workspace location.'), { code: 'creative_testing_profile_context_unavailable', status: 409 });
+    const branding = await generationDependencies.brandingLoader({ workspace: activeFixture.business._id });
+    if (!branding || (!branding.logoBuffer && !String(branding.businessAddress || '').trim())) {
+      throw Object.assign(new Error('Workspace branding and business address are unavailable for Creative Testing.'), { code: 'creative_testing_branding_unavailable', status: 409 });
+    }
+    settingsModel = WorkspaceAISettings;
+    brandingLoader = generationDependencies.brandingLoader;
+    businessContextLoader = generationDependencies.businessContextLoader;
+    keywordContextLoader = generationDependencies.keywordContextLoader;
+    gemini = generationDependencies.gemini;
+    imageGenerator = generationDependencies.imageGenerator;
+    recentContentLoader = async ({ workspace, googleConnection, accountId, locationId, limit = 30 }) => ContentDraft.find({ workspace, googleConnection, accountId, locationId, $or: [{ aiGenerated: true }, { status: 'PUBLISHED', 'publication.googlePostId': { $exists: true } }] }).select('title content suggestedCta hashtags topicType generationCategory generationTopic aiGenerationMetadata status').sort({ updatedAt: -1 }).limit(Math.max(5, Number(limit) || 30)).lean();
+  } else {
+    const settings = { workspace: activeFixture.business._id, logoAssetId: 'development-branding-logo', businessAddress: 'Development test address' };
+    settingsModel = { findOne: () => chain(settings) };
+    const logoBuffer = await createSyntheticDevelopmentLogo();
+    const assetService = { readBuffer: async ({ assetId, workspaceId }) => {
+      if (assetId !== settings.logoAssetId || workspaceId !== activeFixture.business._id) throw new Error('Development branding asset scope mismatch.');
+      return { buffer: logoBuffer, mimeType: 'image/png' };
+    } };
+    brandingLoader = createWorkspaceBrandingService({ assetService, settingsModel }).loadForGeneration;
+    businessContextLoader = async () => ({ businessName: fixture.business.businessName, description: 'Synthetic development business context.', services: ['Synthetic development service'], targetAudience: 'Development test audience', location: 'Development test address' });
+    keywordContextLoader = async () => [];
+    gemini = createGeminiService(readAiConfig(providerEnv));
+    imageGenerator = createOpenAIImageGenerationService({ config: readOpenAIConfig(providerEnv) });
+  }
   const draftModel = createInMemoryModel();
   const mediaModel = createInMemoryModel();
   const usageModel = createInMemoryUsageModel();
   const outputDirectory = creativeTestingOutputDirectory(env);
   const driveMediaService = createDevelopmentMediaAdapter({ mediaModel, outputDirectory });
-  const gemini = createGeminiService(readAiConfig(providerEnv));
-  const imageGenerator = createOpenAIImageGenerationService({ config: readOpenAIConfig(providerEnv) });
   const generationService = createGooglePostGenerationService({
     gemini,
     imageGenerator,
@@ -144,9 +175,10 @@ export async function runDevelopmentPromotionalImageGenerationTestScript({ env =
     draftModel,
     businessModel: createInMemoryBusinessModel(activeFixture.business),
     settingsModel,
-    workspacePreferencesLoader: async () => ({ businessContext: 'Synthetic development context.', replyTone: 'PROFESSIONAL', generationPreferences: {} }),
-    businessContextLoader: async () => ({ businessName: fixture.business.businessName, description: 'Synthetic development business context.', services: ['Synthetic development service'], targetAudience: 'Development test audience', location: 'Development test address' }),
-    keywordContextLoader: async () => [],
+    ...(production ? {} : { workspacePreferencesLoader: async () => ({ businessContext: 'Synthetic development context.', replyTone: 'PROFESSIONAL', generationPreferences: {} }) }),
+    businessContextLoader,
+    keywordContextLoader,
+    ...(recentContentLoader ? { recentContentLoader } : {}),
     mediaModel,
     usageModel,
     generationLimits: { maxTextGenerationsPerDay: 1, maxImageGenerationsPerDay: 1 },

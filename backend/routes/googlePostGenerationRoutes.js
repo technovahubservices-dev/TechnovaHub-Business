@@ -5,12 +5,8 @@ import { createGooglePostGenerationController, createGooglePostManualWeeklyTestC
 import WorkspaceAISettings from '../models/WorkspaceAISettings.js';
 import { createGooglePostDraftController } from '../controllers/googlePostDraftController.js';
 import { createGooglePostDraftGetController } from '../controllers/googlePostDraftGetController.js';
-import { createGoogleConnectionService } from '../services/googleConnectionService.js';
-import { createGooglePostGenerationService, createGooglePostKeywordContextLoader, createGooglePostProfileContextLoader } from '../services/googlePostGenerationService.js';
-import { googleBusinessProfileClient } from '../services/googleBusinessProfileClient.js';
-import { googlePerformanceClient } from '../services/googlePerformanceClient.js';
-import { createGoogleDriveMediaService } from '../services/googleDriveMediaService.js';
-import { createGoogleDriveMediaAssetService } from '../services/googleDriveMediaAssetService.js';
+import { createGooglePostGenerationService } from '../services/googlePostGenerationService.js';
+import { createGooglePostGenerationDependencies } from '../services/googlePostGenerationDependencies.js';
 import { createOpenAIImageGenerationService } from '../services/openaiImageGenerationService.js';
 import AIGenerationUsage from '../models/AIGenerationUsage.js';
 import { createWorkspaceBrandingService } from '../services/workspaceBrandingService.js';
@@ -32,14 +28,9 @@ const requireAdminOrOwner = (req, res, next) => req.tenant?.role === 'business_o
 
 export default function createGooglePostGenerationRoutes(jwtConfig, gemini, googleConfig, openAIConfig) {
   const r = Router();
-  const connectionService = googleConfig && createGoogleConnectionService(googleConfig);
-  const contextLoader = createGooglePostProfileContextLoader({ connectionService, profileClient: googleBusinessProfileClient });
-  const keywordContextLoader = createGooglePostKeywordContextLoader({ connectionService, performanceClient: googlePerformanceClient });
-  const driveMediaService = connectionService && createGoogleDriveMediaService({ connectionService });
-  const assetService = driveMediaService && createGoogleDriveMediaAssetService({ connectionService });
-  const brandingLoader = assetService ? createWorkspaceBrandingService({ assetService }).loadForGeneration : null;
-  const imageGenerator = createOpenAIImageGenerationService({ config: openAIConfig });
-  const generationService = createGooglePostGenerationService({ gemini, businessContextLoader: contextLoader, keywordContextLoader, imageGenerator, driveMediaService, brandingLoader, settingsModel: WorkspaceAISettings, usageModel: AIGenerationUsage, generationLimits: openAIConfig });
+  const generationDependencies = createGooglePostGenerationDependencies({ gemini, googleConfig, openAIConfig });
+  const { businessContextLoader: contextLoader, keywordContextLoader } = generationDependencies;
+  const generationService = createGooglePostGenerationService({ ...generationDependencies, settingsModel: WorkspaceAISettings, usageModel: AIGenerationUsage, generationLimits: openAIConfig });
   const c = createGooglePostGenerationController(gemini, contextLoader, { keywordContextLoader, service: generationService });
   const manualWeeklyTest = createGooglePostManualWeeklyTestController({ service: generationService });
   const developmentWeeklyAutomationTest = createGooglePostManualWeeklyTestController({

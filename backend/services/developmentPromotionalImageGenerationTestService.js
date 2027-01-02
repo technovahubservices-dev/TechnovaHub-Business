@@ -122,7 +122,7 @@ export async function runDevelopmentPromotionalImageGenerationTest({ generationS
     if (String(existing.status) !== 'DRAFT' || String(existing.approvalStatus) !== 'PENDING' || !existing.mediaAsset) throw new Error('The development test slot contains an unexpected draft state.');
     return { status: 'DEDUPLICATED', deduplicated: true, draft: existing, slotKey };
   }
-  const draft = await generationService.generate({ ...scope, type: 'STANDARD', category: 'general', timezone: 'UTC', userId, slotKey, brandingMode: 'ONE_TIME_TEST', generateImage: true });
+  const draft = await generationService.generate({ ...scope, type: 'STANDARD', category: fixture.category || 'general', timezone: fixture.timezone || 'UTC', userId, slotKey, brandingMode: 'ONE_TIME_TEST', generateImage: true });
   if (String(draft?.status) !== 'DRAFT' || String(draft?.approvalStatus) !== 'PENDING' || !draft?.mediaAsset) throw new Error('The development generation did not produce a pending draft with media.');
   if (mediaModel?.findOne) {
     const media = await chainValue(mediaModel.findOne({ _id: draft.mediaAsset, workspace: fixture.business._id, generationKey: slotKey }));

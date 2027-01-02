@@ -7,14 +7,11 @@ import { REVIEW_DRAFT_BACKFILL, processReviewDraftJob } from './services/reviewR
 import { createReviewGemini } from './services/reviewGeminiGate.js';
 import { readAiConfig } from './config/ai.js';
 import { readOpenAIConfig } from './config/openai.js';
-import { createOpenAIImageGenerationService } from './services/openaiImageGenerationService.js';
 import { configureReviewPolling } from './services/reviewPollingScheduler.js';
 import { closeJobQueue, getFailedJobDiagnostics, getJobQueue, getJobQueueCounts, getReviewPollingSchedulerMetadata, jobQueueName, redisOptions } from './services/jobQueue.js';
 import { readGoogleConfig } from './config/google.js';
 import { readMetaConfig } from './config/meta.js';
-import { createGoogleConnectionService } from './services/googleConnectionService.js';
-import { googleBusinessProfileClient } from './services/googleBusinessProfileClient.js';
-import { createGooglePostGenerationService, createGooglePostKeywordContextLoader, createGooglePostProfileContextLoader, ensureGooglePostGenerationIndexes } from './services/googlePostGenerationService.js';
+import { createGooglePostGenerationService, ensureGooglePostGenerationIndexes } from './services/googlePostGenerationService.js';
 import GooglePostWeeklyGeneration from './models/GooglePostWeeklyGeneration.js';
 import GooglePostManualTestGeneration from './models/GooglePostManualTestGeneration.js';
 import NotificationDeliveryFailure from './models/NotificationDeliveryFailure.js';
@@ -41,11 +38,8 @@ import { createWeeklyAutomationTestPublicationSchedule, runOneTimeGooglePostSche
 import { startManagementTaskScheduler } from './services/managementTaskScheduler.js';
 import { installProcessStreamGuards, processRuntimeDiagnostics } from './services/processStreamGuard.js';
 import { createMonthlyAnalyticsReportService, MONTHLY_REPORT_JOB } from './services/monthlyAnalyticsReportService.js';
-import { googlePerformanceClient } from './services/googlePerformanceClient.js';
 import { enqueuePreviousMonthReports, startMonthlyReportScheduler } from './services/monthlyReportScheduler.js';
-import { createGoogleDriveMediaService } from './services/googleDriveMediaService.js';
-import { createGoogleDriveMediaAssetService } from './services/googleDriveMediaAssetService.js';
-import { createWorkspaceBrandingService } from './services/workspaceBrandingService.js';
+import { createGooglePostGenerationDependencies } from './services/googlePostGenerationDependencies.js';
 import AIGenerationUsage from './models/AIGenerationUsage.js';
 import GoogleDriveMedia from './models/GoogleDriveMedia.js';
 import ContentDraft from './models/ContentDraft.js';
@@ -186,7 +180,6 @@ if (!redis) {
     const reviewAiConfig = readAiConfig();
     const openAIConfig = readOpenAIConfig();
     const ai = createReviewGemini(reviewAiConfig, await queue.getBackend().client);
-    const imageGenerator = createOpenAIImageGenerationService({ config: openAIConfig });
     console.info('Review suggestion worker configuration', { model: reviewAiConfig.model, geminiKeyConfigured: Boolean(reviewAiConfig.apiKey), openAIImageModel: openAIConfig.imageModel, openAIImageKeyConfigured: Boolean(openAIConfig.apiKey) });
     await configureReviewPollingSafely();
     try {
@@ -197,7 +190,8 @@ if (!redis) {
       console.warn('Review polling scheduler metadata unavailable', { schedulerId: 'review-polling', errorName: error?.name, code: error?.code ?? 'scheduler_metadata_unavailable' });
     }
     const googleConfig = readGoogleConfig();
-    const googleConnection = googleConfig ? createGoogleConnectionService(googleConfig) : null;
+    const generationDependencies = createGooglePostGenerationDependencies({ gemini: ai, googleConfig, openAIConfig });
+    const { connectionService: googleConnection, driveMediaService: googleDriveMedia, brandingLoader, imageGenerator } = generationDependencies;
     const instagramConnection = metaConfig?.enabled ? createInstagramConnectionService({ config: metaConfig }) : null;
     const instagramDriveMedia = googleConnection ? createInstagramDriveMediaService({ connectionService: googleConnection }) : null;
     const instagramRecoveryScheduler = instagramConnection ? setInterval(() => {
@@ -207,10 +201,6 @@ if (!redis) {
     }, 60_000) : null;
     instagramRecoveryScheduler?.unref?.();
     if (instagramConnection) await recoverStaleInstagramPublications({ enqueue: enqueueInstagramPublication }).catch((error) => console.error('Instagram startup recovery failed', { errorName: error?.name, code: error?.code ?? 'instagram_recovery_failed' }));
-    const googleDriveMedia = googleConnection ? createGoogleDriveMediaService({ connectionService: googleConnection }) : null;
-    const brandingLoader = googleConnection
-      ? createWorkspaceBrandingService({ assetService: createGoogleDriveMediaAssetService({ connectionService: googleConnection }) }).loadForGeneration
-      : null;
     if (googleConnection) googleConnection.mediaService = googleDriveMedia;
     const weeklyCrossPublisher = instagramConnection && googleDriveMedia
       ? createGoogleInstagramCrossPublishService({ assetModel: GoogleDriveMedia, assetReadyStatuses: ['AVAILABLE', 'RESERVED'], allowUnknownSize: true, driveMediaService: googleDriveMedia })
@@ -220,7 +210,7 @@ if (!redis) {
     const monthlyReportScheduler = startMonthlyReportScheduler({ run: () => enqueuePreviousMonthReports({ queue }), logger: console });
     console.info('Monthly analytics report scheduler initialized', { intervalMs: Number(process.env.MONTHLY_REPORT_INTERVAL_MS || 60 * 60 * 1000) });
     const recoverAllGooglePostWorkspaces = createGooglePostRecoveryRunner({ googleConnection, redisClient, recover: (options) => recoverStaleGooglePostOperations({ ...options, queue }) });
-    const generationService = createGooglePostGenerationService({ gemini: ai, imageGenerator, driveMediaService: googleDriveMedia, brandingLoader, settingsModel: WorkspaceAISettings, usageModel: AIGenerationUsage, generationLimits: openAIConfig, businessContextLoader: createGooglePostProfileContextLoader({ connectionService: googleConnection, profileClient: googleBusinessProfileClient }), keywordContextLoader: createGooglePostKeywordContextLoader({ connectionService: googleConnection, performanceClient: googlePerformanceClient }) });
+    const generationService = createGooglePostGenerationService({ ...generationDependencies, settingsModel: WorkspaceAISettings, usageModel: AIGenerationUsage, generationLimits: openAIConfig });
     const postGenerationIntervalMs = googlePostSchedulerIntervalMs();
     const postSchedulers = initializeGooglePostSchedulers({
       googleConnection,

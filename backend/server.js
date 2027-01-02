@@ -55,6 +55,7 @@ import OAuthAuthorizationCode from './models/OAuthAuthorizationCode.js';
 import OAuthAccessToken from './models/OAuthAccessToken.js';
 import OAuthRefreshToken from './models/OAuthRefreshToken.js';
 import { ensureGooglePostGenerationIndexes } from './services/googlePostGenerationService.js';
+import { createGooglePostGenerationDependencies } from './services/googlePostGenerationDependencies.js';
 import GooglePostWeeklyGeneration from './models/GooglePostWeeklyGeneration.js';
 import GooglePostManualTestGeneration from './models/GooglePostManualTestGeneration.js';
 import NotificationDeliveryFailure from './models/NotificationDeliveryFailure.js';
@@ -229,7 +230,10 @@ async function start() {
   app.use('/api/ai-settings', createAISettingsRoutes(jwtConfig));
   app.use('/api/google-post-automation', createGooglePostAutomationRoutes(jwtConfig, googleConfig));
   app.use('/api/google-post-generation', createGooglePostGenerationRoutes(jwtConfig, createGeminiService(aiConfig), googleConfig, openAIConfig));
-  if (isPromotionalImageTestEnabled(process.env)) app.use('/api/creative-testing', createDevelopmentCreativeTestingRoutes(jwtConfig));
+  if (isPromotionalImageTestEnabled(process.env)) {
+    const creativeGenerationDependencies = createGooglePostGenerationDependencies({ gemini: createGeminiService(aiConfig), googleConfig, openAIConfig });
+    app.use('/api/creative-testing', createDevelopmentCreativeTestingRoutes(jwtConfig, { generationDependencies: creativeGenerationDependencies }));
+  }
   app.use('/api/google-post-scheduling', createGooglePostSchedulingRoutes(jwtConfig, googleConfig, metaConfig));
   app.use('/api/google-post-one-time-schedules', createGooglePostOneTimeScheduleRoutes(jwtConfig));
   app.use('/api/google-post-media', createGoogleDriveMediaRoutes(jwtConfig, googleConfig));
