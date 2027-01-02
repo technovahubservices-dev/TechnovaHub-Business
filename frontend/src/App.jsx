@@ -30,6 +30,7 @@ import OAuthConsentPage from './pages/OAuthConsentPage';
 import RestaurantRetailPage from './pages/RestaurantRetailPageV2';
 import { creativeTestingEnabled } from './layouts/navigation';
 import './App.css';
+import './premium.css';
 
 const DashboardPage = lazy(() => import('./pages/DashboardPage'));
 
