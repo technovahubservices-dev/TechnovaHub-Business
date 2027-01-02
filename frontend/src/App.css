@@ -1370,6 +1370,57 @@ body { background: var(--background); }
 @media (max-width: 900px) { .workspace:has(.dashboard-reference-page) .sidebar { box-shadow: 14px 0 42px rgba(38, 67, 125, .18); } }
 @media (max-width: 640px) { .dashboard-reference-page::before { display: none; } .dashboard-reference-page .performance-card .chart-wrap { margin-inline: -2px; padding: 7px; } .workspace:has(.dashboard-reference-page) .topbar { backdrop-filter: blur(12px); } }
 
+/* Full-page flowing wave field. It deliberately lives on the dashboard page,
+   rather than inside the hero, so the composition remains connected while
+   the user scrolls through every dashboard section. */
+.dashboard-reference-page {
+  isolation: isolate;
+  overflow: visible;
+  background: linear-gradient(135deg, rgba(238, 247, 255, .72), rgba(247, 243, 255, .72));
+}
+.dashboard-reference-page::before {
+  position: absolute;
+  z-index: -2;
+  top: -30px;
+  right: -7vw;
+  bottom: -70px;
+  left: -7vw;
+  display: block;
+  min-height: 100%;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 1440 1400' preserveAspectRatio='none'%3E%3Cdefs%3E%3ClinearGradient id='waveA' x1='0' y1='0' x2='1' y2='1'%3E%3Cstop offset='0' stop-color='%234b9df2' stop-opacity='.26'/%3E%3Cstop offset='.52' stop-color='%236e72e7' stop-opacity='.18'/%3E%3Cstop offset='1' stop-color='%239f71e8' stop-opacity='.12'/%3E%3C/linearGradient%3E%3ClinearGradient id='waveB' x1='1' y1='0' x2='0' y2='1'%3E%3Cstop offset='0' stop-color='%2326c4df' stop-opacity='.2'/%3E%3Cstop offset='.5' stop-color='%237d83ed' stop-opacity='.13'/%3E%3Cstop offset='1' stop-color='%23b38cf1' stop-opacity='.16'/%3E%3C/linearGradient%3E%3C/defs%3E%3Cpath fill='url(%23waveA)' d='M0 120C180 18 342 50 516 142c185 98 288 160 478 78 172-74 286-144 446-66v430c-178-76-314-24-490 66-205 104-330 48-512-64C253 478 142 470 0 570Z'/%3E%3Cpath fill='url(%23waveB)' d='M0 530c164-136 320-96 492 14 190 122 304 162 490 40 186-122 302-178 458-68v390c-178-98-302-30-478 80-202 126-346 72-522-40C245 836 126 830 0 946Z'/%3E%3Cpath fill='%235f8fe8' fill-opacity='.09' d='M0 1010c184-96 318-54 496 52 196 116 328 138 496 34 176-110 300-164 448-76v380H0Z'/%3E%3C/svg%3E");
+  background-position: center top;
+  background-repeat: no-repeat;
+  background-size: 100% 100%;
+  content: '';
+  opacity: .92;
+  pointer-events: none;
+}
+.dashboard-reference-page::after {
+  position: absolute;
+  z-index: -1;
+  top: 8%;
+  right: -10%;
+  bottom: 3%;
+  left: -10%;
+  background: radial-gradient(ellipse at 14% 18%, rgba(69, 174, 245, .18), transparent 31%), radial-gradient(ellipse at 82% 38%, rgba(128, 99, 231, .15), transparent 29%), radial-gradient(ellipse at 34% 86%, rgba(38, 203, 218, .12), transparent 27%);
+  filter: blur(34px);
+  content: '';
+  pointer-events: none;
+}
+.dashboard-reference-page > * { position: relative; z-index: 1; }
+.dashboard-reference-page > .dashboard-reference-hero { z-index: 2; }
+.dashboard-reference-page .dashboard-reference-panel,
+.dashboard-reference-page .dashboard-reference-kpi,
+.dashboard-reference-page .dashboard-reference-scope { background-color: rgba(255, 255, 255, .64); backdrop-filter: blur(20px) saturate(125%); }
+@media (prefers-reduced-motion: no-preference) {
+  .dashboard-reference-page::before { animation: dashboard-wave-drift 22s ease-in-out infinite alternate; }
+}
+@keyframes dashboard-wave-drift { from { transform: translate3d(-1.5%, 0, 0) scale(1.01); } to { transform: translate3d(1.5%, 0, 0) scale(1.025); } }
+@media (max-width: 640px) {
+  .dashboard-reference-page::before { top: -15px; right: -24vw; bottom: -35px; left: -24vw; opacity: .72; }
+  .dashboard-reference-page::after { filter: blur(24px); }
+}
+
 @keyframes surface-rise { from { opacity: 0; transform: translateY(7px); } to { opacity: 1; transform: translateY(0); } }
 @keyframes dashboard-chart-in { from { opacity: 0; transform: translateY(5px); } to { opacity: 1; transform: translateY(0); } }
 @keyframes storefront-float { 0%, 100% { transform: translateY(0) rotate(0deg); } 50% { transform: translateY(-5px) rotate(.4deg); } }
